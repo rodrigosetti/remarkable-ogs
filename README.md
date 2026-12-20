@@ -31,7 +31,7 @@ make katago             # regular KataGo, Homebrew model
 make katago RANK=5k     # imitate a modern 5-kyu player
 ```
 
-Wait for **KataGo ready**. Allow incoming connections if macOS asks and leave the terminal open. On the device, choose **Remote engine** instead of signing in. Tap the address and port fields and use the keypad to enter the numbers printed by the Mac. Choose Black or White, then **Start game**. The Mac host (`make live`) has the same controls. No OGS account or game ID is involved.
+Wait for **KataGo ready**. Allow incoming connections if macOS asks and leave the terminal open. On the device, choose **Remote engine** instead of signing in. Tap the address and port fields and type the values printed by the Mac. Choose Black or White, then **Start game**. The Mac host (`make live`) has the same controls. No OGS account or game ID is involved.
 
 Leave **KataGo rank** on **Server** to use the Mac’s settings. If the Mac started with `RANK`, use **− / +** to override the human rank for this game. Goban remembers the last successful address, port and rank, not the game position. Games are untimed, 19×19, Chinese area scoring with 7.5 komi. Play, undo, scoring and resignation work as in an offline game. A GTP server must support `undo` and `final_status_list` as well as normal play.
 

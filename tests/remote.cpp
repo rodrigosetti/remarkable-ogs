@@ -22,12 +22,13 @@ void Acceptance::remoteSetup(const QString &port) {
     } else {
         address("", "19190");
         save(view.grabWindow(), "default");
+        button("remoteHost", "objectName");
         for (auto digit : host)
-            button(QString(digit));
+            QTest::keyClick(&view, digit.toLatin1());
         button("remotePort", "objectName");
-        button("Clear");
+        QTest::keySequence(&view, QKeySequence::SelectAll);
         for (auto digit : port)
-            button(QString(digit));
+            QTest::keyClick(&view, digit.toLatin1());
         button("rankDown", "objectName");
         control("1k", "text");
         save(view.grabWindow(), "rank");

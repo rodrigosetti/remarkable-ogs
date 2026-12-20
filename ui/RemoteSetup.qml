@@ -5,7 +5,6 @@ Column {
     required property var session
     signal action(var intent)
     property int rank
-    property TextInput selected: host
     readonly property string inputHint: {
         const parts = host.text.split('.')
         if (parts.length !== 4 || !parts.every(n => /^(0|[1-9][0-9]{0,2})$/.test(n) && Number(n) <= 255))
@@ -38,55 +37,29 @@ Column {
         height: 112; padding: 20; verticalAlignment: TextInput.AlignVCenter
         font.pixelSize: 48; selectByMouse: true
         cursorDelegate: Rectangle { width: 3; color: 'black'; visible: field.activeFocus }
-        onActiveFocusChanged: if (activeFocus) setup.selected = field
         Rectangle {
             anchors.fill: parent; color: 'transparent'
-            border.width: setup.selected === field ? 7 : 2
+            border.width: field.activeFocus ? 7 : 2
         }
     }
-    Column {
-        width: parent.width; spacing: 18; enabled: !setup.session.busy
-        Row {
-            spacing: 24
-            Column {
-                spacing: 10
-                Text { text: 'Mac IPv4 address'; font.pixelSize: 38; font.bold: true }
-                Field {
-                    id: host; objectName: 'remoteHost'; width: 574; focus: true
-                    maximumLength: 15; inputMethodHints: Qt.ImhFormattedNumbersOnly
-                    validator: RegularExpressionValidator { regularExpression: /[0-9.]*/ }
-                }
-            }
-            Column {
-                spacing: 10
-                Text { text: 'Port'; font.pixelSize: 38; font.bold: true }
-                Field {
-                    id: port; objectName: 'remotePort'; width: 286
-                    maximumLength: 5; inputMethodHints: Qt.ImhDigitsOnly
-                    validator: RegularExpressionValidator { regularExpression: /[0-9]*/ }
-                }
-            }
-            Action {
-                width: 208; height: 112; anchors.bottom: parent.bottom; label: 'Clear'
-                onClicked: setup.selected.clear()
+    Row {
+        spacing: 24; enabled: !setup.session.busy
+        Column {
+            spacing: 10
+            Text { text: 'Mac IPv4 address'; font.pixelSize: 38; font.bold: true }
+            Field {
+                id: host; objectName: 'remoteHost'; width: 728
+                maximumLength: 15; inputMethodHints: Qt.ImhFormattedNumbersOnly
+                validator: RegularExpressionValidator { regularExpression: /[0-9.]*/ }
             }
         }
-        Grid {
-            columns: 3; spacing: 18
-            Repeater {
-                model: ['1','2','3','4','5','6','7','8','9','.','0','Delete']
-                Action {
-                    required property string modelData
-                    width: 360; label: modelData
-                    enabled: label !== '.' || setup.selected === host
-                    onClicked: {
-                        const field = setup.selected
-                        if (field.selectedText) field.remove(field.selectionStart, field.selectionEnd)
-                        else if (label === 'Delete' && field.cursorPosition > 0)
-                            field.remove(field.cursorPosition - 1, field.cursorPosition)
-                        if (label !== 'Delete') field.insert(field.cursorPosition, label)
-                    }
-                }
+        Column {
+            spacing: 10
+            Text { text: 'Port'; font.pixelSize: 38; font.bold: true }
+            Field {
+                id: port; objectName: 'remotePort'; width: 364
+                maximumLength: 5; inputMethodHints: Qt.ImhDigitsOnly
+                validator: RegularExpressionValidator { regularExpression: /[0-9]*/ }
             }
         }
     }
