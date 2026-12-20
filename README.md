@@ -1,0 +1,54 @@
+# Goban
+
+Live 19×19 Go on macOS, with a portrait Qt Quick board shared with AppLoad. **Offline play, the emulator, and ARM packaging have been tested. An authenticated human game on OGS has not.**
+
+## Start on a Mac
+
+Use Xcode with its command-line tools, Git, Make, stable Rust via rustup, and either Qt 6 with Qt Quick, Qt Test, `qmake`, `rcc` and `qmltestrunner`, or [uv](https://docs.astral.sh/uv/) to download Qt locally. Run from the checkout root:
+
+```sh
+make bootstrap     # fetch pinned AppLoad; fetch Qt 6.9.3 into .work if needed
+make doctor        # tools, targets and presence of OGS_CLIENT_ID, not its value
+make dev           # local fixture; no account, no OGS requests
+```
+
+Set `QMAKE` to a Qt 6 qmake executable to override discovery. Downloads and native builds live under `.work/` and `target/`. The first build needs access to the Cargo registry. No tablet or system Qt modification is needed.
+
+Black is below in practice. In a live game **your clock is always below**; the board does not rotate. Press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview. In practice, placing immediately below the white stone on the upper-left star point captures it. The deterministic opponent plays a legal reply and answers a pass with a pass. Practice is not a scoring engine or an OGS game.
+
+Use **Pass** separately. **Resign** requires confirmation. After two passes, tap groups to mark dead stones or empty intersections to mark neutral points. Crosses show the proposal. Changes invalidate agreement. **Reject & resume** disputes it. **Accept score** accepts the displayed proposal; wait for the server's result, then choose **Lobby**. A question mark means clock time is uncertain. During reconnection moves are locked. A missing move is never resent automatically. **Closing the window does not resign, pause the clock or guarantee cancellation of a search.** Cancel a search explicitly.
+
+## Live sign-in and human acceptance
+
+1. At [OGS OAuth applications](https://online-go.com/oauth2/applications/) register **Goban** as **Public**, grant **Authorization code**, redirect **`http://127.0.0.1:8765/callback`** exactly (no trailing slash). The client requests `read write` with PKCE S256. The server's acceptance of this registration remains unverified.
+2. `cp .env.example .env` on a fresh checkout and put the **client ID** in `OGS_CLIENT_ID=`. Alternatively export `OGS_CLIENT_ID` in the shell. Never put a client secret, password, token or JWT there. `.env` is a local shell file; use only your own. Tokens are memory-only. Restarting requires signing in again.
+3. Run `make live`. Nothing is queued on launch or login. Click **Sign in with OGS**, authorize in the system browser, then check the returned account name. Keep port 8765 free. If a token cannot be renewed, sign in again.
+4. For an **unrated** test, arrange and accept a private challenge on OGS with another human. Use 19×19, Japanese rules, **live** byo-yomi, not rapid, blitz, or correspondence. Open the already-created game by numeric ID (from `/game/ID`) or use **Resume**. Check the rating, terms, sides and both clocks before playing. Unsupported games must be continued on OGS.
+5. Play legal moves, check a turn switch and a capture, and verify resumption by ID. When safe, check reconnection and that no move repeats. Finish by mutual passes and scoring, or check an authoritative resignation/timeout result. Verify the result against OGS and return to the lobby.
+6. **Only if you want a rated game**, separately use **Select rated play → Confirm rated search**. The human Quick Match API has no unranked flag. Treat this as rated: 19×19, Japanese, no handicap, ±3 ranks, live byo-yomi (20 min + 5 × 30 s). Check the actual negotiated terms and `Rated` label in the game. Never use this queue to test unranked play.
+
+The intended scope excludes bots, team games, correspondence, chat, hints and analysis. The live preset uses Japanese rules with simple ko and no self-capture. Live games use server time and results, not a local timeout decision. macOS requests an idle-sleep assertion during live play and scoring only; closing the lid can still interrupt play.
+
+## Reproduce the checks
+
+| Command | What it runs |
+| --- | --- |
+| `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
+| `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `scoring.png`. |
+| `make profile` | Same 120-second simulation, then a five-second real-time offline sample with a running clock. |
+| `make example` | Upstream Rust example, button to reply and exit. |
+| `make emulator` | Stage and launch the native practice package in upstream AppLoad. `GOBAN_SMOKE=1 make emulator` drives pass → scoring → unload offscreen. |
+| `make linux-smoke` | Docker Linux builds the example and Goban; runs both inside AppLoad without external networking. Requires Docker with BuildKit. |
+| `make package-rm2` | Cross-build, load and verify the resource entry on the host, inspect the ELF and archive `dist/rm2/goban/` to `dist/rm2/goban.tar.gz`. |
+
+Packaging additionally needs `rustup`, `uv`, `file`, `tar` and `llvm-readelf` or `readelf` (Homebrew `llvm` also detected). It adds `armv7-unknown-linux-musleabihf` to rustup and installs Zig 0.14.1 and cargo-zigbuild 0.25.1 under `.work/arm`. The package contains `manifest.json`, `icon.png`, `resources.rcc` and executable `backend/entry`. Eventual location: `/home/root/xovi/exthome/appload/goban/`. **No installation or firmware change is performed.** Tablet browser authorization, firmware/Qt compatibility, Marker and touch precision, Wi-Fi, physical refresh, ghosting, sleep and battery life require hardware. The browser adapter is Mac-only.
+
+## Verification record · 2026-12-20
+
+- **Mac host — passed.** macOS 27.0.1 arm64, Xcode 27.3, Apple Clang 21, Make 3.81, Rust/Cargo 1.100.0, Qt 6.9.3, uv 0.13.5. Native `dev` and `live` windows launched and exited with their backends. 30 Rust tests and four QML test functions passed, including a loopback match through scoring and the lobby. The native probe checked corners at 1:1 and 1:2, dragging off, capture, overtime, offline lockout and scoring. `Cargo.lock` pins Tokio 1.54.2, serde 1.0.230, reqwest 0.12.28, tokio-tungstenite 0.28.0 and rustls 0.23.49.
+- **Paint budget — passed.** In 120 simulated seconds: 122 timer wakes, 122 clock text changes including period transitions, zero extra grid paints and zero stone changes. Five real seconds offscreen: five clock changes, zero extra grid paints; Qt 0.049% CPU / 6 interrupt wakes, Rust 0.014% / 11; zero package-idle wakes for both (`proc_pid_rusage`, Mach ticks). These short samples vary and say nothing about physical E Ink damage regions or battery runtime.
+- **AppLoad — passed separately.** [Pinned source](https://github.com/asivery/rm-appload/tree/df974a6d641f37492df04013c53df2e5d6403488). Mac's unmodified build failed in `qyieldcpu.h:36` with `implicitly declaring library function '__yield'`. On arm64 the build includes `arm_acle.h`. The Mac emulator copy uses Unix streams with `MSG_WAITALL`, matching Darwin socket layout in the example, corrects `strdup` disposal, skips external QTFB startup and uses Basic controls (offscreen native style crashed). The standalone Qt host also uses streams. In Docker 29.9.2, Debian 12 ARM64 / Qt 6.4.2 used the original Linux `SOCK_SEQPACKET` header and payload records. The Linux build omits a newer QTFB focus API and indexes the QML application list for Qt 6.4. Both emulators produced `Backend responds to message Hello` and Goban play → pass → scoring → normal backend exit 0. Harness changes stay outside the pinned checkout.
+- **ARM package — passed static checks.** LLVM 23.1.4: ELF32 ARM v7, EABI5 hard-float flags `0x5000400`, no interpreter or needed shared libraries, mode 755. Host loaded the RCC at a dynamic prefix with `/ui/Main.qml`. Not run on reMarkable.
+- **OGS — partial, human run unverified.** Anonymous read-only checks returned HTTPS 200 for UI config and WSS 101 using the Mac Rust TLS roots. A guest socket returned auth ID/username, pong and public game snapshots. Public [game 93523705](https://online-go.com/game/93523705) and [game 93522990](https://online-go.com/game/93522990) showed the ranked Japanese 1200 + 5 × 30 preset. This is not proof of a personal match. No client ID was configured. No automated account queue, move, resignation or score acceptance was performed. Authenticated config/JWT, actual matchmaking, private resumption and final results still require the steps above.
+
+Protocol references: [developer hub](https://docs.online-go.com/), [OAuth](https://docs.online-go.com/oauth2.html), [raw WebSocket envelopes](https://docs.online-go.com/goban/modules/protocol.html), [commands](https://docs.online-go.com/goban/interfaces/protocol.ClientToServer.html), [events](https://docs.online-go.com/goban/interfaces/protocol.ServerToClient.html), [automatch fields](https://docs.online-go.com/goban/interfaces/protocol.AutomatchPreferences.html), [Goban reference](https://github.com/online-go/goban/tree/e9ef35b955f94ffa8c55693a5133d931834cb99f), [Quick Match and time presets](https://github.com/online-go/online-go.com/tree/2675e20a97fc9afc549b352a28f76a0570ae13ee/src/views/Play). Socket routes: `wss://wsp.online-go.com/` and `wss://wss.online-go.com/`. Coordinates run `aa` to `ss` from the upper left; pass is `..` or packed `[-1,-1]`. Bank and period durations are seconds; network timestamps are milliseconds.

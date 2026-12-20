@@ -1,0 +1,81 @@
+import QtQuick
+
+Item {
+    id: lobby
+    property var session
+    signal action(var intent)
+    property bool rated: false
+    onVisibleChanged: rated = false
+    onSessionChanged: if (!session.online || session.busy || session.screen !== 'lobby') rated = false
+    Column {
+        x: 144; y: 210; width: 1116; spacing: 42
+        Row {
+            spacing: 12
+            Stone { side: 1 }
+            Stone { side: 2 }
+        }
+        Text { text: 'Goban'; font.pixelSize: 136; font.bold: true }
+        Rectangle { width: parent.width; height: 5; color: 'black' }
+        Text {
+            width: parent.width; font.pixelSize: 45; wrapMode: Text.Wrap; textFormat: Text.PlainText
+            text: session.screen === 'signin' ? 'Online-Go.com   /   Live Go' : session.local ? 'Offline practice' : 'Signed in as ' + session.user
+        }
+        Text {
+            visible: text.length > 0; width: parent.width; font.pixelSize: 36; wrapMode: Text.Wrap; textFormat: Text.PlainText
+            text: session.connection + (session.note ? '  ·  ' + session.note : '')
+        }
+        Action {
+            visible: session.screen === 'signin'; width: parent.width; height: 130; primary: true
+            label: 'Sign in with OGS'; enabled: !session.busy; onClicked: lobby.action({action:'login'})
+        }
+        Action {
+            visible: session.local; label: 'New practice game'; width: parent.width; primary: true
+            onClicked: lobby.action({action:'practice'})
+        }
+        Column {
+            visible: !session.local && session.screen === 'lobby'; spacing: 32; width: parent.width
+            Text { text: 'Resume or join an agreed game'; font.pixelSize: 42; font.bold: true }
+            Text { text: 'Use the game ID after accepting a challenge on OGS.'; font.pixelSize: 34 }
+            Row {
+                spacing: 24
+                Rectangle {
+                    border.width: 3; width: 690; height: 106
+                    TextInput {
+                        id: game; anchors.fill: parent; anchors.margins: 20
+                        font.pixelSize: 46; maximumLength: 12; inputMethodHints: Qt.ImhDigitsOnly
+                        validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]{0,11}/ }
+                        selectByMouse: true
+                        Text { visible: !game.text; font.pixelSize: 46; text: 'Game ID' }
+                    }
+                }
+                Action { width: 402; height: 106; label: 'Open game'; enabled: game.acceptableInput && session.online && !session.busy; onClicked: lobby.action({action:'join', id:Number(game.text)}) }
+            }
+            Action {
+                visible: !!session.active; width: parent.width; label: 'Resume #' + session.active; enabled: session.online && !session.busy
+                onClicked: lobby.action({action:'join',id:session.active})
+            }
+            Rectangle { width: parent.width; height: 3; color: 'black' }
+            Text { text: 'Rated automatch'; font.pixelSize: 42; font.bold: true }
+            Text { text: '19 × 19    /    Japanese    /    No handicap    /    ±3 ranks\n20 minutes + 5 × 30 seconds byo-yomi'; font.pixelSize: 38 }
+            Row {
+                spacing: 24
+                Action {
+                    objectName: 'selectRated'
+                    width: 500; height: 116; enabled: session.online && !session.busy
+                    label: lobby.rated ? 'Cancel' : 'Select rated play'
+                    onClicked: lobby.rated = !lobby.rated
+                }
+                Action {
+                    objectName: 'confirmRated'
+                    width: 592; height: 116; enabled: lobby.rated; primary: true
+                    label: 'Confirm rated search'
+                    onClicked: { lobby.rated = false; lobby.action({action:'find', rated:true}) }
+                }
+            }
+        }
+        Action {
+            visible: session.screen === 'queue'; label: 'Cancel search'; width: parent.width; enabled: session.online && !session.busy
+            onClicked: lobby.action({action:'cancel'})
+        }
+    }
+}

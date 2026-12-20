@@ -1,0 +1,7 @@
+QT += core gui network quick qml testlib
+CONFIG += c++17 console
+CONFIG -= app_bundle
+TARGET = goban-host
+SOURCES += main.cpp
+HEADERS += Endpoint.h
+macx: LIBS += -framework IOKit -framework CoreFoundation

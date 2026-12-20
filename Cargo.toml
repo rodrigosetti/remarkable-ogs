@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/app", "crates/core", "crates/ogs"]
+exclude = [".work"]
+resolver = "3"
+
+[profile.release]
+strip = true
+lto = "thin"
+opt-level = "s"

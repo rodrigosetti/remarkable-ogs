@@ -1,0 +1,16 @@
+{
+  "game_id": 42, "width": 19, "height": 19, "rules": "japanese", "komi": 6.5,
+  "ranked": false, "handicap": 0, "initial_player": "black", "phase": "play",
+  "black_player_id": 7, "white_player_id": 9,
+  "players": {"black": {"id":7, "username":"You"}, "white":{"id":9,"username":"Practice"}},
+  "initial_state": {"black":"", "white":""},
+  "moves": [[15,3],[3,3],[2,3],[15,15],[3,2],[4,2],[4,3],[5,3],
+    [3,15],[15,9],[16,13],[14,12],[15,12],[14,11],[16,10],[16,9],
+    [13,16],[14,16],[13,15],[14,15],[9,15],[2,9],[4,10],[5,9],
+    [5,10],[6,9],[9,3],[11,3],[12,3],[11,4],[12,4],[12,5],
+    [13,5],[13,6],[15,5],[7,4],[6,5],[7,5],[7,6],[8,6]],
+  "time_control": {"system":"byoyomi","speed":"live","main_time":1200,"periods":5,"period_time":30},
+  "clock": {"game_id":42,"last_move":0,"current_player":7,"black_player_id":7,"white_player_id":9,
+    "black_time":{"thinking_time":65,"periods":5,"period_time":30},
+    "white_time":{"thinking_time":482,"periods":5,"period_time":30}}
+}

@@ -1,0 +1,10 @@
+{
+    "id": "goban",
+    "name": "Goban",
+    "entry": "/ui/Main.qml",
+    "loadsBackend": true,
+    "canHaveMultipleFrontends": false,
+    "supportsScaling": true,
+    "aspectRatio": 0.75,
+    "width": 1404
+}

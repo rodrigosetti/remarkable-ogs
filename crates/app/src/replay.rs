@@ -1,0 +1,230 @@
+use crate::{
+    game::{FIXTURE, Phase},
+    session::{Intent, Session},
+};
+use futures_util::{SinkExt, StreamExt};
+use goban_ogs::{Event, Request};
+use serde_json::{Value, json};
+use tokio::{
+    net::TcpListener,
+    sync::mpsc,
+    time::{Duration, timeout},
+};
+use tokio_tungstenite::{accept_async, connect_async, tungstenite::Message};
+
+fn connected(generation: u64) -> Event {
+    Event::Connected {
+        generation,
+        id: 7,
+        username: "Player".into(),
+    }
+}
+fn data() -> Value {
+    serde_json::from_str(FIXTURE).unwrap()
+}
+fn event(generation: u64, frame: Value) -> Event {
+    Event::Frame { generation, frame }
+}
+fn sync(s: &mut Session, generation: u64, d: Value) {
+    s.event(event(generation, json!(["game/42/gamedata", d])), 0);
+}
+fn game() -> Session {
+    let mut s = Session::new(false);
+    s.event(connected(1), 0);
+    s.intent(Intent::Join { id: 42 }, 0);
+    sync(&mut s, 1, data());
+    s.requests.clear();
+    s
+}
+fn outbound(s: &mut Session) -> Value {
+    assert_eq!(s.requests.len(), 1);
+    let Some(Request::Send { frame, .. }) = s.requests.pop() else {
+        panic!("expected command")
+    };
+    frame
+}
+
+#[test]
+fn explicit_rating_and_cancel() {
+    let mut s = Session::new(false);
+    s.event(connected(1), 0);
+    s.requests.clear();
+    s.intent(Intent::Find { rated: false }, 0);
+    assert!(s.requests.is_empty());
+    s.intent(Intent::Find { rated: true }, 0);
+    let request = outbound(&mut s);
+    assert_eq!(request[0], "automatch/find_match");
+    assert_eq!(
+        request[1]["size_speed_options"],
+        json!([{"size":"19x19","speed":"live","system":"byoyomi"}])
+    );
+    s.intent(Intent::Cancel, 0);
+    let cancel = outbound(&mut s);
+    assert_eq!(cancel[0], "automatch/cancel");
+    assert_eq!(cancel[1]["uuid"], request[1]["uuid"]);
+    s.event(event(1, json!(["automatch/cancel", cancel[1]])), 0);
+    assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
+}
+
+#[test]
+fn rejected_duplicate_and_gapped_moves() {
+    let mut s = game();
+    s.intent(Intent::Resign { confirmed: false }, 0);
+    assert!(s.requests.is_empty());
+    s.intent(Intent::Play { point: 79 }, 0);
+    s.intent(Intent::Pass, 0);
+    let request = outbound(&mut s);
+    assert_eq!(request[1], json!({"game_id":42,"move":"de"}));
+    s.event(
+        event(1, json!([request[2],null,{"code":"invalid_move"}])),
+        1,
+    );
+    assert_eq!(s.game.as_ref().unwrap().board.cells()[60], 2);
+    s.intent(Intent::Play { point: 79 }, 2);
+    let request = outbound(&mut s);
+    let played = json!(["game/42/move",{"move_number":41,"move":[3,4,100]}]);
+    s.event(event(1, played.clone()), 3);
+    s.event(event(1, played), 4);
+    s.event(event(1, json!([request[2],null,{"code":"late"}])), 5);
+    let board = &s.game.as_ref().unwrap().board;
+    assert_eq!(board.history().len(), 41);
+    assert_eq!(board.cells()[60], 0);
+    s.event(
+        event(1, json!(["game/42/move",{"move_number":43,"move":[0,0]}])),
+        6,
+    );
+    assert!(!s.online);
+    assert!(matches!(s.requests.as_slice(), [Request::Reconnect]));
+}
+
+#[test]
+fn missing_ack_reconciles_only_from_new_history() {
+    for recorded in [false, true] {
+        let mut s = game();
+        s.intent(Intent::Play { point: 79 }, 10);
+        outbound(&mut s);
+        s.wake(12010);
+        s.intent(Intent::Pass, 12011);
+        assert!(matches!(s.requests.as_slice(), [Request::Reconnect]));
+        s.requests.clear();
+        s.event(connected(2), 12012);
+        assert_eq!(outbound(&mut s)[0], "game/connect");
+        s.intent(Intent::Pass, 12013);
+        assert!(s.requests.is_empty());
+        let mut d = data();
+        if recorded {
+            d["moves"].as_array_mut().unwrap().push(json!([3, 4]));
+        }
+        sync(&mut s, 2, d);
+        sync(&mut s, 1, data());
+        let status = s.ui.last().unwrap();
+        assert_eq!(status["canPlay"], !recorded);
+        assert_eq!(status["moveNo"], if recorded { 41 } else { 40 });
+        assert!(matches!(s.requests.as_slice(), [Request::Game(Some(42))]));
+    }
+}
+
+#[test]
+fn proposal_changes_invalidate_acceptance_and_resume_resyncs() {
+    let mut s = game();
+    s.event(event(1, json!(["game/42/phase", "stone removal"])), 0);
+    s.event(event(1,json!(["game/42/removed_stones_accepted",{"player_id":7,"stones":"","phase":"stone removal"}])),0);
+    assert_eq!(s.ui.last().unwrap()["accepted"], true);
+    s.event(
+        event(1, json!(["game/42/removed_stones",{"all_removed":"dd"}])),
+        0,
+    );
+    assert_eq!(s.ui.last().unwrap()["accepted"], false);
+    s.intent(
+        Intent::Accept {
+            proposal: String::new(),
+        },
+        0,
+    );
+    assert!(s.requests.is_empty());
+    s.intent(Intent::Reject, 0);
+    assert_eq!(outbound(&mut s)[0], "game/removed_stones/reject");
+    s.event(event(1, json!(["game/42/phase", "play"])), 0);
+    assert!(!s.online);
+    s.event(connected(2), 1);
+    sync(&mut s, 2, data());
+    assert_eq!(s.game.as_ref().unwrap().phase, Phase::Play);
+}
+
+#[test]
+fn authoritative_results_and_confirmed_resignation() {
+    let mut s = game();
+    s.intent(Intent::Resign { confirmed: true }, 0);
+    assert_eq!(outbound(&mut s)[0], "game/resign");
+    assert_eq!(s.game.as_ref().unwrap().phase, Phase::Play);
+    for outcome in ["Resignation", "Timeout"] {
+        let mut s = game();
+        s.event(event(1, json!(["game/42/phase", "finished"])), 1);
+        assert_eq!(outbound(&mut s)[0], "game/connect");
+        let mut finished = data();
+        finished["phase"] = json!("finished");
+        finished["winner"] = json!(9);
+        finished["outcome"] = json!(outcome);
+        sync(&mut s, 1, finished);
+        assert_eq!(
+            s.game.as_ref().unwrap().result,
+            format!("White wins · {outcome}")
+        );
+        s.intent(Intent::Lobby, 10);
+        assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
+    }
+}
+
+#[tokio::test]
+async fn websocket_match_to_score_and_lobby() {
+    timeout(Duration::from_secs(5),async {
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();
+        let server=tokio::spawn(async move {
+            let (stream,_)=listener.accept().await.unwrap();let mut ws=accept_async(stream).await.unwrap();
+            macro_rules! send {
+                ($v:tt) => { ws.send(Message::text(json!($v).to_string())).await.unwrap() }
+            }
+            while let Some(Ok(Message::Text(text)))=ws.next().await {
+                let f:Value=serde_json::from_str(&text).unwrap();let payload=&f[1];
+                match f[0].as_str().unwrap(){
+                    "authenticate"=>send!([f[2],{"id":7,"username":"Player"}]),
+                    "net/ping"=>send!(["net/pong",{"server":payload["client"],"client":payload["client"]}]),
+                    "automatch/list"|"game/latency"=>(),
+                    "automatch/find_match"=>{send!(["automatch/entry",payload]);send!(["automatch/start",{"uuid":payload["uuid"],"game_id":42}]);}
+                    "game/connect"=>{assert_eq!(payload,&json!({"game_id":42,"chat":false}));let mut d=data();d["ranked"]=json!(true);d["clock"]["last_move"]=json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64);send!(["game/42/gamedata",d]);}
+                    "game/move"=>{
+                        assert_eq!(payload,&json!({"game_id":42,"move":".."}));send!([f[2],null]);
+                        for n in [41,42] {send!(["game/42/move",{"move_number":n,"move":[-1,-1]}]);}
+                        send!(["game/42/phase","stone removal"]);
+                    }
+                    "game/removed_stones/set"=>{assert_eq!(payload,&json!({"game_id":42,"stones":"dd","removed":true}));send!(["game/42/removed_stones",{"all_removed":"dd","stones":"dd","removed":true}]);}
+                    "game/removed_stones/accept"=>{assert_eq!(payload,&json!({"game_id":42,"stones":"dd","strict_seki_mode":false}));send!(["game/42/removed_stones_accepted",{"phase":"finished","winner":7,"outcome":"2.5 points","score":{"black":{"total":65},"white":{"total":62.5}}}]);}
+                    "game/disconnect"=>return,
+                    other=>panic!("unexpected command {other}")
+                }
+            }
+            panic!("unexpected end");
+        });
+        let (socket,_)=connect_async(format!("ws://{addr}")).await.unwrap();
+        let (out,mut rx)=mpsc::channel(16);let (tx,mut incoming)=mpsc::channel(16);
+        let client=tokio::spawn(async move{goban_ogs::serve(socket,"fixture",7,1,&mut rx,&tx).await.unwrap()});
+        let mut s=Session::new(false);
+        let mut step=0;
+        while let Some(e)=incoming.recv().await {
+            s.event(e,0);
+            let action=match (&s.game,step){
+                (None,0) if s.online=>Some(Intent::Find{rated:true}),
+                (Some(_),1)=>Some(Intent::Pass),
+                (Some(g),2) if g.phase==Phase::Scoring=>Some(Intent::Mark{point:60}),
+                (Some(g),3) if g.proposal=="dd"=>Some(Intent::Accept{proposal:g.proposal.clone()}),
+                (Some(g),4) if g.phase==Phase::Finished=>{assert!(g.result.contains("Black wins · 2.5 points"));Some(Intent::Lobby)}
+                _=>None,
+            };
+            if let Some(intent)=action {step+=1;s.intent(intent,0);}
+            for r in s.requests.drain(..){out.send(r).await.unwrap();}
+            if step==5 {break;}
+        }
+        assert_eq!(step,5);assert_eq!(s.ui.last().unwrap()["screen"],"lobby");
+        server.await.unwrap();client.abort();
+    }).await.expect("loopback replay timed out");
+}

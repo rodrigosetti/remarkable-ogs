@@ -1,0 +1,110 @@
+import QtQuick
+import net.asivery.AppLoad 1.0
+
+Rectangle {
+    id: root
+    objectName: 'goban'
+    width: 1404; height: 1872
+    signal close()
+    property bool stopped: false
+    function unloading() {
+        if (!stopped) { stopped = true; endpoint.terminate() }
+    }
+    function send(intent) {
+        if (!stopped) endpoint.sendMessage(1, JSON.stringify(intent))
+    }
+    property var session: ({ screen:'signin', busy:true, online:false, connection:'Starting', user:'', note:'', active:0,
+                           mine:1, black:'', white:'', terms:'', result:'', moveNo:0, turn:1, accepted:false, local:false })
+    property string screen: session.screen
+    property bool inGame: ['play','scoring','result'].includes(screen)
+    property bool confirming: false
+    property var black: ({text:'--:--',periods:0,overtime:false})
+    property var white: ({text:'--:--',periods:0,overtime:false})
+    readonly property int paints: board.paints
+    readonly property int stoneChanges: board.changes
+    readonly property int clockChanges: topClock.changes + bottomClock.changes
+    readonly property int preview: board.preview
+    property int simulated: 0
+    property int wakeups: 0
+    function receive(msg) {
+        switch (msg.kind) {
+        case 'status':
+            if (msg.screen !== screen || !msg.canAct) confirming = false
+            session = msg; break
+        case 'board': board.sync(msg.cells, msg.last); break
+        case 'delta': board.delta(msg.changes, msg.last); break
+        case 'marks': board.marks(msg.points); break
+        case 'clock': if (msg.color === 1) black = msg.value; else white = msg.value; break
+        case 'metrics': simulated = msg.elapsed; wakeups = msg.wakeups; break
+        }
+    }
+    AppLoad {
+        id: endpoint
+        applicationID: 'goban'
+        onMessageReceived: (type, contents) => { if (!root.stopped && type === 101) root.receive(JSON.parse(contents)) }
+    }
+    Item {
+        id: surface
+        width: 1404; height: 1872; anchors.centerIn: parent
+        scale: Math.min(root.width / width, root.height / height)
+        Lobby { anchors.fill: parent; session: root.session; visible: !root.inGame; onAction: intent => root.send(intent) }
+        Item {
+            anchors.fill: parent; visible: root.inGame
+            Rectangle { width: 1404; height: 64; color: 'black' }
+            Text {
+                x: 48; height: 64; width: 1308; verticalAlignment: Text.AlignVCenter
+                font.pixelSize: 32; font.bold: true; color: 'white'; textFormat: Text.PlainText; elide: Text.ElideRight
+                text: session.connection + '   /   ' + (screen === 'scoring' ? 'SCORING' : screen === 'result' ? 'RESULT' :
+                      (session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) + '   /   ' + session.moveNo + ' moves'
+            }
+            PlayerClock {
+                id: topClock; x: 48; y: 66
+                side: 3 - session.mine; player: side === 1 ? session.black : session.white
+                clock: side === 1 ? root.black : root.white
+                turn: session.turn === side && screen === 'play'; uncertain: !session.online && screen !== 'result'
+            }
+            Text {
+                x: 48; y: 183; width: 1308; height: 48
+                font.pixelSize: 33; fontSizeMode: Text.Fit; minimumPixelSize: 23; textFormat: Text.PlainText
+                text: session.note || session.terms
+            }
+            Board {
+                id: board; objectName: 'board'; y: 234
+                side: session.mine; playable: !!session.canPlay && !root.confirming
+                scoring: screen === 'scoring' && !!session.canAct
+                onMark: point => root.send({action:'mark',point:point})
+            }
+            PlayerClock {
+                id: bottomClock; x: 48; y: 1638
+                side: session.mine; player: side === 1 ? session.black : session.white
+                clock: side === 1 ? root.black : root.white
+                turn: session.turn === side && screen === 'play'; uncertain: !session.online && screen !== 'result'
+            }
+            Row {
+                x: 48; y: 1752; spacing: 24; visible: screen === 'play' && !root.confirming
+                Action { label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = true }
+                Action { label: 'Pass'; enabled: board.playable && board.preview < 0; onClicked: root.send({action:'pass'}) }
+                Action { label: 'Cancel'; enabled: board.preview >= 0; onClicked: board.preview = -1 }
+                Action {
+                    width: 324; label: 'Play'; primary: true; enabled: board.playable && board.preview >= 0
+                    onClicked: { root.send({action:'play',point:board.preview}); board.preview = -1 }
+                }
+            }
+            Row {
+                x: 48; y: 1752; spacing: 24; visible: root.confirming
+                Action { width: 642; label: 'Keep playing'; onClicked: root.confirming = false }
+                Action { width: 642; label: 'Confirm resignation'; primary: true; onClicked: { root.confirming = false; root.send({action:'resign', confirmed:true}) } }
+            }
+            Row {
+                x: 48; y: 1752; spacing: 24; visible: screen === 'scoring'
+                Action { width: 642; label: 'Reject & resume'; enabled: !!session.canAct; onClicked: root.send({action:'reject'}) }
+                Action { width: 642; label: session.accepted ? 'Accepted' : 'Accept score'; primary: true; enabled: !!session.canAct && !session.accepted; onClicked: root.send({action:'accept', proposal:session.proposal}) }
+            }
+            Row {
+                x: 48; y: 1752; spacing: 24; visible: screen === 'result'
+                Text { width: 890; height: 100; verticalAlignment: Text.AlignVCenter; font.pixelSize: 44; font.bold: true; fontSizeMode: Text.Fit; textFormat: Text.PlainText; text: session.result }
+                Action { width: 394; label: 'Lobby'; primary: true; onClicked: root.send({action:'lobby'}) }
+            }
+        }
+    }
+}

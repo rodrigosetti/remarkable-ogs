@@ -1,0 +1,33 @@
+SHELL := /bin/bash
+.PHONY: doctor bootstrap build dev live emulator example linux-smoke test profile screenshots package-rm2
+
+doctor:
+	@bash scripts/doctor.sh
+bootstrap:
+	@bash scripts/bootstrap.sh
+build:
+	cargo build --locked -p goban-app
+
+dev live: build
+	@set -e; if [[ '$@' = live && -f .env ]]; then set -a; source .env; set +a; fi; bash scripts/host.sh $@
+
+emulator: build
+	@bash scripts/emulator.sh
+example:
+	@bash scripts/emulator.sh example
+linux-smoke: bootstrap
+	@bash scripts/linux-example.sh example
+	@bash scripts/linux-example.sh goban
+
+test: build
+	cargo test --locked --workspace
+	@source scripts/qt.sh; QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$$qtbin/qmltestrunner" -input tests/qml
+	@bash scripts/host.sh probe
+	@bash scripts/host.sh signin
+
+screenshots: build
+	@bash scripts/host.sh probe
+profile: screenshots
+	@bash scripts/host.sh profile
+package-rm2:
+	@bash scripts/package.sh

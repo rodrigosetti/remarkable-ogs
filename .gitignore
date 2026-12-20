@@ -1,0 +1,7 @@
+/.work/
+/target/
+/dist/
+/.env
+.DS_Store
+/aqtinstall.log
+__pycache__/

@@ -1,0 +1,10 @@
+<RCC>
+  <qresource prefix="/ui">
+    <file>Main.qml</file>
+    <file>Board.qml</file>
+    <file>Stone.qml</file>
+    <file>PlayerClock.qml</file>
+    <file>Action.qml</file>
+    <file>Lobby.qml</file>
+  </qresource>
+</RCC>

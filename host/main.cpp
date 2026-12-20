@@ -1,0 +1,252 @@
+#include <QJSValue>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QQuickView>
+#include <QQuickItem>
+#include "Endpoint.h"
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QResource>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTest>
+#include <QTimer>
+#ifdef Q_OS_MACOS
+#include <libproc.h>
+#include <unistd.h>
+#include <mach/mach_time.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
+#endif
+
+static void require(bool ok, const char *label) {
+    if (!ok)
+        qFatal("Goban: %s", label);
+}
+
+static void settle(int ms) {
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+#ifdef Q_OS_MACOS
+class LiveAssertion {
+    IOPMAssertionID id = kIOPMNullAssertionID;
+
+  public:
+    void set(bool active) {
+        if (active && !id) {
+            if (IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep,
+                                            kIOPMAssertionLevelOn, CFSTR("Live OGS game"),
+                                            &id) != kIOReturnSuccess)
+                qWarning("Unable to prevent idle sleep during play");
+        } else if (!active && id) {
+            IOPMAssertionRelease(id);
+            id = kIOPMNullAssertionID;
+        }
+    }
+    ~LiveAssertion() { set(false); }
+};
+
+static rusage_info_v2 usage(pid_t pid) {
+    rusage_info_v2 u{};
+    require(proc_pid_rusage(pid, RUSAGE_INFO_V2, reinterpret_cast<rusage_info_t *>(&u)) == 0,
+            "proc_pid_rusage");
+    return u;
+}
+static void report(const char *name, rusage_info_v2 before, rusage_info_v2 after, quint64 ticks) {
+    // Darwin reports CPU in mach_absolute_time ticks, not nanoseconds on arm64.
+    const double cpu =
+        100.0 *
+        (after.ri_user_time + after.ri_system_time - before.ri_user_time - before.ri_system_time) /
+        ticks;
+    qInfo("%s: %.3f%% CPU, %llu interrupt wakeups, %llu package idle wakeups", name, cpu,
+          after.ri_interrupt_wkups - before.ri_interrupt_wkups,
+          after.ri_pkg_idle_wkups - before.ri_pkg_idle_wkups);
+}
+#endif
+
+static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
+    auto *root = view.rootObject();
+    auto read = [root](const char *key) { return root->property(key).toInt(); };
+    auto screen = [root] { return root->property("screen").toString(); };
+    auto send = [root](QVariantMap data) {
+        require(QMetaObject::invokeMethod(root, "send", Q_ARG(QVariant, QVariant(data))),
+                "intent delivery");
+        settle(60);
+    };
+    auto photo = [&](QString name) {
+        const auto image = view.grabWindow();
+        require(image.size() == QSize(1404, 1872), "screenshot dimensions");
+        QDir().mkpath("dist/screenshots");
+        require(image.save("dist/screenshots/" + name + ".png"), "save screenshot");
+    };
+    auto click = [&](int x, int y) {
+        QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, QPoint(x, y));
+    };
+    require(QTest::qWaitFor(
+                [&] {
+                    return mode == "signin" ? root->property("session")
+                                                      .value<QJSValue>()
+                                                      .property("connection")
+                                                      .toString() == "Not signed in"
+                                            : screen() == "play";
+                },
+                5000),
+            "waiting for backend initialization");
+    settle(120);
+    if (mode == "signin") {
+        photo("signin");
+        return;
+    }
+    const int paints = read("paints"), changes = read("clockChanges"), stones = read("stoneChanges");
+    require(paints > 0 && stones > 0, "initial board render");
+    if (mode == "profile") {
+#ifdef Q_OS_MACOS
+        auto host = usage(getpid()), backend = usage(child.processId());
+        const auto start = mach_absolute_time();
+        settle(5000);
+        const auto ticks = mach_absolute_time() - start;
+        report("Qt host", host, usage(getpid()), ticks);
+        report("Rust backend", backend, usage(child.processId()), ticks);
+#else
+        Q_UNUSED(child);
+        settle(5000);
+#endif
+        qInfo("5s real time: %d clock changes, %d paints", read("clockChanges") - changes,
+              read("paints") - paints);
+        require(read("paints") == paints && read("clockChanges") > changes, "idle rendering");
+        return;
+    }
+    photo("midgame");
+    send({{"action", "advance"}, {"ms", 120000}});
+    require(QTest::qWaitFor([&] { return read("simulated") == 120000; }, 3000), "fake time delivery");
+    settle(100);
+    qInfo("120s simulated: %d timer wakes, %d clock text changes, %d additional grid paints, %d stone "
+          "changes",
+          read("wakeups"), read("clockChanges") - changes, read("paints") - paints,
+          read("stoneChanges") - stones);
+    require(read("clockChanges") - changes >= 119 && read("paints") == paints &&
+                read("stoneChanges") == stones,
+            "static board budget");
+    require(root->property("black").value<QJSValue>().property("overtime").toBool(),
+            "overtime transition");
+    photo("byoyomi");
+    send({{"action", "connection"}, {"online", false}});
+    photo("reconnect");
+    click(54, 288);
+    require(read("preview") == -1, "offline move lock");
+    send({{"action", "connection"}, {"online", true}});
+    for (int divisor : {1, 2}) {
+        view.resize(1404 / divisor, 1872 / divisor);
+        settle(80);
+        for (int p : {0, 18, 342, 360}) {
+            click((54 + 72 * (p % 19)) / divisor, (288 + 72 * (p / 19)) / divisor);
+            require(read("preview") == p, "corner hit test");
+        }
+    }
+    QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, QPoint(27, 144));
+    QTest::mouseMove(&view, QPoint(135, 288));
+    require(read("preview") == 79, "drag adjustment");
+    QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(135, 80));
+    require(read("preview") == -1, "drag off board");
+    auto *board = root->findChild<QQuickItem *>("board");
+    auto stone = [board](int index) {
+        QVariant color;
+        require(board && QMetaObject::invokeMethod(board, "at", Q_RETURN_ARG(QVariant, color),
+                                                   Q_ARG(QVariant, QVariant(index))),
+                "inspect intersection");
+        return color.toInt();
+    };
+    require(stone(60) == 2, "capture target");
+    click(135, 288);
+    click(590, 902);
+    require(QTest::qWaitFor([&] { return stone(60) == 0 && stone(79) == 1; }, 2000), "capture");
+    view.resize(1404, 1872);
+    settle(100);
+    click(510, 1800);
+    require(QTest::qWaitFor([&] { return screen() == "scoring"; }, 2000), "two passes");
+    click(54 + 14 * 72, 288 + 15 * 72);
+    settle(120);
+    photo("scoring");
+    click(940, 1800);
+    settle(60);
+    require(screen() == "result", "local agreement");
+    click(1150, 1800);
+    settle(60);
+    require(screen() == "lobby", "return to lobby");
+    qInfo("UI passed: corners at 1:1 and 1:2, drag, capture, overtime, reconnect, scoring, result, "
+          "lobby");
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3)
+        return 2;
+    const QString mode = argv[1], appDir = argv[2];
+    const bool verify = mode == "verify";
+    if (verify)
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    QFile manifest(appDir + "/manifest.json");
+    require(manifest.open(QFile::ReadOnly), "manifest");
+    auto config = QJsonDocument::fromJson(manifest.readAll()).object();
+    auto path = "/package" + config["entry"].toString();
+    require(QResource::registerResource(appDir + "/resources.rcc", "/package") &&
+                QFile::exists(":" + path),
+            "RCC entry");
+    qmlRegisterType<Endpoint>("net.asivery.AppLoad", 1, 0, "AppLoad");
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setSource(QUrl("qrc:" + path));
+    if (!view.rootObject())
+        return 1;
+    auto endpoint = view.rootObject()->findChild<Endpoint *>();
+    require(endpoint && endpoint->property("applicationID").toString() == config["id"].toString(),
+            "AppLoad ID");
+    if (verify) {
+        qInfo() << "Verified" << path;
+        return 0;
+    }
+#ifdef Q_OS_MACOS
+    LiveAssertion assertion;
+    if (mode == "live") {
+        QObject::connect(endpoint, &Endpoint::messageReceived, &view, [&view, &assertion] {
+            auto screen = view.rootObject()->property("screen").toString();
+            assertion.set(screen == "play" || screen == "scoring");
+        });
+    }
+#endif
+    QTemporaryDir tmp("/tmp/goban-XXXXXX");
+    require(tmp.isValid() && endpoint->server.listen(tmp.filePath("app.sock")), "private socket");
+    QProcess child;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("GOBAN_HOST", "1");
+    env.insert("GOBAN_MODE", mode == "signin" ? "live" : mode == "profile" ? "dev" : mode);
+    child.setProcessEnvironment(env);
+    child.setProcessChannelMode(QProcess::ForwardedChannels);
+    child.start(appDir + "/backend/entry", {endpoint->server.fullServerName()});
+    require(child.waitForStarted(), "launch backend");
+    const bool test = mode == "probe" || mode == "profile" || mode == "signin";
+    QObject::connect(&child, &QProcess::finished, &app, [] { QCoreApplication::exit(1); });
+    QObject::connect(view.rootObject(), SIGNAL(close()), &view, SLOT(close()));
+    view.setTitle("Goban");
+    const int h = test ? 1872 : qMin(1000, app.primaryScreen()->availableGeometry().height() - 80);
+    view.resize(h * 3 / 4, h);
+    view.show();
+    int result = 0;
+    if (test)
+        exercise(view, child, mode);
+    else
+        result = app.exec();
+    QMetaObject::invokeMethod(view.rootObject(), "unloading");
+    if (child.state() != QProcess::NotRunning && !child.waitForFinished(3000)) {
+        child.kill();
+        child.waitForFinished();
+        return 1;
+    }
+    require(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, "backend exit status");
+    qInfo("Backend exited normally");
+    return result;
+}

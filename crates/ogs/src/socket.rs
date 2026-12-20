@@ -1,0 +1,217 @@
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
+use serde_json::Value;
+use tokio::{
+    net::TcpStream,
+    sync::mpsc::{Receiver, Sender},
+    time::{sleep_until, timeout},
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
+
+use crate::{
+    Event, Failure, Request,
+    heartbeat::{Heartbeat, Stamp},
+};
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+const TIMEOUT: Duration = Duration::from_secs(12);
+const AUTH_ID: u64 = 1;
+
+// Use the two production routes the OGS web client selects on Apple devices.
+const ROUTES: [&str; 2] = ["wss://wsp.online-go.com/", "wss://wss.online-go.com/"];
+
+pub(super) async fn connect(attempt: u32) -> Result<Socket, Failure> {
+    let config = WebSocketConfig::default()
+        .max_frame_size(Some(4 * 1024 * 1024))
+        .max_message_size(Some(4 * 1024 * 1024));
+    let url = ROUTES[attempt as usize % ROUTES.len()];
+    let (socket, _) = timeout(TIMEOUT, connect_async_with_config(url, Some(config), true))
+        .await
+        .map_err(|_| Failure::Network)?
+        .map_err(|_| Failure::Network)?;
+    Ok(socket)
+}
+
+async fn send(socket: &mut Socket, frame: impl Serialize) -> Result<(), Failure> {
+    let text = serde_json::to_string(&frame).map_err(|_| Failure::Network)?;
+    timeout(Duration::from_secs(5), socket.send(Message::text(text)))
+        .await
+        .map_err(|_| Failure::Network)?
+        .map_err(|_| Failure::Network)
+}
+
+async fn next(socket: &mut Socket) -> Result<Option<Value>, Failure> {
+    loop {
+        let text = match socket.next().await {
+            Some(Ok(Message::Text(text))) => text,
+            Some(Ok(Message::Close(_))) | None => return Ok(None),
+            // Tungstenite answers protocol-level pings on its next read/write.
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+            _ => return Err(Failure::Network),
+        };
+        let frame: Value = serde_json::from_str(&text).map_err(|_| Failure::Network)?;
+        if !frame.is_array() {
+            return Err(Failure::Network);
+        }
+        match frame[0].as_str() {
+            // Never expose JWT updates to the rest of the app. On reconnect
+            // we request a fresh JWT rather than caching this push.
+            Some("user/jwt") => continue,
+            Some("HUP") => return Err(Failure::Network),
+            _ => return Ok(Some(frame)),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Authenticate<'a> {
+    jwt: &'a str,
+    client: &'static str,
+    client_version: &'static str,
+}
+
+pub(super) struct Connection {
+    socket: Socket,
+    id: u64,
+    username: String,
+    early: Vec<Value>,
+}
+
+impl Connection {
+    pub async fn open(mut socket: Socket, jwt: &str, expected_id: u64) -> Result<Self, Failure> {
+        let auth = Authenticate {
+            jwt,
+            client: "Goban",
+            client_version: env!("CARGO_PKG_VERSION"),
+        };
+        send(&mut socket, ("authenticate", auth, AUTH_ID)).await?;
+        timeout(TIMEOUT, async {
+            // Account events (notably active_game) may precede the reply.
+            // Never publish them until we have validated the player's ID.
+            let mut early = Vec::new();
+            loop {
+                let mut frame = next(&mut socket).await?.ok_or(Failure::Network)?;
+                if frame[0] == "ERROR" {
+                    return Err(Failure::Unauthorized);
+                }
+                if frame[0].as_u64() != Some(AUTH_ID) {
+                    if early.len() >= 128 {
+                        return Err(Failure::Network);
+                    }
+                    early.push(frame);
+                    continue;
+                }
+                if !frame[2].is_null() {
+                    return Err(Failure::Unauthorized);
+                }
+                let id = frame[1]["id"]
+                    .as_u64()
+                    .filter(|id| *id != 0)
+                    .ok_or(Failure::Unauthorized)?;
+                if id != expected_id {
+                    return Err(Failure::Login(
+                        "OGS authenticated a different account. Please sign in again.",
+                    ));
+                }
+                let Value::String(username) = frame[1]["username"].take() else {
+                    return Err(Failure::Unauthorized);
+                };
+                return Ok(Self {
+                    socket,
+                    id,
+                    username,
+                    early,
+                });
+            }
+        })
+        .await
+        .map_err(|_| Failure::Network)?
+    }
+
+    pub async fn pump(
+        self,
+        generation: u64,
+        rx: &mut Receiver<Request>,
+        tx: &Sender<Event>,
+        game: &mut Option<u64>,
+    ) -> Result<(), Failure> {
+        let Self {
+            mut socket,
+            id,
+            username,
+            early,
+        } = self;
+        let mut heartbeat = Heartbeat::new();
+        send(&mut socket, ("net/ping", heartbeat.ping(Stamp::now()))).await?;
+        tx.send(Event::Connected {
+            generation,
+            id,
+            username,
+        })
+        .await
+        .map_err(|_| Failure::Network)?;
+        for frame in early {
+            tx.send(Event::Frame { generation, frame })
+                .await
+                .map_err(|_| Failure::Network)?;
+        }
+        loop {
+            tokio::select! {
+                _ = tx.closed() => return Ok(()),
+                _ = sleep_until(heartbeat.deadline(game.is_some())) => {
+                    let now = Stamp::now();
+                    heartbeat.check(now)?;
+                    send(&mut socket, ("net/ping", heartbeat.ping(now))).await?;
+                }
+                request = rx.recv() => {
+                    heartbeat.check(Stamp::now())?;
+                    match request {
+                        None | Some(Request::Reconnect) => {
+                            let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
+                            return Ok(());
+                        }
+                        Some(Request::Game(id)) => *game = id,
+                        Some(Request::Send { generation: target, frame }) if target == generation => send(&mut socket, frame).await?,
+                        // Never queue a frame for retransmission on another socket.
+                        Some(Request::Send { .. } | Request::Login) => {}
+                    }
+                }
+                incoming = next(&mut socket) => {
+                    let Some(frame) = incoming? else { return Ok(()) };
+                    let now = Stamp::now();
+                    heartbeat.check(now)?;
+                    if frame[0] == "net/pong" {
+                        let Some(server_ms) = heartbeat.pong(&frame[1], now) else { continue };
+                        tx.send(Event::Time { generation, server_ms }).await.map_err(|_| Failure::Network)?;
+                        if let Some(game_id) = *game {
+                            let report = serde_json::json!({ "game_id": game_id, "latency": heartbeat.latency });
+                            send(&mut socket, ("game/latency", report)).await?;
+                        }
+                    } else if frame[0].as_u64() != Some(AUTH_ID) {
+                        tx.send(Event::Frame { generation, frame }).await.map_err(|_| Failure::Network)?;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Drive a single already-open socket, including OGS authentication. The
+/// caller owns reconnect policy and reports disconnection when this returns.
+pub async fn serve(
+    socket: Socket,
+    jwt: &str,
+    expected_id: u64,
+    generation: u64,
+    rx: &mut Receiver<Request>,
+    tx: &Sender<Event>,
+) -> anyhow::Result<()> {
+    let connection = Connection::open(socket, jwt, expected_id).await?;
+    connection.pump(generation, rx, tx, &mut None).await?;
+    Ok(())
+}
