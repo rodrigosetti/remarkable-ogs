@@ -4,12 +4,12 @@
 #include <QJSValue>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QQuickItem>
 #include <QQuickView>
 #include <QTest>
 #include <stdexcept>
 
-// The controller supplies independent GTP observations, never UI state to install.
 // Read QML labels for synchronization; inspect rendered pixels for the board.
 class Acceptance {
     QQuickView &view;
@@ -45,13 +45,71 @@ class Acceptance {
     void tap(QPoint point) {
         QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, point);
     }
-    void button(const QString &label) {
+    QQuickItem *control(const QString &value, const char *key) {
         QQuickItem *item = nullptr;
-        until([&] { return (item = find(root, "label", label)) != nullptr; },
-              qPrintable("missing or disabled: " + label));
+        until([&] { return (item = find(root, key, value)) != nullptr; },
+              qPrintable("missing or disabled: " + value));
+        return item;
+    }
+    void button(const QString &value, const char *key = "label") {
+        auto *item = control(value, key);
         tap(item->mapToScene(item->boundingRect().center()).toPoint());
     }
     static QPoint point(int i) { return {54 + 72 * (i % 19), 288 + 72 * (i / 19)}; }
+    static bool dark(const QImage &image, QPoint p) { return qGray(image.pixel(p)) < 128; }
+    static int stone(const QImage &image, int i) {
+        const auto p = point(i);
+        // Radius 23 is solid; radius 32 crosses the white stone's black rim.
+        // Both samples miss grid lines, star points and last-move markers.
+        return dark(image, p + QPoint(20, 12)) ? 1 : dark(image, p + QPoint(24, 21)) ? 2 : 0;
+    }
+    static int territory(const QImage &image, int i) {
+        // Sample inside the square corners, off the grid and beyond star points.
+        const auto p = point(i);
+        if (!dark(image, p + QPoint(12, 7)) || !dark(image, p - QPoint(7, 12)))
+            return 0;
+        return dark(image, p) ? 1 : 2;
+    }
+    static void checkCross(const QImage &image, int i, int stoneColor) {
+        // The diagonals extend beyond the 14 px half-width of a territory
+        // square. Both pixels are clear on empty points, including stars.
+        for (int dx : {-15, 15}) {
+            if (dark(image, point(i) + QPoint(dx, 15)) != (stoneColor == 2))
+                throw std::runtime_error(stoneColor ? "missing dead-stone cross" : "cross on empty point");
+        }
+    }
+    void scoreBoard(const QImage &image, const QJsonObject &cmd) {
+        const auto cells = cmd["board"].toString();
+        auto indices = [](const QString &text) {
+            QSet<int> result;
+            for (int i = 0; i < text.size(); i += 2)
+                result.insert(text[i].unicode() - 'a' + 19 * (text[i + 1].unicode() - 'a'));
+            return result;
+        };
+        const auto marked = indices(cmd["stones"].toString());
+        const auto black = indices(cmd["black"].toString());
+        const auto white = indices(cmd["white"].toString());
+        int counts[3] = {};
+        for (int i = 0; i < 361; ++i) {
+            if (cells[i] != '0') {
+                if (marked.contains(i))
+                    checkCross(image, i, cells[i].digitValue());
+            } else {
+                checkCross(image, i, 0);
+                const int owner = territory(image, i);
+                ++counts[owner];
+                if (cmd.contains("black") && owner != (black.contains(i) ? 1 : white.contains(i) ? 2 : 0))
+                    throw std::runtime_error("territory disagrees with OGS scoring positions");
+            }
+        }
+        if (cmd["both"].toBool() && (!counts[1] || !counts[2]))
+            throw std::runtime_error("self-play missing filled or outlined territory");
+        for (const char *name : {"blackTotal", "whiteTotal"}) {
+            const auto text = control(name, "objectName")->property("text").toString();
+            if (cmd.contains(name) && text != cmd[name].toString())
+                throw std::runtime_error("wrong OGS total");
+        }
+    }
     void save(const QImage &image, const QString &name) {
         if (!image.save(directory + "/" + side + "-" + name + ".png"))
             throw std::runtime_error("cannot save screenshot");
@@ -68,14 +126,10 @@ class Acceptance {
         const auto image = view.grabWindow();
         if (expected.size() != 361 || image.size() != QSize(1404, 1872))
             throw std::runtime_error("board or screenshot dimensions");
-        auto dark = [&](QPoint p) { return qGray(image.pixel(p)) < 128; };
         for (int i = 0; i < 361; ++i) {
-            const auto p = point(i);
-            // Radius 23 is solid; radius 32 crosses the white stone's black rim.
-            // Both samples miss grid lines, star points and last-move markers.
-            const int color = dark(p + QPoint(20, 12)) ? 1 : dark(p + QPoint(24, 21)) ? 2 : 0;
+            const int color = stone(image, i);
             if (expected[i].digitValue() != color ||
-                (color && dark(p) != ((color == 1) != (i == cmd["last"].toInt())))) {
+                (color && dark(image, point(i)) != ((color == 1) != (i == cmd["last"].toInt())))) {
                 qWarning("intersection (%d,%d): expected %d, rendered %d, last=%d", i % 19, i / 19,
                          expected[i].digitValue(), color, cmd["last"].toInt());
                 throw std::runtime_error("board pixels or last-move marker disagree with GNU Go");
@@ -93,13 +147,20 @@ class Acceptance {
         if (cmd.contains("photo"))
             save(image, cmd["photo"].toString());
     }
+    void offline();
+    // The online controller supplies independent GTP observations, never UI state to install.
     void dispatch(const QJsonObject &cmd) {
         const auto action = cmd["action"].toString();
         if (action == "join") {
             screen("signin");
             button("Sign in with OGS");
             screen("lobby");
+            // The active-game message inserts Resume into a Column. Finish
+            // that layout before mapping the button to a screen coordinate.
+            control("Resume #42", "label");
+            view.grabWindow();
             button("Resume #42");
+            until([&] { return field("busy").toBool(); }, "join was not submitted");
         } else if (action == "board") {
             board(cmd);
         } else if (action == "button") {
@@ -131,24 +192,16 @@ class Acceptance {
             until([&] { return field("proposal").toString() == cmd["stones"].toString(); },
                   "wrong scoring proposal");
             const auto image = view.grabWindow();
-            const auto marks = cmd["stones"].toString();
-            const auto cells = cmd["board"].toString();
-            for (int i = 0; i < marks.size(); i += 2) {
-                const int p = marks[i].unicode() - 'a' + 19 * (marks[i + 1].unicode() - 'a');
-                // Both diagonals must cross the stone, including at marked empty points.
-                for (int dx : {-13, 13}) {
-                    const bool dark = qGray(image.pixel(point(p) + QPoint(dx, 13))) < 128;
-                    if (dark == (cells[p] == '1'))
-                        throw std::runtime_error("missing scoring cross");
-                }
-            }
+            scoreBoard(image, cmd);
             save(image, "scoring");
             button("Accept score");
         } else if (action == "finish") {
             screen("result");
             if (!find(root, "text", cmd["result"].toString()))
                 throw std::runtime_error("wrong visible winner or result");
-            save(view.grabWindow(), "result");
+            const auto image = view.grabWindow();
+            scoreBoard(image, cmd);
+            save(image, "result");
             button("Lobby");
             screen("lobby");
             if (!find(root, "label", "Select rated play"))
@@ -163,10 +216,14 @@ class Acceptance {
     explicit Acceptance(QQuickView &window)
         : view(window), root(view.rootObject()), side(qEnvironmentVariable("GOBAN_TEST_PLAYER")),
           directory(qEnvironmentVariable("GOBAN_TEST_DIR")) {}
-    int run() {
-        QFile input;
-        input.open(stdin, QIODevice::ReadOnly | QIODevice::Unbuffered);
+    int run(bool offlineGame) {
         try {
+            if (offlineGame) {
+                offline();
+                return 0;
+            }
+            QFile input;
+            input.open(stdin, QIODevice::ReadOnly | QIODevice::Unbuffered);
             while (true) {
                 const auto line = input.readLine();
                 if (line.isEmpty())

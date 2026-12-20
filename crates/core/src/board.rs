@@ -97,6 +97,14 @@ impl Positions {
     }
 }
 
+pub struct Count {
+    pub territory: [usize; 2],
+    pub stones: [usize; 2],
+    pub prisoners: [usize; 2],
+    /// Empty intersections only: 0 neutral, 1 Black, 2 White.
+    pub owners: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Board {
     cells: [u8; AREA],
@@ -106,9 +114,80 @@ pub struct Board {
     handicap_left: u8,
     history: Vec<Option<usize>>,
     last_moves: [usize; 2],
+    prisoners: [usize; 2],
 }
 
 impl Board {
+    fn empty(turn: u8, handicap_left: u8) -> Self {
+        Self {
+            cells: [0; AREA],
+            turn,
+            ko: None,
+            positions: None,
+            handicap_left,
+            history: Vec::new(),
+            prisoners: [0; 2],
+            last_moves: [0; 2],
+        }
+    }
+
+    pub fn chinese() -> Self {
+        let mut board = Self::empty(BLACK, 0);
+        board.positions = Some(Positions::new(&board.cells, BLACK, false));
+        board
+    }
+
+    /// Count after virtual removal. A dead stone is a prisoner and its
+    /// intersection can score, but its cross takes priority over a square.
+    pub fn count(&self, marks: &std::collections::BTreeSet<usize>) -> Count {
+        let mut count = Count {
+            territory: [0; 2],
+            stones: [0; 2],
+            prisoners: self.prisoners,
+            owners: vec![0; AREA],
+        };
+        let mut cells = self.cells;
+        for &p in marks {
+            if cells[p] != 0 {
+                count.prisoners[usize::from(2 - cells[p])] += 1;
+            }
+            cells[p] = 0;
+        }
+        let mut region = Groups::new();
+        for (p, &color) in cells.iter().enumerate() {
+            if color != 0 {
+                count.stones[usize::from(color - 1)] += 1;
+            } else if !region.seen[p] {
+                region.len = 0;
+                region.push(p);
+                let mut borders = 0;
+                let mut cursor = 0;
+                while cursor < region.len {
+                    let q = region.queue[cursor];
+                    cursor += 1;
+                    for n in neighbors(q) {
+                        borders |= cells[n];
+                        if cells[n] == 0 && !region.seen[n] {
+                            region.push(n);
+                        }
+                    }
+                }
+                if matches!(borders, BLACK | WHITE) {
+                    for &q in region.stones() {
+                        if self.cells[q] == 0 {
+                            if marks.contains(&q) {
+                                continue;
+                            }
+                            count.owners[q] = borders;
+                        }
+                        count.territory[usize::from(borders - 1)] += 1;
+                    }
+                }
+            }
+        }
+        count
+    }
+
     pub fn from_data(data: &Value) -> Result<Self, String> {
         if data["width"] != SIZE || data["height"] != SIZE {
             return Err("Only 19×19 games are supported".into());
@@ -160,15 +239,7 @@ impl Board {
             None => BLACK,
             _ => return Err("Invalid initial player".into()),
         };
-        let mut board = Self {
-            cells: [0; AREA],
-            turn,
-            ko: None,
-            positions: None,
-            handicap_left: if free { handicap } else { 0 },
-            history: Vec::new(),
-            last_moves: [0; 2],
-        };
+        let mut board = Self::empty(turn, if free { handicap } else { 0 });
         if let Some(state) = data.get("initial_state") {
             let state = state.as_object().ok_or("Invalid initial position")?;
             for (name, color) in [("black", BLACK), ("white", WHITE)] {
@@ -309,6 +380,7 @@ impl Board {
             }
             self.cells[p] = self.turn;
             changed(p, self.turn);
+            self.prisoners[usize::from(self.turn - 1)] += captures.len;
             for &stone in captures.stones() {
                 self.cells[stone] = 0;
                 changed(stone, 0);

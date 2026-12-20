@@ -217,8 +217,9 @@ int main(int argc, char **argv) {
     LiveAssertion assertion;
     if (mode == "live") {
         QObject::connect(endpoint, &Endpoint::messageReceived, &view, [&view, &assertion] {
-            auto screen = view.rootObject()->property("screen").toString();
-            assertion.set(screen == "play" || screen == "scoring");
+            const auto session = view.rootObject()->property("session").value<QJSValue>();
+            const auto screen = session.property("screen").toString();
+            assertion.set(!session.property("local").toBool() && (screen == "play" || screen == "scoring"));
         });
     }
 #endif
@@ -227,12 +228,14 @@ int main(int argc, char **argv) {
     QProcess child;
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("GOBAN_HOST", "1");
-    env.insert("GOBAN_MODE", mode == "signin" ? "live" : mode == "profile" ? "dev" : mode);
+    const bool offline = mode == "offline-acceptance";
+    const bool acceptance = mode == "acceptance" || offline;
+    env.insert("GOBAN_MODE", mode == "signin" || offline ? "live" : mode == "profile" ? "dev" : mode);
     child.setProcessEnvironment(env);
     child.setProcessChannelMode(QProcess::ForwardedChannels);
     child.start(appDir + "/backend/entry", {endpoint->server.fullServerName()});
     require(child.waitForStarted(), "launch backend");
-    const bool test = mode == "probe" || mode == "profile" || mode == "signin" || mode == "acceptance";
+    const bool test = mode == "probe" || mode == "profile" || mode == "signin" || acceptance;
     QObject::connect(&child, &QProcess::finished, &app, [] { QCoreApplication::exit(1); });
     QObject::connect(view.rootObject(), SIGNAL(close()), &view, SLOT(close()));
     view.setTitle("Goban");
@@ -240,8 +243,8 @@ int main(int argc, char **argv) {
     view.resize(h * 3 / 4, h);
     view.show();
     int result = 0;
-    if (mode == "acceptance")
-        result = Acceptance(view).run();
+    if (acceptance)
+        result = Acceptance(view).run(offline);
     else if (test)
         exercise(view, child, mode);
     else

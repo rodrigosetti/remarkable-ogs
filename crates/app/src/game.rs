@@ -1,3 +1,4 @@
+use crate::score::{Score, Scoring};
 use goban_core::{Board, Clock, Display, decode, encode, unpack};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -24,12 +25,14 @@ pub struct Game {
     pub names: [String; 2],
     pub terms: String,
     pub result: String,
-    pub clock: Clock,
+    pub clock: Option<Clock>,
     pub start: bool,
     pub paused: bool,
     pub accepted: [bool; 2],
     pub proposal: String,
-    pub removed: BTreeSet<usize>,
+    removed: BTreeSet<usize>,
+    scoring: Scoring,
+    pub score: Option<Score>,
     pub ids: [u64; 2],
     pub undo: Option<UndoRequest>,
     loaded_moves: usize,
@@ -38,7 +41,7 @@ pub struct Game {
     shown: [Option<Display>; 2],
 }
 
-fn points(s: &str) -> Result<BTreeSet<usize>, String> {
+pub(crate) fn points(s: &str) -> Result<BTreeSet<usize>, String> {
     if !s.is_ascii() || s.len() % 2 != 0 {
         return Err("Invalid score proposal".into());
     }
@@ -57,6 +60,44 @@ fn duration(seconds: &Value) -> String {
 }
 
 impl Game {
+    pub fn offline(mine: u8, level: u8) -> Self {
+        let mut names = ["You".into(), "You".into()];
+        names[2 - mine as usize] = format!("GNU Go · Level {level}");
+        Self {
+            board: Board::chinese(),
+            phase: Phase::Play,
+            mine,
+            names,
+            terms: format!("Chinese  /  Untimed  /  Komi {}", crate::gtp::KOMI),
+            result: String::new(),
+            clock: None,
+            start: false,
+            paused: false,
+            accepted: [false; 2],
+            proposal: String::new(),
+            removed: BTreeSet::new(),
+            scoring: Scoring {
+                japanese: false,
+                komi: crate::gtp::KOMI,
+                handicap: 0,
+            },
+            score: None,
+            ids: [0; 2],
+            undo: None,
+            loaded_moves: usize::from(mine == 2),
+            tc: Value::Null,
+            last_stamp: 0,
+            shown: [None, None],
+        }
+    }
+
+    pub fn my_turn(&self) -> bool {
+        self.phase == Phase::Play
+            && !self.paused
+            && self.undo.is_none()
+            && self.board.turn() == self.mine
+    }
+
     pub fn new(data: &Value, user: u64, server: i64, now: u64) -> Result<Self, String> {
         let board = Board::from_data(data)?;
         let players = &data["players"];
@@ -135,12 +176,14 @@ impl Game {
             tc: tc.clone(),
             start,
             paused: !start && clock.active() == 0,
-            clock,
+            clock: Some(clock),
             last_stamp: wire["last_move"].as_i64().unwrap_or_default(),
             shown: [None, None],
             accepted,
             proposal,
             removed,
+            scoring: Scoring::from_game(data)?,
+            score: None,
         };
         game.set_undo(
             &data["undo_requested"],
@@ -149,6 +192,8 @@ impl Game {
         );
         if phase == Phase::Finished {
             game.finish(data);
+        } else if phase == Phase::Scoring {
+            game.begin_scoring();
         }
         Ok(game)
     }
@@ -219,30 +264,65 @@ impl Game {
         } else {
             format!("{winner} · {outcome}")
         };
-        if let (Some(b), Some(w)) = (
-            data["score"]["black"]["total"].as_f64(),
-            data["score"]["white"]["total"].as_f64(),
-        ) {
-            self.result.push_str(&format!("  (B {b} : W {w})"));
-        }
+        let margin = outcome
+            .strip_suffix(" points")
+            .or_else(|| outcome.strip_suffix(" point"))
+            .and_then(|n| n.parse::<f64>().ok());
+        let draw = matches!(outcome, "Draw" | "Jigo" | "Tie");
+        let scored = margin.is_some()
+            || draw
+            || (outcome == "Finished" && data["score"]["black"]["total"].is_number());
+        self.score = scored
+            .then(|| {
+                self.scoring
+                    .count(&self.board, &self.removed, &data["score"])
+            })
+            .filter(|score| {
+                // A margin-only result must not be paired with a contradictory
+                // estimate. Open borders and seki can change the final count.
+                let diff = score.rows[0].total - score.rows[1].total;
+                score.official
+                    || (draw && diff == 0.0)
+                    || (winner == "Black wins" && margin == Some(diff))
+                    || (winner == "White wins" && margin == Some(-diff))
+            });
         self.phase = Phase::Finished;
     }
 
     pub fn snapshot(&self, ui: &mut Vec<Value>) {
         ui.push(json!({"kind":"board", "cells":self.board.cells(), "last":self.board.history().last().copied().flatten().map_or(-1,|p|p as i32)}));
-        self.marks(ui);
     }
 
-    fn marks(&self, ui: &mut Vec<Value>) {
-        ui.push(json!({"kind":"marks","points":self.removed}));
+    pub fn begin_scoring(&mut self) {
+        self.phase = Phase::Scoring;
+        self.score = Some(self.scoring.count(&self.board, &self.removed, &Value::Null));
     }
 
-    pub fn change_proposal(&mut self, s: &str, ui: &mut Vec<Value>) -> Result<(), String> {
+    pub fn finish_local(&mut self) {
+        self.result = self
+            .score
+            .as_ref()
+            .expect("active scoring proposal")
+            .result();
+        self.phase = Phase::Finished;
+    }
+
+    pub fn resume(&mut self) {
+        self.phase = Phase::Play;
+        self.removed.clear();
+        self.proposal.clear();
+        self.accepted = [false; 2];
+        self.score = None;
+    }
+
+    pub fn change_proposal(&mut self, s: &str) -> Result<(), String> {
         let next = points(s)?;
         if next != self.removed {
             self.accepted = [false; 2];
             self.removed = next;
-            self.marks(ui);
+            if self.phase == Phase::Scoring {
+                self.begin_scoring();
+            }
         }
         self.proposal = s.to_owned();
         Ok(())
@@ -260,6 +340,10 @@ impl Game {
 
     pub fn accept(&mut self, data: &Value) -> Result<(), String> {
         if data["phase"] == "finished" {
+            if let Some(s) = data["removed"].as_str().or_else(|| data["stones"].as_str()) {
+                self.removed = points(s)?;
+                self.proposal = s.to_owned();
+            }
             self.finish(data);
         } else if let Some(s) = data["stones"].as_str()
             && points(s)? == self.removed
@@ -278,16 +362,18 @@ impl Game {
         if stamp < self.last_stamp {
             return Ok(());
         }
-        self.clock = Clock::from_wire(wire, &self.tc, server, now)?;
+        let clock = Clock::from_wire(wire, &self.tc, server, now)?;
         self.last_stamp = stamp;
         self.start = wire["start_mode"] == true;
-        self.paused = !self.start && self.clock.active() == 0;
+        self.paused = !self.start && clock.active() == 0;
+        self.clock = Some(clock);
         Ok(())
     }
 
     fn emit_clock(&mut self, color: u8, now: u64, ui: &mut Vec<Value>) {
         let shown = &mut self.shown[color as usize - 1];
-        let display = self.clock.display(color, now);
+        let Some(clock) = &self.clock else { return };
+        let display = clock.display(color, now);
         if shown.as_ref() != Some(&display) {
             ui.push(json!({"kind":"clock","color":color,"value":display}));
             *shown = Some(display);
@@ -297,8 +383,10 @@ impl Game {
     pub fn tick(&mut self, now: u64, ui: &mut Vec<Value>) {
         if self.start {
             self.emit_clock(self.board.turn(), now, ui);
-        } else if self.clock.active() != 0 {
-            self.emit_clock(self.clock.active(), now, ui);
+        } else if let Some(clock) = &self.clock
+            && clock.active() != 0
+        {
+            self.emit_clock(clock.active(), now, ui);
         }
     }
 
@@ -327,12 +415,19 @@ impl Game {
         Ok(true)
     }
 
-    fn apply(&mut self, point: Option<usize>, now: u64, ui: &mut Vec<Value>) -> Result<(), String> {
+    pub fn place(&mut self, point: Option<usize>, ui: &mut Vec<Value>) -> Result<(), String> {
         let changes = self.board.play(point)?;
         self.undo = None;
         ui.push(json!({"kind":"delta","changes":changes,"last":point.map_or(-1,|p|p as i32)}));
-        if self.clock.active() != self.board.turn() {
-            self.clock.played(self.board.turn(), now);
+        Ok(())
+    }
+
+    fn apply(&mut self, point: Option<usize>, now: u64, ui: &mut Vec<Value>) -> Result<(), String> {
+        self.place(point, ui)?;
+        if let Some(clock) = &mut self.clock
+            && clock.active() != self.board.turn()
+        {
+            clock.played(self.board.turn(), now);
         }
         self.start = false;
         self.sync_clocks(now, ui);
@@ -353,17 +448,12 @@ impl Game {
         });
         self.apply(reply, now, ui)?;
         if point.is_none() {
-            self.phase = Phase::Scoring;
+            self.begin_scoring();
         }
         Ok(())
     }
 
-    pub fn local_mark(
-        &mut self,
-        stones: &str,
-        remove: bool,
-        ui: &mut Vec<Value>,
-    ) -> Result<(), String> {
+    pub fn local_mark(&mut self, stones: &str, remove: bool) -> Result<(), String> {
         for p in points(stones)? {
             if remove {
                 self.removed.insert(p);
@@ -372,7 +462,7 @@ impl Game {
             }
         }
         self.proposal = self.removed.iter().map(|&p| encode(Some(p))).collect();
-        self.marks(ui);
+        self.begin_scoring();
         Ok(())
     }
 }

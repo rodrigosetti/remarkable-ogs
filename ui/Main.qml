@@ -31,10 +31,10 @@ Rectangle {
         switch (msg.kind) {
         case 'status':
             if (msg.screen !== screen || !msg.canAct || msg.undo) confirming = false
+            board.showScore(msg.score)
             session = msg; break
         case 'board': board.sync(msg.cells, msg.last); break
         case 'delta': board.delta(msg.changes, msg.last); break
-        case 'marks': board.marks(msg.points); break
         case 'clock': if (msg.color === 1) black = msg.value; else white = msg.value; break
         case 'metrics': simulated = msg.elapsed; wakeups = msg.wakeups; break
         }
@@ -57,19 +57,26 @@ Rectangle {
                 font.pixelSize: 32; font.bold: true; color: 'white'; textFormat: Text.PlainText; elide: Text.ElideRight
                 text: session.connection + '   /   ' + (screen === 'scoring' ? 'SCORING' : screen === 'result' ? 'RESULT' :
                       (session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) + '   /   ' +
-                      (session.handicapLeft ? 'Handicap stones left: ' + session.handicapLeft : session.moveNo + ' moves')
+                      (session.handicapLeft ? 'Handicap stones left: ' + session.handicapLeft :
+                       session.moveNo === 1 ? '1 move' : session.moveNo + ' moves') +
+                      (session.score && !session.local && !session.score.official ? '   /   ESTIMATED COUNT' : '')
             }
             PlayerClock {
                 id: topClock; x: 48; y: 66
                 side: 3 - session.mine; player: side === 1 ? session.black : session.white
                 clock: side === 1 ? root.black : root.white
+                untimed: !!session.untimed
+                score: session.score
                 turn: session.turn === side && screen === 'play'; uncertain: !session.online && screen !== 'result'
             }
             Text {
                 x: 48; y: 183; width: 1308; height: 48
-                font.pixelSize: 33; fontSizeMode: Text.Fit; minimumPixelSize: 23; textFormat: Text.PlainText
+                font.pixelSize: 33; fontSizeMode: Text.Fit; minimumPixelSize: 23
+                textFormat: Text.PlainText; elide: Text.ElideRight
                 text: {
-                    if (session.note || !root.undo) return session.note || session.terms
+                    if (session.note) return session.note
+                    if (session.score && screen === 'result') return 'Solid squares: Black   /   Outlined squares: White   /   ×: Dead stone'
+                    if (!root.undo) return session.terms
                     const moves = root.undo.count === 1 ? '1 move' : root.undo.count + ' moves'
                     return (root.undo.mine ? 'You asked to undo ' : 'Opponent asks to undo ') +
                            moves + '. This does not pause the clock.'
@@ -85,6 +92,8 @@ Rectangle {
                 id: bottomClock; x: 48; y: 1638
                 side: session.mine; player: side === 1 ? session.black : session.white
                 clock: side === 1 ? root.black : root.white
+                untimed: !!session.untimed
+                score: session.score
                 turn: session.turn === side && screen === 'play'; uncertain: !session.online && screen !== 'result'
             }
             Row {
@@ -127,7 +136,7 @@ Rectangle {
             }
             Row {
                 x: 48; y: 1752; spacing: 24; visible: screen === 'result'
-                Text { width: 890; height: 100; verticalAlignment: Text.AlignVCenter; font.pixelSize: 44; font.bold: true; fontSizeMode: Text.Fit; textFormat: Text.PlainText; text: session.result }
+                Text { width: 890; height: 100; verticalAlignment: Text.AlignVCenter; font.pixelSize: 56; font.bold: true; fontSizeMode: Text.Fit; textFormat: Text.PlainText; text: session.result }
                 Action { width: 394; label: 'Lobby'; primary: true; onClicked: root.send({action:'lobby'}) }
             }
         }

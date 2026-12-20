@@ -14,10 +14,11 @@ acceptance = ["dep:tokio-tungstenite"]
 anyhow = "1"
 goban-core = { path = "../core" }
 goban-ogs = { path = "../ogs" }
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = { version = "0.6", features = ["all"] }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.28", optional = true, default-features = false, features = ["connect"] }
 uuid = { version = "1", features = ["v4"] }
 

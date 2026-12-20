@@ -7,13 +7,44 @@ Item {
     Lobby {
         id: lobby
         width: 1404; height: 1872; scale: 0.5; transformOrigin: Item.TopLeft
-        session: ({screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',note:'',busy:false,active:42})
+        session: ({screen:'signin',local:false,online:false,user:'',connection:'Starting',note:'',busy:true})
     }
     SignalSpy { id: requests; target: lobby; signalName: 'action' }
     TestCase {
         name: 'Lobby'
         when: windowShown
+        function init() { requests.clear() }
+
+        function test_offlineLevelLimitsAndRetry() {
+            const saved = {screen:'offline',local:false,online:false,connection:'Offline',note:'',busy:false,level:0}
+            lobby.session = saved
+            waitForRendering(lobby)
+            const down = findChild(lobby, 'levelDown')
+            const up = findChild(lobby, 'levelUp')
+            const level = findChild(lobby, 'offlineLevel')
+            compare(level.text, '0')
+            mouseClick(down)
+            compare(level.text, '0')
+            for (let i = 0; i < 11; ++i) mouseClick(up)
+            compare(level.text, '10')
+            mouseClick(findChild(lobby, 'chooseWhite'))
+            const start = findChild(lobby, 'startOffline')
+            mouseClick(start)
+            compare(requests.signalArguments[0][0], {action:'startoffline',level:10,color:2})
+
+            lobby.session = Object.assign({}, saved, {note:'Could not start GNU Go. '.repeat(30)})
+            waitForRendering(lobby)
+            const error = findChild(lobby, 'offlineError')
+            verify(error.visible && error.height > 0)
+            verify(error.mapToItem(lobby, error.width, error.height).y <= lobby.height)
+            mouseClick(down)
+            mouseClick(start)
+            compare(requests.signalArguments[1][0], {action:'startoffline',level:9,color:2})
+        }
+
         function test_ratingRequiresTwoDifferentControls() {
+            lobby.session = {screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',note:'',busy:false,active:42}
+            waitForRendering(lobby)
             const select = findChild(lobby, 'selectRated')
             const confirm = findChild(lobby, 'confirmRated')
             const bottom = confirm.mapToItem(lobby, confirm.width, confirm.height)

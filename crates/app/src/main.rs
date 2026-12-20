@@ -1,9 +1,12 @@
 #[cfg(feature = "acceptance")]
 mod acceptance;
 mod game;
+mod gtp;
 mod ipc;
+mod offline;
 #[cfg(test)]
 mod replay;
+mod score;
 mod session;
 
 use anyhow::{Context, Result};
@@ -88,6 +91,7 @@ async fn main() -> Result<()> {
                 }
             }
             Some(event)=incoming.recv(),if !local=>session.event(event,elapsed()),
+            ()=session.engine_reply()=>{}
             _=timer(delay)=>{wakes+=1;session.wake(elapsed());}
         }
         for frame in session.ui.drain(..) {

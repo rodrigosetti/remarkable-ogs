@@ -25,12 +25,22 @@ Item {
         }
         Text { text: 'Goban'; font.pixelSize: 136; font.bold: true }
         Rectangle { width: parent.width; height: 5; color: 'black' }
+        Loader {
+            active: lobby.session.screen === 'offline'; visible: active; width: parent.width
+            sourceComponent: OfflineSetup {
+                session: lobby.session
+                onAction: intent => lobby.action(intent)
+            }
+        }
         Text {
+            visible: session.screen !== 'offline'
             width: parent.width; font.pixelSize: 45; wrapMode: Text.Wrap; textFormat: Text.PlainText
             text: session.screen === 'signin' ? 'Online-Go.com   /   Live Go' : session.local ? 'Offline practice' : 'Signed in as ' + session.user
         }
         Text {
-            visible: text.length > 0; width: parent.width; font.pixelSize: 36; wrapMode: Text.Wrap; textFormat: Text.PlainText
+            visible: session.screen !== 'offline' && text.length > 0
+            width: parent.width; font.pixelSize: 36; wrapMode: Text.Wrap; textFormat: Text.PlainText
+            maximumLineCount: 4; elide: Text.ElideRight
             text: session.connection + (session.note ? '  ·  ' + session.note : '')
         }
         Action {
@@ -49,8 +59,18 @@ Item {
             width: parent.width; label: 'Forget saved account'; enabled: !session.busy
             onClicked: lobby.action({action:'forget'})
         }
+        Column {
+            visible: session.screen === 'signin'; width: parent.width; spacing: 42
+            Rectangle { width: parent.width; height: 3; color: 'black' }
+            Text { text: 'GNU Go   /   No connection needed'; font.pixelSize: 45 }
+            Action {
+                objectName: 'offlineGame'; width: parent.width; height: 130; label: 'Offline game'
+                enabled: !session.busy; onClicked: lobby.action({action:'offline'})
+            }
+        }
         Action {
-            visible: session.local; label: 'New practice game'; width: parent.width; primary: true
+            visible: session.local && session.screen === 'lobby'
+            label: 'New practice game'; width: parent.width; primary: true
             onClicked: lobby.action({action:'practice'})
         }
         Column {

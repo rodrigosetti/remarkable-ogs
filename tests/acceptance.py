@@ -104,6 +104,21 @@ class Referee:
                 cells[point(vertex)] = str(n)
         return "".join(cells)
 
+    async def final_count(self, cells, dead):
+        # GNU Go settles open borders internally for final_score. Its GTP
+        # territory lists contain only points empty on the original board.
+        removed = {point(v) for v in dead}
+        rows = {}
+        for color, side, komi in [("1", "black", 0), ("2", "white", 7.5)]:
+            vertices = await self.gtp(f"final_status_list {side}_territory")
+            occupied = {i for i, stone in enumerate(cells) if stone == color}
+            territory = {point(v) for v in vertices.split()} | (removed - occupied)
+            living = occupied - removed
+            area = living | territory
+            rows[side] = dict(territory=len(territory), stones=len(living), komi=komi,
+                              total=len(area) + komi, scoring_positions="".join(map(encode, sorted(area))))
+        return rows
+
 
 class Client:
     def __init__(self, child):
@@ -252,6 +267,7 @@ async def play(clients, engine, record, directory):
     if record:
         check(len(history) == len(record["moves"]), "early end of beta recording")
         outcome, removed, winner = record["outcome"], record["removed"], 9
+        rows = record["score"]
     else:
         check(captures > 0, "self-play never captured a stone")
         score = await engine.gtp("final_score")
@@ -259,21 +275,27 @@ async def play(clients, engine, record, directory):
         outcome = f"{float(score[2:]):g} points"
         dead = (await engine.gtp("final_status_list dead")).split()
         removed = "".join(sorted(encode(point(v)) for v in dead))
+        rows = await engine.final_count(stones, dead)
+        margin = rows["black"]["total"] - rows["white"]["total"]
+        check(margin == float(score[2:]) * (1 if winner == 7 else -1),
+              "GNU Go territory does not account for the final margin")
     await broadcast("phase", "stone removal")
     await broadcast("removed_stones", {"all_removed": removed})
     for player, client in clients.items():
-        await client.ui("accept", stones=removed, board=stones)
+        await client.ui("accept", stones=removed, board=stones, both=not record)
         await client.expect("game/removed_stones/accept", {"game_id": 42, "stones": removed,
                                                          "strict_seki_mode": False})
         await broadcast("removed_stones_accepted", {"player_id": player, "stones": removed})
-    final = {"phase": "finished", "winner": winner, "outcome": outcome}
+    expected = {}
+    final = {"phase": "finished", "winner": winner, "outcome": outcome, "score": rows}
     result = ("Black" if winner == 7 else "White") + " wins · " + outcome
-    if record:
-        final["score"] = record["score"]
-        result += "  (B 19 : W 48.5)"
+    for side, row in rows.items():
+        # A score of zero territory permits no squares on empty intersections.
+        expected[side] = row["scoring_positions"] if row["territory"] else ""
+        expected[side + "Total"] = f'{row["total"]:g}'
     await broadcast("removed_stones_accepted", final)
     for c in clients.values():
-        await c.ui("finish", result=result)
+        await c.ui("finish", result=result, board=stones, stones=removed, both=not record, **expected)
         await c.expect("game/disconnect", {"game_id": 42}, ack=False)
         await c.ui("quit")
     await engine.gtp("quit")

@@ -1,6 +1,6 @@
 # Goban
 
-Live 19×19 Go on macOS, with a portrait Qt Quick board shared with AppLoad. **Offline play, the emulator, and ARM packaging have been tested. An authenticated human game on OGS has not.**
+Live OGS and offline 19×19 Go against GNU Go, with a portrait Qt Quick board shared by macOS and AppLoad. **An authenticated human game on OGS and physical tablet operation are not verified.**
 
 ## Start on a Mac
 
@@ -14,11 +14,23 @@ make dev           # local fixture; no account, no OGS requests
 
 Set `QMAKE` to a Qt 6 qmake executable to override discovery. Downloads and native builds live under `.work/` and `target/`. The first build needs access to the Cargo registry. No tablet or system Qt modification is needed.
 
+## Play offline against GNU Go
+
+On a Mac, install GNU Go 3.8 (`brew install gnugo`) and run `make live` to open the launch screen. The reMarkable package includes its own engine. Choose **Offline game** instead of signing in. No account, OAuth client ID, internet connection or OGS game is needed. Offline games cannot affect your rating.
+
+Choose Black or White, set the level with **− / +** (0–10, initially 3) and tap **Start game**. Goban remembers the last level in `~/.goban/gnugo-level`, not the game position. Higher levels may take longer; they are not kyu ranks. GNU Go thinks only on request. Games are untimed, with Chinese area scoring and 7.5 komi. Black plays first. **Undo** takes back your move and GNU Go's reply, not an opening move by GNU Go.
+
+Two consecutive passes bring up GNU Go's proposed dead stones. Tap groups to correct them. Tap an empty territory square to exclude that point from the count; tap the same intersection to restore it. **Accept score** counts living stones and surrounded points after removal. **Reject & resume** continues play. **Lobby** after a result returns to the launch screen. Closing the app ends offline play.
+
+## Development fixture and shared controls
+
 Black is below in practice. In a live game **your clock is always below**; the board does not rotate. Press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview. In practice, placing immediately below the white stone on the upper-left star point captures it. The deterministic opponent plays a legal reply and answers a pass with a pass. Practice is not a scoring engine or an OGS game.
 
 **Undo** in practice takes back your move and the automatic reply, up to the starting position. In live play, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
 
-Use **Pass** separately. **Resign** requires confirmation. After two passes, tap groups to mark dead stones or empty intersections to mark neutral points. Crosses show the proposal. Changes invalidate agreement. **Reject & resume** disputes it. **Accept score** accepts the displayed proposal; wait for the server's result, then choose **Lobby**. A question mark means clock time is uncertain. During reconnection moves are locked. A missing move is never resent automatically. **Closing the window does not resign, pause the clock or guarantee cancellation of a search.** Cancel a search explicitly.
+Use **Pass** separately. **Resign** requires confirmation. After two passes, solid squares show Black territory and outlined squares show White territory. Crosses mark dead stones only. Tap stones to change the proposal and update the count. Chinese and AGA count stones plus territory; Japanese counts territory plus prisoners. Totals include komi and any handicap compensation. The online count is an estimate until OGS supplies the score. OGS decides the winner, margin and final territory. A dash means a score component is unavailable.
+
+Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accept score** accepts the displayed proposal; wait for the server's result, then choose **Lobby**. A question mark means clock time is uncertain. During reconnection moves are locked. A missing move is never resent automatically. **Closing the window does not resign, pause the clock or guarantee cancellation of a search.** Cancel a search explicitly.
 
 ## Live sign-in and human acceptance
 
@@ -31,7 +43,7 @@ Use **Pass** separately. **Resign** requires confirmation. After two passes, tap
 
 For **40 minutes + 10 seconds per move**, arrange a custom live 19×19 Fischer game on OGS and open it by ID or use **Resume**. Quick Match only offers [preset clocks](https://github.com/online-go/online-go.com/blob/main/src/views/Play/SPEED_OPTIONS.ts), not custom starting times.
 
-The intended scope excludes bots, team games, correspondence, chat, hints and analysis. Japanese games use simple ko, Chinese games use positional superko and AGA games use situational superko (same stones and same player to move). None allows self-capture. Fischer clocks show the per-move increment; the game terms include the bank cap. Live games use server time and results, not a local timeout decision. macOS requests an idle-sleep assertion during live play and scoring only; closing the lid can still interrupt play.
+Online games remain human-only. Team games, correspondence, chat, hints and analysis are not supported. Japanese games use simple ko, Chinese games use positional superko and AGA games use situational superko (same stones and same player to move). None allows self-capture. Fischer clocks show the per-move increment; the game terms include the bank cap. Live games use server time and results, not a local timeout decision. macOS requests an idle-sleep assertion during live play and scoring only; closing the lid can still interrupt play.
 
 ## Sign in on reMarkable without a computer
 
@@ -48,6 +60,7 @@ The intended scope excludes bots, team games, correspondence, chat, hints and an
 | Command | What it runs |
 | --- | --- |
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
+| `make acceptance-offline` | Play GNU Go through the real launch screen and board as both colors. Checks rendered stones, undo, scoring, results and remembered strength after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance` | Play an entire 19×19 game between two offscreen Qt clients with GNU Go choosing both sides. No OGS traffic. |
 | `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
 | `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `scoring.png`. |
@@ -59,7 +72,7 @@ The intended scope excludes bots, team games, correspondence, chat, hints and an
 
 ### Automated game acceptance
 
-Install `gnugo` (tested with GNU Go 3.8) and `uv` in addition to the Mac build tools (`brew install gnugo uv`). Run the two acceptance targets separately. `uv` manages the pinned WebSocket dependency. Neither target loads `.env` or uses your OGS sign-in. The acceptance build connects only to loopback and cannot run in live mode.
+Install `gnugo` (tested with GNU Go 3.8) and `uv` in addition to the Mac build tools (`brew install gnugo uv`). Run the acceptance targets separately. None loads `.env` or uses your OGS sign-in. `acceptance-offline` runs the normal app with isolated level settings. The two network protocol tests below use `uv` for the pinned WebSocket dependency and an acceptance build that connects only to loopback and cannot run in live mode.
 
 Each run launches two native Qt windows offscreen, each with its own Rust process. The driver clicks sign-in, Resume, board intersections, Play, Pass, Accept score and Lobby. A local WebSocket peer checks the outgoing OGS commands and drops the fifth move's reply and broadcast to the sender. The clients withdraw one undo request, decline a two-move request and accept another request. GNU Go rolls back the move (a capture in self-play), then the driver checks both restored boards before replaying it.
 
@@ -67,9 +80,11 @@ Before every turn the test checks the rendered pixels of all 361 intersections a
 
 The [beta game](https://beta.online-go.com/game/10399) is a completed Chinese-rules blitz game. Replay uses its moves, removal proposal and outcome with local identities and a supported live clock. This is **not** a new game on OGS. Neither test verifies real OAuth, matchmaking, physical tablet input or E Ink. [OGS requires separate moderator-approved bot accounts even on beta](https://github.com/online-go/gtp2ogs#connecting-to-the-beta-server); never connect this driver to a human account.
 
-Packaging additionally needs `rustup`, `uv`, `file`, `tar` and `llvm-readelf` or `readelf` (Homebrew `llvm` also detected). It adds `armv7-unknown-linux-musleabihf` to rustup and installs Zig 0.14.1 and cargo-zigbuild 0.25.1 under `.work/arm`. The package contains `manifest.json`, `icon.png`, `resources.rcc` and executable `backend/entry`. Eventual location: `/home/root/xovi/exthome/appload/goban/`. **No installation or firmware change is performed.** Tablet pairing, firmware/Qt compatibility, Marker and touch precision, Wi-Fi, physical refresh, ghosting, sleep and battery life require hardware.
+Packaging additionally needs `rustup`, `uv`, `cc`, GNU Make, `curl`, `shasum`, `sed`, `file`, `tar` and `llvm-readelf` or `readelf` (Homebrew `llvm` also detected). It adds `armv7-unknown-linux-musleabihf`, installs Zig 0.14.1 and cargo-zigbuild 0.25.1 under `.work/arm`, and downloads and verifies GNU Go 3.8. The package includes `manifest.json`, `icon.png`, `resources.rcc`, `backend/entry`, `backend/gnugo` and the separate engine's source, build script and notices in `gnugo-3.8/`. Eventual location: `/home/root/xovi/exthome/appload/goban/`. **No installation or firmware change is performed.** Tablet pairing, firmware/Qt compatibility, Marker and touch precision, Wi-Fi, physical refresh, ghosting, sleep and battery life require hardware.
 
 ## Verification record · 2026-12-20
+
+- **Offline GNU Go — passed on Mac and under ARM emulation.** `make acceptance-offline` verified the rendered setup, both colors, undo, score edits, resumption, result and remembered level. With networking disabled, the packaged ARM backend played GNU Go via AppLoad IPC at levels 0, 3 and 10. Physical move latency and battery use are unmeasured.
 
 - **Mac host — passed.** macOS 27.0.1 arm64, Xcode 27.3, Apple Clang 21, Make 3.81, Rust/Cargo 1.100.0, Qt 6.9.3, uv 0.13.5. Native `dev` and `live` windows launched and exited with their backends. 30 Rust tests and four QML test functions passed, including a loopback match through scoring and the lobby. The native probe checked corners at 1:1 and 1:2, dragging off, capture, overtime, offline lockout and scoring. `Cargo.lock` pins Tokio 1.54.2, serde 1.0.230, reqwest 0.12.28, tokio-tungstenite 0.28.0 and rustls 0.23.49.
 - **Paint budget — passed.** In 120 simulated seconds: 122 timer wakes, 122 clock text changes including period transitions, zero extra grid paints and zero stone changes. Five real seconds offscreen: five clock changes, zero extra grid paints; Qt 0.049% CPU / 6 interrupt wakes, Rust 0.014% / 11; zero package-idle wakes for both (`proc_pid_rusage`, Mach ticks). These short samples vary and say nothing about physical E Ink damage regions or battery runtime.

@@ -9,6 +9,32 @@ fn setup(black: &str, white: &str) -> Value {
 }
 
 #[test]
+fn territory_excludes_dame_and_marked_empty_points_but_counts_dead_stones() {
+    let mut board = Board::chinese();
+    assert_eq!(board.count(&Default::default()).territory, [0, 0]);
+    // Black surrounds A19, White surrounds T1. Everything else is shared.
+    board
+        .replay(&[Some(1), Some(359), Some(19), Some(341)])
+        .unwrap();
+    let count = board.count(&Default::default());
+    assert_eq!(count.territory, [1, 1]);
+    assert_eq!(count.stones, [2, 2]);
+    assert_eq!(
+        (count.owners[0], count.owners[360], count.owners[180]),
+        (1, 2, 0)
+    );
+    let neutral = board.count(&[0].into());
+    assert_eq!(neutral.territory, [0, 1]);
+    assert_eq!(neutral.owners[0], 0);
+    let dead = board.count(&[359, 341].into());
+    assert_eq!(dead.territory, [359, 0]);
+    assert_eq!(dead.stones, [2, 0]);
+    assert_eq!(dead.prisoners, [2, 0]);
+    assert_eq!((dead.owners[359], dead.owners[360]), (0, 1));
+    assert_eq!(board.cells()[359], 2);
+}
+
+#[test]
 fn wire_coordinates_and_pass() {
     for (point, wire) in [(0, "aa"), (18, "sa"), (342, "as"), (360, "ss"), (27, "ib")] {
         assert_eq!(encode(Some(point)), wire);
@@ -83,6 +109,7 @@ fn capture_multiple_groups_only_once() {
     changes.sort_unstable();
     assert_eq!(changes, [(0, 0), (1, 0), (19, 0), (20, 1), (21, 0)]);
     assert!(board.group(1).is_empty());
+    assert_eq!(board.count(&Default::default()).prisoners, [4, 0]);
 }
 
 #[test]

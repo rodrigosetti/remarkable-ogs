@@ -45,6 +45,42 @@ fn outbound(s: &mut Session) -> Value {
 }
 
 #[test]
+fn offline_setup_cannot_queue_sign_in_or_take_over_a_live_game() {
+    let mut s = Session::new(false);
+    s.intent(Intent::Offline, 0);
+    for action in [
+        Intent::Login,
+        Intent::Find { rated: true },
+        Intent::Join { id: 42 },
+        Intent::Play { point: 3 },
+        Intent::Pass,
+        Intent::Resign { confirmed: true },
+    ] {
+        s.intent(action, 0);
+        assert!(s.requests.is_empty());
+        assert_eq!(s.ui.last().unwrap()["screen"], "offline");
+    }
+    for (level, color) in [(11, 1), (0, 0), (10, 3)] {
+        s.intent(Intent::StartOffline { level, color }, 0);
+        let status = s.ui.last().unwrap();
+        assert_eq!(status["busy"], false);
+        assert!(!status["note"].as_str().unwrap().is_empty());
+    }
+    s.intent(Intent::Lobby, 0);
+    s.intent(Intent::Login, 0);
+    s.intent(Intent::Offline, 0);
+    assert_eq!(s.ui.last().unwrap()["screen"], "signin");
+    assert!(matches!(s.requests.as_slice(), [Request::Login]));
+
+    let mut s = game();
+    s.intent(Intent::Offline, 0);
+    s.intent(Intent::StartOffline { level: 3, color: 2 }, 0);
+    assert_eq!(s.ui.last().unwrap()["screen"], "play");
+    s.intent(Intent::Play { point: 79 }, 0);
+    assert_eq!(outbound(&mut s)[1], json!({"game_id":42,"move":"de"}));
+}
+
+#[test]
 fn resume_chinese_fischer_with_five_free_placements() {
     let mut d = data();
     d["rules"] = json!("chinese");
@@ -161,10 +197,10 @@ fn custom_fischer_keeps_forty_minutes_and_adds_ten_seconds() {
     sync(&mut s, 1, d);
     let g = s.game.as_ref().unwrap();
     assert!(g.terms.contains("Fischer 40m + 10s"));
-    assert_eq!(g.clock.display(1, 0).text, "40:00");
+    assert_eq!(g.clock.as_ref().unwrap().display(1, 0).text, "40:00");
     let played = json!(["game/42/move",{"move_number":41,"move":[3,4]}]);
     s.event(event(1, played), 15_000);
-    let clock = &s.game.as_ref().unwrap().clock;
+    let clock = s.game.as_ref().unwrap().clock.as_ref().unwrap();
     assert_eq!(clock.display(1, 15_000).text, "39:55");
     assert_eq!(clock.display(2, 15_000).text, "40:00");
 }
@@ -198,7 +234,14 @@ fn rated_search_plays_negotiated_rules_and_clocks_without_requeueing() {
         let status = s.ui.last().unwrap();
         let terms = status["terms"].as_str().unwrap();
         assert!(terms.contains(name) && terms.contains(&format!("Komi {komi}")));
-        let clock = s.game.as_ref().unwrap().clock.display(2, 0);
+        let clock = s
+            .game
+            .as_ref()
+            .unwrap()
+            .clock
+            .as_ref()
+            .unwrap()
+            .display(2, 0);
         if use_fischer {
             assert!(terms.contains("Fischer 10m + 10s (max 1h)"));
             assert_eq!(clock.increment, Some(10));
@@ -317,7 +360,7 @@ fn undo_is_bound_to_the_current_move_and_requester() {
     sync(&mut s, 1, d);
     let g = s.game.as_ref().unwrap();
     assert_eq!(g.board.turn(), 2);
-    assert_eq!(g.clock.display(1, 0).text, "02:03");
+    assert_eq!(g.clock.as_ref().unwrap().display(1, 0).text, "02:03");
     assert!(g.undo.is_none());
 }
 
@@ -409,6 +452,79 @@ fn proposal_changes_invalidate_acceptance_and_resume_resyncs() {
     sync(&mut s, 2, data());
     assert_eq!(s.game.as_ref().unwrap().phase, Phase::Play);
 }
+#[test]
+fn score_proposals_use_rules_then_yield_to_server_positions_and_totals() {
+    let mut s = game();
+    s.event(event(1, json!(["game/42/phase", "stone removal"])), 0);
+    let original = s.ui.last().unwrap()["score"].clone();
+    assert_eq!(original["japanese"], true);
+    assert_eq!(original["rows"][1]["komi"], 6.5);
+    s.event(
+        event(
+            1,
+            json!(["game/42/removed_stones",{"all_removed":"ddaaccss"}]),
+        ),
+        0,
+    );
+    let updated = &s.ui.last().unwrap()["score"];
+    assert_eq!(updated["markers"][60], 3);
+    for p in [0, 40, 360] {
+        assert_eq!(updated["markers"][p], 0);
+    }
+    assert_eq!(updated["rows"][0]["added"], 1);
+    s.intent(Intent::Mark { point: 0 }, 0);
+    assert!(s.requests.is_empty());
+    assert_eq!(s.ui.last().unwrap()["proposal"], "ddaaccss");
+    s.event(event(1, json!(["game/42/removed_stones_accepted",{
+        "phase":"finished","outcome":"3.5 points","winner":9,
+        "score":{"black":{"total":4,"territory":3,"prisoners":1,"scoring_positions":"aabaab"},
+                 "white":{"total":7.5,"territory":1,"prisoners":0,"scoring_positions":"ss"}}
+    }])), 0);
+    let status = s.ui.last().unwrap();
+    let score = &status["score"];
+    assert_eq!(status["result"], "White wins · 3.5 points");
+    assert_eq!(score["rows"][0]["total"], 4.0);
+    assert_eq!(score["rows"][1]["total"], 7.5);
+    assert_eq!(score["markers"][0], 1);
+    assert_eq!(score["markers"][360], 2);
+    assert_eq!(score["markers"][40], 0);
+    assert_eq!(score["markers"][60], 3);
+}
+
+#[test]
+fn zero_territory_does_not_paint_excluded_points_in_a_legacy_score_map() {
+    let mut d = data();
+    d["phase"] = json!("finished");
+    d["outcome"] = json!("6.5 points");
+    d["winner"] = json!(9);
+    d["removed"] = json!("aass");
+    d["score"] = json!({
+        "black":{"total":0,"territory":0,"scoring_positions":"aass"},
+        "white":{"total":6.5,"territory":0,"scoring_positions":""}
+    });
+    let game = crate::game::Game::new(&d, 7, 0, 0).unwrap();
+    let score = json!(game.score);
+    assert_eq!(score["markers"][0], 0);
+    assert_eq!(score["markers"][360], 0);
+}
+
+#[test]
+fn area_scoring_includes_komi_and_handicap_compensation() {
+    for (rules, adjustment) in [("aga", 2), ("chinese", 3)] {
+        let mut d = data();
+        d["phase"] = json!("stone removal");
+        d["rules"] = json!(rules);
+        d["moves"] = json!([]);
+        d["initial_state"] = json!({"black":"ddpddp","white":"pp"});
+        d["handicap"] = json!(3);
+        d["free_handicap_placement"] = json!(false);
+        d["komi"] = json!(0.5);
+        let game = crate::game::Game::new(&d, 7, 0, 0).unwrap();
+        let score = json!(game.score);
+        assert_eq!(score["rows"][0]["total"], 3.0);
+        assert_eq!(score["rows"][1]["total"], 1.5 + adjustment as f64);
+    }
+}
 
 #[test]
 fn authoritative_results_and_confirmed_resignation() {
@@ -416,7 +532,9 @@ fn authoritative_results_and_confirmed_resignation() {
     s.intent(Intent::Resign { confirmed: true }, 0);
     assert_eq!(outbound(&mut s)[0], "game/resign");
     assert_eq!(s.game.as_ref().unwrap().phase, Phase::Play);
-    for outcome in ["Resignation", "Timeout"] {
+    // A server-only margin that disagrees with our open-board estimate
+    // must not be accompanied by the local totals.
+    for outcome in ["Resignation", "Timeout", "25.5 points"] {
         let mut s = game();
         s.event(event(1, json!(["game/42/phase", "finished"])), 1);
         assert_eq!(outbound(&mut s)[0], "game/connect");
@@ -425,6 +543,7 @@ fn authoritative_results_and_confirmed_resignation() {
         finished["winner"] = json!(9);
         finished["outcome"] = json!(outcome);
         sync(&mut s, 1, finished);
+        assert!(s.ui.last().unwrap()["score"].is_null());
         assert_eq!(
             s.game.as_ref().unwrap().result,
             format!("White wins · {outcome}")
@@ -476,7 +595,14 @@ async fn websocket_match_to_score_and_lobby() {
                 (Some(_),1)=>Some(Intent::Pass),
                 (Some(g),2) if g.phase==Phase::Scoring=>Some(Intent::Mark{point:60}),
                 (Some(g),3) if g.proposal=="dd"=>Some(Intent::Accept{proposal:g.proposal.clone()}),
-                (Some(g),4) if g.phase==Phase::Finished=>{assert!(g.result.contains("Black wins · 2.5 points"));Some(Intent::Lobby)}
+                (Some(g),4) if g.phase==Phase::Finished=>{
+                    assert_eq!(g.result,"Black wins · 2.5 points");
+                    let score=&s.ui.last().unwrap()["score"];
+                    assert_eq!(score["rows"][0]["total"],65.0);
+                    assert_eq!(score["rows"][1]["total"],62.5);
+                    assert!(score["rows"][0]["territory"].is_null());
+                    Some(Intent::Lobby)
+                }
                 _=>None,
             };
             if let Some(intent)=action {step+=1;s.intent(intent,0);}

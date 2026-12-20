@@ -10,7 +10,7 @@ Item {
     property bool playable: false
     property bool scoring: false
     property int last: -1
-    property var marked: []
+    property bool counted: false
     signal mark(int point)
     onPlayableChanged: if (!playable) preview = -1
 
@@ -29,10 +29,14 @@ Item {
         for (const [i, color] of items) put(i, color)
         last = point
     }
-    function marks(points) {
-        for (const p of marked) stones.itemAt(p).dead = false
-        for (const p of points) stones.itemAt(p).dead = true
-        marked = points
+    function showScore(score) {
+        if (!score && !counted) return
+        counted = !!score
+        for (let i = 0; i < 361; i++) {
+            const item = stones.itemAt(i)
+            const mark = score ? score.markers[i] : 0
+            if (item.mark !== mark) item.mark = mark
+        }
     }
     function hit(px, py) {
         const col = Math.round((px - 54) / 72), row = Math.round((py - 54) / 72)
@@ -66,7 +70,7 @@ Item {
         Stone {
             required property int index
             x: 20 + index % 19 * 72; y: 20 + Math.floor(index / 19) * 72
-            last: index === board.last
+            last: !board.counted && index === board.last
         }
     }
     Stone {
