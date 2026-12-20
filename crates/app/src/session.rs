@@ -17,6 +17,9 @@ pub enum Intent {
     Join { id: u64 },
     Play { point: usize },
     Pass,
+    RequestUndo { number: usize },
+    AcceptUndo { number: usize, count: usize },
+    CancelUndo { number: usize, mine: bool },
     Resign { confirmed: bool },
     Mark { point: usize },
     Accept { proposal: String },
@@ -31,6 +34,8 @@ enum Operation {
     Find,
     Cancel,
     Move,
+    RequestUndo,
+    AnswerUndo,
     Mark,
     Accept,
     Reject,
@@ -138,10 +143,9 @@ impl Session {
     }
     fn can_play(&self) -> bool {
         self.can_act()
-            && self
-                .game
-                .as_ref()
-                .is_some_and(|g| g.phase == Phase::Play && !g.paused && g.board.turn() == g.mine)
+            && self.game.as_ref().is_some_and(|g| {
+                g.phase == Phase::Play && !g.paused && g.undo.is_none() && g.board.turn() == g.mine
+            })
     }
 
     pub fn status(&mut self) {
@@ -210,6 +214,8 @@ impl Session {
             "busy":self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join)),"user":self.name,"active":self.active.unwrap_or(0),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
             "handicapLeft":game.map_or(0,|g|g.board.handicap_left()),
+            "canUndo":self.can_act() && game.is_some_and(|g|g.can_request_undo(self.local)),
+            "undo":game.and_then(|g|g.undo),
             "black":game.map_or("",|g|g.names[0].as_str()),"white":game.map_or("",|g|g.names[1].as_str()),
             "canPlay":self.can_play(),"canAct":self.can_act(),"accepted":game.is_some_and(|g|g.accepted[mine as usize-1]),
             "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())}));
@@ -342,6 +348,7 @@ impl Session {
         let game = self.game.as_mut().unwrap();
         let scoring = game.phase == Phase::Scoring;
         let id = self.id.unwrap();
+        let ply = game.board.history().len();
         match intent {
             Play { .. } | Pass if playable => {
                 let point = if let Play { point } = intent {
@@ -361,6 +368,38 @@ impl Session {
                         now,
                     );
                 }
+            }
+            RequestUndo { number } if number == ply && game.can_request_undo(self.local) => {
+                if self.local {
+                    game.undo_practice(&mut self.ui)?;
+                } else {
+                    self.command(
+                        Operation::RequestUndo,
+                        "game/undo/request",
+                        json!({"game_id":id,"move_number":ply}),
+                        now,
+                    );
+                }
+            }
+            AcceptUndo { number, count }
+                if number == ply && game.undo.is_some_and(|u| !u.mine && u.count == count) =>
+            {
+                self.command(
+                    Operation::AnswerUndo,
+                    "game/undo/accept",
+                    json!({"game_id":id,"move_number":ply}),
+                    now,
+                );
+            }
+            CancelUndo { number, mine }
+                if number == ply && game.undo.is_some_and(|u| u.mine == mine) =>
+            {
+                self.command(
+                    Operation::AnswerUndo,
+                    "game/undo/cancel",
+                    json!({"game_id":id,"move_number":ply}),
+                    now,
+                );
             }
             Resign { confirmed: true } if !scoring => {
                 if self.local {
@@ -630,12 +669,17 @@ impl Session {
                 if g.phase == Phase::Finished {
                     return Ok(false);
                 }
+                let undo_pending =
+                    matches!(op, Some(Operation::RequestUndo | Operation::AnswerUndo));
                 match kind {
                     "move" => {
                         if !g.broadcast(data, now, &mut self.ui)? {
                             return Ok(false);
                         }
                         self.note.clear();
+                        if undo_pending {
+                            self.pending = None;
+                        }
                         if let Some((n, point)) = self.submitted.take() {
                             if g.board.history().get(n) != Some(&point) {
                                 return Err("Unexpected move".into());
@@ -648,6 +692,10 @@ impl Session {
                         g.sync_clocks(now, &mut self.ui);
                     }
                     "phase" if data == "stone removal" => {
+                        g.undo = None;
+                        if undo_pending {
+                            self.pending = None;
+                        }
                         g.phase = Phase::Scoring;
                         self.note.clear();
                     }
@@ -672,7 +720,28 @@ impl Session {
                             self.pending = None;
                         }
                     }
-                    "undo_accepted" => self.recover(),
+                    "undo_requested" => {
+                        if !g.set_undo(
+                            data.get("move_number").unwrap_or(data),
+                            &data["requested_by"],
+                            &data["undo_move_count"],
+                        ) {
+                            return Ok(false);
+                        }
+                        if op == Some(Operation::RequestUndo) {
+                            self.pending = None;
+                        }
+                        self.note.clear();
+                    }
+                    "undo_canceled" if *data == g.board.history().len() => {
+                        g.undo = None;
+                        if undo_pending {
+                            self.pending = None;
+                        }
+                        self.note = "Undo canceled.".into();
+                    }
+                    // Only a fresh snapshot can restore captures, ko history and both clocks.
+                    "undo_accepted" => self.join(id, now),
                     _ => return Ok(false),
                 }
             }

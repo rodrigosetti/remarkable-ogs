@@ -149,19 +149,73 @@ async def play(clients, engine, record, directory):
         await client.expect("game/connect", {"game_id": 42, "chat": False})
         await client.emit("gamedata", fixture)
 
+    positions = 0
+
+    async def board(ply, last, stones, photo=None):
+        nonlocal positions
+        await both(*(c.ui("board", ply=ply, mine=player == PLAYERS[ply % 2], last=last, stones=stones,
+                          **({"photo": photo} if photo else {})) for player, c in clients.items()))
+        positions += len(clients)
+
+    async def undo(player, response, count=1):
+        number = len(history)
+        payload = {"game_id": 42, "move_number": number}
+        requester = clients[player]
+        opponent = clients[9 if player == 7 else 7]
+        await requester.ui("button", label="Request undo")
+        await requester.expect("game/undo/request", payload)
+        await broadcast("undo_requested", {"move_number": number, "requested_by": player,
+                                           "undo_move_count": count})
+        await both(requester.ui("undo", mine=True, count=count),
+                   opponent.ui("undo", mine=False, count=count))
+        actor = requester if response == "Withdraw request" else opponent
+        await actor.ui("button", label=response)
+        if response == "Accept undo":
+            await actor.expect("game/undo/accept", payload)
+            await broadcast("undo_accepted", {"move_number": number, "undo_move_count": count})
+        else:
+            await actor.expect("game/undo/cancel", payload)
+            await broadcast("undo_canceled", number)
+
+    async def submit(color, vertex, drop=False):
+        ply = len(history)
+        mover = clients[PLAYERS[ply % 2]]
+        index = point(vertex)
+        await mover.ui("move", point=index)
+        await mover.expect("game/move", {"game_id": 42, "move": encode(index)}, ack=not drop)
+        await engine.gtp(f"play {color} {vertex}")
+        history.append(xy(index))
+        now = time.time_ns() // 1_000_000
+        clock[color + "_time"]["thinking_time"] -= (now - clock["last_move"]) / 1000
+        clock.update(current_player=PLAYERS[1 - ply % 2], last_move=now)
+        for client in clients.values():
+            if drop and client is mover:
+                await client.ws.close()
+                await sync(client)
+            else:
+                await client.emit("move", {"move_number": ply + 1, "move": xy(index)})
+                await client.emit("clock", clock)
+        return await engine.stones()
+
     await engine.gtp("boardsize 19")
     await engine.gtp("komi 7.5")
     await both(*(c.ui("join") for c in clients.values()))
     await both(*(sync(c) for c in clients.values()))
     last, passes, captures = -1, 0, 0
     stones = "0" * 361
+    undone = None
     with (directory / "moves.jsonl").open("w") as log:
         for ply in range(600):
             who = PLAYERS[ply % 2]
             photo = {0: "opening", 5: "recovered", 30: "play"}.get(ply)
-            await both(*(c.ui("board", ply=ply, mine=player == who, last=last, stones=stones,
-                              **({"photo": photo} if photo else {})) for player, c in clients.items()))
-            mover = clients[who]
+            await board(ply, last, stones, photo)
+            if ply == 2:
+                await undo(9, "Withdraw request")
+                await board(ply, last, stones)
+            if ply == 3:
+                # White's request after Black replied would remove both moves.
+                await undo(9, "Decline undo", count=2)
+                await board(ply, last, stones)
             color = "black" if who == 7 else "white"
             if record:
                 x, y = record["moves"][ply][:2]
@@ -169,32 +223,32 @@ async def play(clients, engine, record, directory):
             else:
                 vertex = await engine.gtp(f"reg_genmove {color}")
             index = point(vertex)
-            await mover.ui("move", point=index)
             # Lose the fifth move's acknowledgement AND broadcast on the moving
             # socket. The resumed board must come from history, not a retry.
-            drop = ply == 4
-            await mover.expect("game/move", {"game_id": 42, "move": encode(index)}, ack=not drop)
-            await engine.gtp(f"play {color} {vertex}")
-            after = await engine.stones()
-            captures += after.count("0") - stones.count("0") + int(index >= 0)
+            after = await submit(color, vertex, drop=ply == 4)
+            taken = after.count("0") - stones.count("0") + int(index >= 0)
+            # The public replay need not contain a capture. Self-play must
+            # actually put captured stones back, not just erase the last stone.
+            if undone is None and (ply == 7 if record else taken > 0):
+                await board(ply + 1, index, after, "before-undo")
+                await undo(who, "Accept undo")
+                await engine.gtp("undo")
+                history.pop()
+                check(await engine.stones() == stones, "GTP undo did not restore the position")
+                clock.update(current_player=who, last_move=time.time_ns() // 1_000_000)
+                await both(*(sync(c) for c in clients.values()))
+                await board(ply, last, stones, "restored")
+                check(await submit(color, vertex) == after, "replayed move changed the position")
+                undone = ply + 1
+            captures += taken
             stones, last = after, index
-            history.append(xy(index))
             log.write(json.dumps({"ply": ply + 1, "color": color, "move": vertex, "captures": captures}) + "\n")
             log.flush()
-            now = time.time_ns() // 1_000_000
-            clock[color + "_time"]["thinking_time"] -= (now - clock["last_move"]) / 1000
-            clock.update(current_player=PLAYERS[1 - ply % 2], last_move=now)
-            for client in clients.values():
-                if drop and client is mover:
-                    await client.ws.close()
-                    await sync(client)
-                else:
-                    await client.emit("move", {"move_number": ply + 1, "move": xy(index)})
-                    await client.emit("clock", clock)
             passes = passes + 1 if index == -1 else 0
             if passes == 2:
                 break
         check(passes == 2, "no natural double pass in 600 moves")
+        check(undone is not None, "no accepted undo")
     if record:
         check(len(history) == len(record["moves"]), "early end of beta recording")
         outcome, removed, winner = record["outcome"], record["removed"], 9
@@ -223,7 +277,8 @@ async def play(clients, engine, record, directory):
         await c.expect("game/disconnect", {"game_id": 42}, ack=False)
         await c.ui("quit")
     await engine.gtp("quit")
-    return dict(moves=len(history), captures=captures, result=result, positions_checked=2 * len(history))
+    return dict(moves=len(history), captures=captures, result=result,
+                positions_checked=positions, undone_and_replayed=undone)
 
 
 async def main(mode):

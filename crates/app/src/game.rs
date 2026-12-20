@@ -11,6 +11,12 @@ pub enum Phase {
     Finished,
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+pub struct UndoRequest {
+    pub mine: bool,
+    pub count: usize,
+}
+
 pub struct Game {
     pub board: Board,
     pub phase: Phase,
@@ -25,6 +31,8 @@ pub struct Game {
     pub proposal: String,
     pub removed: BTreeSet<usize>,
     pub ids: [u64; 2],
+    pub undo: Option<UndoRequest>,
+    loaded_moves: usize,
     tc: Value,
     last_stamp: i64,
     shown: [Option<Display>; 2],
@@ -115,6 +123,8 @@ impl Game {
         let accepted =
             ["black", "white"].map(|k| players[k]["accepted_stones"].as_str() == Some(&proposal));
         let mut game = Self {
+            loaded_moves: board.history().len(),
+            undo: None,
             board,
             mine,
             names,
@@ -132,10 +142,66 @@ impl Game {
             proposal,
             removed,
         };
+        game.set_undo(
+            &data["undo_requested"],
+            &data["undo_requested_by"],
+            &data["undo_requested_move_count"],
+        );
         if phase == Phase::Finished {
             game.finish(data);
         }
         Ok(game)
+    }
+
+    pub fn can_request_undo(&self, local: bool) -> bool {
+        self.phase == Phase::Play
+            && self.undo.is_none()
+            && if local {
+                self.board.history().len() > self.loaded_moves
+            } else {
+                self.board.last_move_number(self.mine) > 0
+            }
+    }
+
+    pub fn set_undo(&mut self, number: &Value, by: &Value, count: &Value) -> bool {
+        let n = self.board.history().len();
+        let number = number.as_u64().or_else(|| number.as_str()?.parse().ok());
+        if self.phase != Phase::Play || n == 0 || number != Some(n as u64) {
+            return false;
+        }
+        let mine = if by.is_null() {
+            // Legacy requests were for the last player's move.
+            self.board.last_move_number(self.mine) == n
+        } else if *by == self.ids[self.mine as usize - 1] {
+            true
+        } else if *by == self.ids[2 - self.mine as usize] {
+            false
+        } else {
+            return false;
+        };
+        let count = if count.is_null() {
+            1
+        } else {
+            count.as_u64().unwrap_or(0)
+        };
+        if count == 0 || count > n as u64 {
+            return false;
+        }
+        self.undo = Some(UndoRequest {
+            mine,
+            count: count as usize,
+        });
+        true
+    }
+
+    pub fn undo_practice(&mut self, ui: &mut Vec<Value>) -> Result<(), String> {
+        // Replay only completed turns before the human move and its instant reply.
+        let mut board = Board::from_data(&serde_json::from_str(FIXTURE).expect("bundled game"))?;
+        let moves = self.board.history();
+        board.replay(&moves[self.loaded_moves..moves.len() - 2])?;
+        self.board = board;
+        self.snapshot(ui);
+        Ok(())
     }
 
     pub fn finish(&mut self, data: &Value) {
@@ -263,6 +329,7 @@ impl Game {
 
     fn apply(&mut self, point: Option<usize>, now: u64, ui: &mut Vec<Value>) -> Result<(), String> {
         let changes = self.board.play(point)?;
+        self.undo = None;
         ui.push(json!({"kind":"delta","changes":changes,"last":point.map_or(-1,|p|p as i32)}));
         if self.clock.active() != self.board.turn() {
             self.clock.played(self.board.turn(), now);

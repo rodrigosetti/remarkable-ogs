@@ -273,6 +273,117 @@ fn missing_ack_reconciles_only_from_new_history() {
 }
 
 #[test]
+fn undo_is_bound_to_the_current_move_and_requester() {
+    let mut s = game();
+    s.event(event(1, json!(["game/42/undo_requested", 39])), 0);
+    assert_eq!(s.ui.last().unwrap()["canPlay"], true);
+    s.event(event(1, json!(["game/42/undo_requested", 40])), 1);
+    assert_eq!(s.ui.last().unwrap()["undo"]["mine"], false);
+    s.intent(Intent::Pass, 2);
+    s.intent(Intent::RequestUndo { number: 40 }, 2);
+    s.intent(
+        Intent::AcceptUndo {
+            number: 40,
+            count: 2,
+        },
+        2,
+    );
+    s.intent(
+        Intent::AcceptUndo {
+            number: 39,
+            count: 1,
+        },
+        2,
+    );
+    assert!(s.requests.is_empty());
+    s.event(event(1, json!(["game/42/undo_canceled", 39])), 3);
+    s.intent(
+        Intent::AcceptUndo {
+            number: 40,
+            count: 1,
+        },
+        4,
+    );
+    let accept = outbound(&mut s);
+    assert_eq!(accept[0], "game/undo/accept");
+    s.event(event(1, json!([accept[2], null])), 5);
+    assert_eq!(s.ui.last().unwrap()["canAct"], false);
+    s.event(event(1, json!(["game/42/undo_accepted", 40])), 6);
+    assert_eq!(outbound(&mut s)[0], "game/connect");
+    let mut d = data();
+    d["moves"].as_array_mut().unwrap().pop();
+    d["clock"]["current_player"] = json!(9);
+    d["clock"]["black_time"]["thinking_time"] = json!(123);
+    sync(&mut s, 1, d);
+    let g = s.game.as_ref().unwrap();
+    assert_eq!(g.board.turn(), 2);
+    assert_eq!(g.clock.display(1, 0).text, "02:03");
+    assert!(g.undo.is_none());
+}
+
+#[test]
+fn resumed_undo_cannot_be_self_accepted_or_survive_a_move() {
+    let mut s = game();
+    let mut d = data();
+    d["undo_requested"] = json!(40);
+    d["undo_requested_by"] = json!(7);
+    d["undo_requested_move_count"] = json!(2);
+    sync(&mut s, 1, d);
+    s.requests.clear();
+    assert_eq!(s.ui.last().unwrap()["undo"], json!({"mine":true,"count":2}));
+    s.intent(
+        Intent::AcceptUndo {
+            number: 40,
+            count: 2,
+        },
+        0,
+    );
+    assert!(s.requests.is_empty());
+    s.intent(
+        Intent::CancelUndo {
+            number: 40,
+            mine: true,
+        },
+        1,
+    );
+    assert_eq!(outbound(&mut s)[0], "game/undo/cancel");
+    s.event(
+        event(1, json!(["game/42/move",{"move_number":41,"move":[3,4]}])),
+        2,
+    );
+    let status = s.ui.last().unwrap();
+    assert!(status["undo"].is_null());
+    assert_eq!(status["canUndo"], true);
+    s.intent(Intent::RequestUndo { number: 41 }, 3);
+    s.intent(Intent::RequestUndo { number: 41 }, 3);
+    let request = outbound(&mut s);
+    s.event(event(1, json!([request[2],null,{"code":"denied"}])), 4);
+    assert_eq!(s.ui.last().unwrap()["canUndo"], true);
+    s.event(event(1, json!(["game/42/phase", "stone removal"])), 5);
+    s.intent(Intent::RequestUndo { number: 41 }, 6);
+    assert!(s.requests.is_empty());
+}
+
+#[test]
+fn practice_undo_stops_at_the_fixture_and_restores_both_turns() {
+    let mut s = Session::new(true);
+    s.start(0);
+    let initial = s.game.as_ref().unwrap().board.clone();
+    s.intent(Intent::Play { point: 79 }, 1);
+    let capture = s.game.as_ref().unwrap().board.clone();
+    s.intent(Intent::Play { point: 0 }, 2);
+    s.intent(Intent::RequestUndo { number: 44 }, 3);
+    assert_eq!(s.game.as_ref().unwrap().board.cells(), capture.cells());
+    s.intent(Intent::RequestUndo { number: 42 }, 4);
+    assert_eq!(s.ui.last().unwrap()["canUndo"], false);
+    s.intent(Intent::RequestUndo { number: 40 }, 5);
+    let g = s.game.as_ref().unwrap();
+    assert_eq!(g.board.cells(), initial.cells());
+    assert_eq!(g.board.history(), initial.history());
+    assert!(s.requests.is_empty());
+}
+
+#[test]
 fn proposal_changes_invalidate_acceptance_and_resume_resyncs() {
     let mut s = game();
     s.event(event(1, json!(["game/42/phase", "stone removal"])), 0);

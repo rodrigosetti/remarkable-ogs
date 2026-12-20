@@ -36,6 +36,24 @@ fn wire_coordinates_and_pass() {
 }
 
 #[test]
+fn undo_eligibility_counts_placements_and_passes_but_not_setup() {
+    let mut data = setup("dd", "");
+    let setup_board = Board::from_data(&data).unwrap();
+    assert_eq!(setup_board.last_move_number(1), 0);
+    data["free_handicap_placement"] = json!(true);
+    data["handicap"] = json!(2);
+    data["moves"] = json!("pp");
+    let mut board = Board::from_data(&data).unwrap();
+    assert_eq!(board.last_move_number(1), 1);
+    assert_eq!(board.last_move_number(2), 0);
+    board.play(Some(72)).unwrap();
+    assert_eq!(board.last_move_number(1), 2);
+    assert_eq!(board.last_move_number(2), 0);
+    board.play(None).unwrap();
+    assert_eq!(board.last_move_number(2), 3);
+}
+
+#[test]
 fn replay_initial_player_capture_pass_and_occupied() {
     let mut data = setup("aa", "ba");
     data["initial_player"] = json!("white");

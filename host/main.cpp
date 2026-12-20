@@ -167,6 +167,9 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     require(QTest::qWaitFor([&] { return stone(60) == 0 && stone(79) == 1; }, 2000), "capture");
     view.resize(1404, 1872);
     settle(100);
+    click(825, 1800);
+    require(QTest::qWaitFor([&] { return stone(60) == 2 && stone(79) == 0; }, 2000),
+            "practice undo restores capture");
     click(510, 1800);
     require(QTest::qWaitFor([&] { return screen() == "scoring"; }, 2000), "two passes");
     click(54 + 14 * 72, 288 + 15 * 72);
@@ -178,7 +181,7 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     click(1150, 1800);
     settle(60);
     require(screen() == "lobby", "return to lobby");
-    qInfo("UI passed: corners at 1:1 and 1:2, drag, capture, overtime, reconnect, scoring, result, "
+    qInfo("UI passed: corners at 1:1 and 1:2, drag, capture, undo, overtime, reconnect, scoring, result, "
           "lobby");
 }
 

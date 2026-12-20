@@ -18,6 +18,7 @@ Rectangle {
     property string screen: session.screen
     property bool inGame: ['play','scoring','result'].includes(screen)
     property bool confirming: false
+    readonly property var undo: screen === 'play' ? session.undo : null
     property var black: ({text:'--:--',periods:0,overtime:false})
     property var white: ({text:'--:--',periods:0,overtime:false})
     readonly property int paints: board.paints
@@ -29,7 +30,7 @@ Rectangle {
     function receive(msg) {
         switch (msg.kind) {
         case 'status':
-            if (msg.screen !== screen || !msg.canAct) confirming = false
+            if (msg.screen !== screen || !msg.canAct || msg.undo) confirming = false
             session = msg; break
         case 'board': board.sync(msg.cells, msg.last); break
         case 'delta': board.delta(msg.changes, msg.last); break
@@ -67,7 +68,12 @@ Rectangle {
             Text {
                 x: 48; y: 183; width: 1308; height: 48
                 font.pixelSize: 33; fontSizeMode: Text.Fit; minimumPixelSize: 23; textFormat: Text.PlainText
-                text: session.note || session.terms
+                text: {
+                    if (session.note || !root.undo) return session.note || session.terms
+                    const moves = root.undo.count === 1 ? '1 move' : root.undo.count + ' moves'
+                    return (root.undo.mine ? 'You asked to undo ' : 'Opponent asks to undo ') +
+                           moves + '. This does not pause the clock.'
+                }
             }
             Board {
                 id: board; objectName: 'board'; y: 234
@@ -82,13 +88,31 @@ Rectangle {
                 turn: session.turn === side && screen === 'play'; uncertain: !session.online && screen !== 'result'
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: screen === 'play' && !root.confirming
-                Action { label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = true }
+                x: 48; y: 1752; spacing: 24; visible: screen === 'play' && !root.confirming && !root.undo
+                Action { width: 264; label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = true }
                 Action { label: 'Pass'; enabled: board.playable && !session.handicapLeft && board.preview < 0; onClicked: root.send({action:'pass'}) }
-                Action { label: 'Cancel'; enabled: board.preview >= 0; onClicked: board.preview = -1 }
+                Action {
+                    width: 344; visible: board.preview < 0
+                    label: session.local ? 'Undo' : 'Request undo'; enabled: !!session.canUndo
+                    onClicked: root.send({action:'requestundo', number:session.moveNo})
+                }
+                Action { width: 344; label: 'Cancel'; visible: board.preview >= 0; onClicked: board.preview = -1 }
                 Action {
                     width: 324; label: 'Play'; primary: true; enabled: board.playable && board.preview >= 0
                     onClicked: { root.send({action:'play',point:board.preview}); board.preview = -1 }
+                }
+            }
+            Row {
+                x: 48; y: 1752; spacing: 24; visible: !!root.undo
+                enabled: !!session.canAct
+                Action {
+                    width: 642; label: 'Accept undo'; visible: !!root.undo && !root.undo.mine
+                    onClicked: root.send({action:'acceptundo', number:session.moveNo, count:root.undo.count})
+                }
+                Action {
+                    width: root.undo && root.undo.mine ? 1308 : 642
+                    label: root.undo && root.undo.mine ? 'Withdraw request' : 'Decline undo'
+                    onClicked: root.send({action:'cancelundo', number:session.moveNo, mine:root.undo.mine})
                 }
             }
             Row {

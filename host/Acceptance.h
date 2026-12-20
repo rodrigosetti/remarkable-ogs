@@ -61,7 +61,8 @@ class Acceptance {
         const bool mine = cmd["mine"].toBool();
         until([&] {
             return field("screen").toString() == "play" && field("moveNo").toInt() == ply &&
-                   field("canAct").toBool() && field("canPlay").toBool() == mine;
+                   field("canAct").toBool() && !field("undo").isObject() &&
+                   field("canPlay").toBool() == mine;
         }, "move count, pending state or playable side");
         const auto expected = cmd["stones"].toString();
         const auto image = view.grabWindow();
@@ -101,6 +102,20 @@ class Acceptance {
             button("Resume #42");
         } else if (action == "board") {
             board(cmd);
+        } else if (action == "button") {
+            button(cmd["label"].toString());
+        } else if (action == "undo") {
+            const bool mine = cmd["mine"].toBool();
+            const int count = cmd["count"].toInt();
+            const auto prompt = QString("%1 %2 %3. This does not pause the clock.")
+                                    .arg(mine ? "You asked to undo" : "Opponent asks to undo")
+                                    .arg(count).arg(count == 1 ? "move" : "moves");
+            until([&] { return find(root, "text", prompt) != nullptr; }, "missing undo prompt");
+            if (!!find(root, "label", "Withdraw request") != mine ||
+                !!find(root, "label", "Accept undo") == mine ||
+                !!find(root, "label", "Decline undo") == mine || field("canPlay").toBool())
+                throw std::runtime_error("incorrect undo controls");
+            save(view.grabWindow(), count == 1 ? "undo" : "undo-pair");
         } else if (action == "move") {
             const int index = cmd["point"].toInt();
             if (index == -1) {

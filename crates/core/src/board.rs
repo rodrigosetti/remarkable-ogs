@@ -105,6 +105,7 @@ pub struct Board {
     positions: Option<Positions>,
     handicap_left: u8,
     history: Vec<Option<usize>>,
+    last_moves: [usize; 2],
 }
 
 impl Board {
@@ -166,6 +167,7 @@ impl Board {
             positions: None,
             handicap_left: if free { handicap } else { 0 },
             history: Vec::new(),
+            last_moves: [0; 2],
         };
         if let Some(state) = data.get("initial_state") {
             let state = state.as_object().ok_or("Invalid initial position")?;
@@ -235,6 +237,18 @@ impl Board {
     }
     pub fn history(&self) -> &[Option<usize>] {
         &self.history
+    }
+    /// One-based, or zero if this color has not played (setup stones don't count).
+    pub fn last_move_number(&self, color: u8) -> usize {
+        self.last_moves[usize::from(color - 1)]
+    }
+
+    pub fn replay(&mut self, moves: &[Option<usize>]) -> Result<(), String> {
+        self.history.reserve(moves.len());
+        for &point in moves {
+            self.apply(point, |_, _| {})?;
+        }
+        Ok(())
     }
 
     pub fn group(&self, index: usize) -> Vec<usize> {
@@ -307,6 +321,7 @@ impl Board {
         }
         self.ko = ko;
         self.history.push(point);
+        self.last_moves[usize::from(self.turn - 1)] = self.history.len();
         self.handicap_left = self.handicap_left.saturating_sub(1);
         self.turn = next_turn;
         Ok(())
