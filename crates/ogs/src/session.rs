@@ -6,7 +6,11 @@ use std::{
 use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use serde::Deserialize;
 
-use crate::{Failure, browser};
+use crate::{
+    Event, Failure, Request, browser,
+    store::{self, STORAGE_ERROR, Store},
+};
+use tokio::sync::mpsc::{Receiver, Sender};
 
 const TOKEN: &str = "https://online-go.com/oauth2/token/";
 const CONFIG: &str = "https://online-go.com/api/v1/ui/config";
@@ -70,6 +74,7 @@ pub(super) struct Session {
     http: Client,
     tokens: MemoryTokens,
     player: Option<u64>,
+    store: Option<Store>,
 }
 
 fn checked(result: reqwest::Result<Response>) -> Result<Response, Failure> {
@@ -90,14 +95,60 @@ async fn exchange(http: &Client, form: &[(&str, &str)]) -> Result<TokenReply, Fa
     response.json().await.map_err(|_| Failure::Login(BAD_TOKEN))
 }
 
+async fn renew(
+    http: &Client,
+    client_id: &str,
+    refresh: &str,
+    store: Option<&Store>,
+) -> Result<TokenReply, Failure> {
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("client_id", client_id),
+        ("refresh_token", refresh),
+    ];
+    match exchange(http, &form).await {
+        Err(Failure::Network) => Err(Failure::Network),
+        Err(_) => {
+            if let Some(store) = store {
+                store.forget().map_err(|_| Failure::Login(STORAGE_ERROR))?;
+            }
+            Err(Failure::Login(EXPIRED))
+        }
+        Ok(reply) => Ok(reply),
+    }
+}
+
+fn credentials(
+    reply: TokenReply,
+    previous: Option<String>,
+    store: Option<&Store>,
+) -> Result<MemoryTokens, &'static str> {
+    let rotated = reply.refresh_token.is_some();
+    let tokens = MemoryTokens::store(reply, previous, SystemTime::now()).map_err(|_| BAD_TOKEN)?;
+    if let Some(store) = store {
+        let refresh = tokens
+            .refresh
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or(BAD_TOKEN)?;
+        if rotated {
+            store.save(refresh).map_err(|_| STORAGE_ERROR)?;
+        }
+    }
+    Ok(tokens)
+}
+
 impl Session {
-    pub async fn login() -> Result<Self, &'static str> {
+    pub async fn login(
+        tx: &Sender<Event>,
+        rx: &mut Receiver<Request>,
+    ) -> Result<Self, &'static str> {
+        let store = store::tablet().then(Store::local).transpose()?;
         let client_id = env::var("OGS_CLIENT_ID")
             .ok()
+            .or_else(|| option_env!("GOBAN_TABLET_CLIENT_ID").map(str::to_owned))
             .filter(|id| !id.trim().is_empty())
-            .ok_or(
-                "Set OGS_CLIENT_ID to your public OGS application's client ID, then restart Goban.",
-            )?;
+            .ok_or("Configure the public OGS client ID before packaging or launching Goban.")?;
         let http = Client::builder()
             .https_only(true)
             .redirect(Policy::none())
@@ -105,28 +156,43 @@ impl Session {
             .timeout(Duration::from_secs(12))
             .build()
             .map_err(|_| "Cannot initialize secure OGS sign-in.")?;
-        let grant = browser::authorize(&client_id).await?;
-        let reply = exchange(
-            &http,
-            &[
-                ("grant_type", "authorization_code"),
-                ("client_id", &client_id),
-                ("redirect_uri", browser::REDIRECT_URI),
-                ("code_verifier", &grant.verifier),
-                ("code", &grant.code),
-            ],
-        )
-        .await
-        .map_err(|e| match e {
-            Failure::Network => "Cannot reach OGS. Check your connection and sign in again.",
-            _ => BAD_TOKEN,
-        })?;
-        let tokens = MemoryTokens::store(reply, None, SystemTime::now()).map_err(|_| BAD_TOKEN)?;
+        let saved = match &store {
+            Some(s) => s.load().map_err(|_| STORAGE_ERROR)?,
+            None => None,
+        };
+        let reply = if let Some(refresh) = saved.as_deref() {
+            renew(&http, &client_id, refresh, store.as_ref())
+                .await
+                .map_err(|e| match e {
+                    Failure::Network => "Cannot reach OGS. Check Wi-Fi and try again.",
+                    Failure::Login(message) => message,
+                    Failure::Unauthorized => EXPIRED,
+                })?
+        } else {
+            let grant = browser::authorize(&client_id, store.is_some(), tx, rx).await?;
+            exchange(
+                &http,
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("client_id", &client_id),
+                    ("redirect_uri", &grant.redirect),
+                    ("code_verifier", &grant.verifier),
+                    ("code", &grant.code),
+                ],
+            )
+            .await
+            .map_err(|e| match e {
+                Failure::Network => "Cannot reach OGS. Check your connection and sign in again.",
+                _ => BAD_TOKEN,
+            })?
+        };
+        let tokens = credentials(reply, saved, store.as_ref())?;
         Ok(Self {
             client_id,
             http,
             tokens,
             player: None,
+            store,
         })
     }
 
@@ -143,20 +209,9 @@ impl Session {
             .refresh
             .as_deref()
             .ok_or(Failure::Login(EXPIRED))?;
-        let reply = exchange(
-            &self.http,
-            &[
-                ("grant_type", "refresh_token"),
-                ("client_id", &self.client_id),
-                ("refresh_token", refresh),
-            ],
-        )
-        .await
-        .map_err(|e| match e {
-            Failure::Network => e,
-            _ => Failure::Login(EXPIRED),
-        })?;
-        self.tokens = MemoryTokens::store(reply, self.tokens.refresh.take(), SystemTime::now())?;
+        let reply = renew(&self.http, &self.client_id, refresh, self.store.as_ref()).await?;
+        self.tokens = credentials(reply, self.tokens.refresh.take(), self.store.as_ref())
+            .map_err(Failure::Login)?;
         Ok(())
     }
 

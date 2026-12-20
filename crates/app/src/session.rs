@@ -10,6 +10,8 @@ use uuid::Uuid;
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum Intent {
     Login,
+    CancelLogin,
+    Forget,
     Find { rated: bool },
     Cancel,
     Join { id: u64 },
@@ -52,6 +54,9 @@ pub struct Session {
     generation: u64,
     login: bool,
     signing_in: bool,
+    phone: bool,
+    saved: bool,
+    pairing: Option<Value>,
     active: Option<u64>,
     id: Option<u64>,
     search: Option<String>,
@@ -65,6 +70,11 @@ pub struct Session {
 
 impl Session {
     pub fn new(local: bool) -> Self {
+        let (phone, saved) = if local {
+            (false, false)
+        } else {
+            goban_ogs::login_options()
+        };
         Self {
             ui: vec![],
             requests: vec![],
@@ -76,6 +86,9 @@ impl Session {
             generation: 0,
             login: !local,
             signing_in: false,
+            phone,
+            saved,
+            pairing: None,
             active: None,
             id: None,
             search: None,
@@ -160,7 +173,11 @@ impl Session {
         let note = if !self.online && !self.login {
             "Connection lost. The server clock may still be running."
         } else if self.signing_in {
-            "Complete sign-in in your browser."
+            if self.phone {
+                "Connecting to OGS…"
+            } else {
+                "Complete sign-in in your browser."
+            }
         } else if !self.note.is_empty() {
             &self.note
         } else if let Some(op) = self.op() {
@@ -189,8 +206,10 @@ impl Session {
         };
         let mine = game.map_or(1, |g| g.mine);
         self.ui.push(json!({"kind":"status","screen":screen,"local":self.local,"online":self.online,"connection":connection,"note":note,
+            "phone":self.phone,"saved":self.saved,"pairing":self.pairing,
             "busy":self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join)),"user":self.name,"active":self.active.unwrap_or(0),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
+            "handicapLeft":game.map_or(0,|g|g.board.handicap_left()),
             "black":game.map_or("",|g|g.names[0].as_str()),"white":game.map_or("",|g|g.names[1].as_str()),
             "canPlay":self.can_play(),"canAct":self.can_act(),"accepted":game.is_some_and(|g|g.accepted[mine as usize-1]),
             "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())}));
@@ -246,9 +265,20 @@ impl Session {
     fn act(&mut self, intent: Intent, now: u64) -> Result<(), String> {
         use Intent::*;
         if self.login {
-            if matches!(intent, Login) && !self.signing_in {
-                self.signing_in = true;
-                self.requests.push(Request::Login);
+            match intent {
+                Login if !self.signing_in => {
+                    self.signing_in = true;
+                    self.requests.push(Request::Login);
+                }
+                CancelLogin if self.pairing.is_some() => {
+                    self.pairing = None;
+                    self.requests.push(Request::CancelLogin);
+                }
+                Forget if self.saved && !self.signing_in => {
+                    self.signing_in = true;
+                    self.requests.push(Request::Forget);
+                }
+                _ => {}
             }
             return Ok(());
         }
@@ -421,6 +451,10 @@ impl Session {
     }
     pub fn event(&mut self, event: Event, now: u64) {
         match event {
+            Event::Pairing { callback, modules } if self.signing_in => {
+                self.pairing = Some(json!({"callback":callback,"modules":modules}));
+            }
+            Event::Authorizing => self.pairing = None,
             Event::Connected {
                 generation,
                 id,
@@ -435,6 +469,7 @@ impl Session {
                 self.online = true;
                 self.login = false;
                 self.signing_in = false;
+                self.pairing = None;
                 self.user = id;
                 self.name = username;
                 self.note.clear();
@@ -451,6 +486,8 @@ impl Session {
                 self.lost();
                 self.login = true;
                 self.signing_in = false;
+                self.pairing = None;
+                (self.phone, self.saved) = goban_ogs::login_options();
                 self.note = note;
             }
             Event::Disconnected => self.lost(),

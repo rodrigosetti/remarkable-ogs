@@ -6,28 +6,78 @@ pub struct Display {
     pub text: String,
     pub periods: u32,
     pub overtime: bool,
+    pub increment: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Timing {
+    Byoyomi { period_ms: u64 },
+    Fischer { increment_ms: u64, max_ms: u64 },
+}
+
+impl Timing {
+    fn from_wire(tc: &Value) -> Result<Self, String> {
+        let millis = |key: &str| {
+            tc[key]
+                .as_u64()
+                .and_then(|s| s.checked_mul(1000))
+                .filter(|&ms| ms > 0)
+                .ok_or_else(|| format!("Invalid clock field: {key}"))
+        };
+        match tc["system"].as_str() {
+            Some("byoyomi") => Ok(Self::Byoyomi {
+                period_ms: millis("period_time")?,
+            }),
+            Some("fischer") => {
+                let max_ms = millis("max_time")?;
+                if millis("initial_time")? > max_ms {
+                    return Err("Fischer starting time exceeds the maximum".into());
+                }
+                Ok(Self::Fischer {
+                    increment_ms: millis("time_increment")?,
+                    max_ms,
+                })
+            }
+            other => Err(format!(
+                "Unsupported clock: {}. Choose byo-yomi or Fischer",
+                other.unwrap_or("unspecified")
+            )),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Bank {
     main_ms: u64,
     periods: u32,
+    skip_bonus: bool,
 }
 
 impl Bank {
-    fn from_wire(time: &Value) -> Result<Self, String> {
+    fn from_wire(time: &Value, timing: Timing) -> Result<Self, String> {
         let seconds = time["thinking_time"].as_f64().ok_or("Missing main time")?;
-        let periods = time["periods"]
-            .as_u64()
-            .and_then(|n| n.try_into().ok())
-            .ok_or("Invalid period count")?;
+        let periods = match timing {
+            Timing::Fischer { .. } => 0,
+            Timing::Byoyomi { .. } => time["periods"]
+                .as_u64()
+                .and_then(|n| n.try_into().ok())
+                .ok_or("Invalid period count")?,
+        };
         Ok(Self {
             main_ms: (seconds * 1000.0).round() as u64,
             periods,
+            skip_bonus: time["skip_bonus"] == true,
         })
     }
 
-    fn after(self, elapsed_ms: u64, period_ms: u64) -> Face {
+    fn after(self, elapsed_ms: u64, timing: Timing) -> Face {
+        let Timing::Byoyomi { period_ms } = timing else {
+            return Face {
+                left_ms: self.main_ms.saturating_sub(elapsed_ms),
+                periods: 0,
+                overtime: false,
+            };
+        };
         if elapsed_ms < self.main_ms {
             return Face {
                 left_ms: self.main_ms - elapsed_ms,
@@ -69,7 +119,7 @@ enum Mode {
 pub struct Clock {
     banks: [Bank; 2],
     current: u8,
-    period_ms: u64,
+    timing: Timing,
     mode: Mode,
     last_move: i64,
     server_ms: i64,
@@ -83,15 +133,7 @@ impl Clock {
         server_ms: i64,
         mono_ms: u64,
     ) -> Result<Self, String> {
-        if tc["system"] != "byoyomi" {
-            return Err("Only Japanese byo-yomi is supported".into());
-        }
-        // Durations are in seconds; server timestamps are in milliseconds.
-        let period_ms = tc["period_time"]
-            .as_u64()
-            .and_then(|s| s.checked_mul(1000))
-            .filter(|&ms| ms > 0)
-            .ok_or("Invalid byo-yomi period")?;
+        let timing = Timing::from_wire(tc)?;
         let black = clock["black_player_id"]
             .as_u64()
             .ok_or("Missing black player")?;
@@ -127,11 +169,11 @@ impl Clock {
         };
         Ok(Self {
             banks: [
-                Bank::from_wire(&clock["black_time"])?,
-                Bank::from_wire(&clock["white_time"])?,
+                Bank::from_wire(&clock["black_time"], timing)?,
+                Bank::from_wire(&clock["white_time"], timing)?,
             ],
             current,
-            period_ms,
+            timing,
             mode,
             last_move,
             server_ms,
@@ -178,19 +220,27 @@ impl Clock {
             };
             end.saturating_sub(self.last_move).max(0) as u64
         };
-        bank.after(elapsed, self.period_ms)
+        bank.after(elapsed, self.timing)
     }
 
-    /// Advance a local game between snapshots. Keep any unspent main time,
-    /// discard the fraction of a period used, and never infer a game result.
+    /// Project a turn switch until the next authoritative clock snapshot.
     pub fn played(&mut self, next_color: u8, mono_ms: u64) {
         let now = self.now(mono_ms);
         if !matches!(self.mode, Mode::Start(_)) {
             let face = self.face(self.current, now);
-            self.banks[usize::from(self.current - 1)] = Bank {
-                main_ms: if face.overtime { 0 } else { face.left_ms },
-                periods: face.periods,
-            };
+            let bank = &mut self.banks[usize::from(self.current - 1)];
+            bank.main_ms = if face.overtime { 0 } else { face.left_ms };
+            bank.periods = face.periods;
+            if let Timing::Fischer {
+                increment_ms,
+                max_ms,
+            } = self.timing
+                && !bank.skip_bonus
+                && bank.main_ms > 0
+            {
+                bank.main_ms = bank.main_ms.saturating_add(increment_ms).min(max_ms);
+            }
+            bank.skip_bonus = false;
         }
         self.current = next_color;
         self.last_move = now;
@@ -217,6 +267,10 @@ impl Clock {
             text,
             periods: face.periods,
             overtime: face.overtime,
+            increment: match self.timing {
+                Timing::Fischer { increment_ms, .. } => Some(increment_ms / 1000),
+                Timing::Byoyomi { .. } => None,
+            },
         }
     }
 

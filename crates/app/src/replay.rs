@@ -45,6 +45,61 @@ fn outbound(s: &mut Session) -> Value {
 }
 
 #[test]
+fn resume_chinese_fischer_with_five_free_placements() {
+    let mut d = data();
+    d["rules"] = json!("chinese");
+    d["allow_superko"] = json!(false);
+    d["superko_algorithm"] = json!("csk");
+    d["free_handicap_placement"] = json!(true);
+    d["handicap"] = json!(5);
+    d["komi"] = json!(0.5);
+    d["time_control"] = json!({"system":"fischer","speed":"live","initial_time":14400,"max_time":14400,"time_increment":10});
+    d["clock"]["black_time"] = json!({"thinking_time":14399.8585,"skip_bonus":false});
+    d["clock"]["white_time"] = json!({"thinking_time":14400,"skip_bonus":false});
+    d["moves"] = json!([[3, 3], [15, 15], [3, 15], [15, 3]]);
+    let mut s = Session::new(false);
+    s.event(connected(1), 0);
+    s.intent(Intent::Join { id: 42 }, 0);
+    sync(&mut s, 1, d.clone());
+    assert_eq!(s.ui.last().unwrap()["handicapLeft"], 1);
+    s.requests.clear();
+    s.intent(Intent::Pass, 0);
+    assert!(s.requests.is_empty());
+    d["moves"] = json!([
+        [3, 3],
+        [15, 15],
+        [3, 15],
+        [15, 3],
+        [9, 9],
+        [5, 5],
+        [7, 7],
+        [10, 10]
+    ]);
+    sync(&mut s, 1, d);
+    let status = s.ui.last().unwrap();
+    assert_eq!(status["screen"], "play");
+    assert_eq!(status["handicapLeft"], 0);
+    assert_eq!(status["moveNo"], 8);
+    assert_eq!(status["canPlay"], true);
+    let terms = status["terms"].as_str().unwrap();
+    for term in [
+        "Unrated",
+        "Chinese",
+        "Fischer 4h + 10s (max 4h)",
+        "H5",
+        "Komi 0.5",
+    ] {
+        assert!(terms.contains(term), "{terms}");
+    }
+    let board = &s.game.as_ref().unwrap().board;
+    for p in [60, 300, 288, 72, 180, 140] {
+        assert_eq!(board.cells()[p], 1);
+    }
+    assert_eq!(board.cells()[100], 2);
+    assert_eq!(board.cells()[200], 2);
+}
+
+#[test]
 fn explicit_rating_and_cancel() {
     let mut s = Session::new(false);
     s.event(connected(1), 0);

@@ -19,7 +19,8 @@ Item {
     Text {
         x: 600; anchors.verticalCenter: parent.verticalCenter
         font.pixelSize: 30; font.bold: panel.clock.overtime
-        text: (panel.clock.overtime ? 'BYO-YOMI' : 'MAIN') + '\n' + panel.clock.periods + ' periods'
+        text: panel.clock.increment ? 'FISCHER\n+' + panel.clock.increment + ' s'
+                                    : (panel.clock.overtime ? 'BYO-YOMI' : 'MAIN') + '\n' + panel.clock.periods + ' periods'
     }
     Text {
         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter

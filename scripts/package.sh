@@ -15,6 +15,10 @@ readelf=$(command -v llvm-readelf || command -v readelf || echo "$(brew --prefix
 # Use Zig's ARM C compiler for ring as well as the final Rust link.
 export CARGO_ZIGBUILD_ZIG_PATH=$("$arm/bin/python" -c 'import ziglang, pathlib; print(pathlib.Path(ziglang.__file__).with_name("zig"))')
 export PATH="$(dirname "$CARGO_ZIGBUILD_ZIG_PATH"):$PATH"
+# The tablet has no shell launcher. Embed only the public OAuth client ID.
+if [[ -z ${OGS_CLIENT_ID:-} && -f .env ]]; then source .env; fi
+export GOBAN_TABLET_CLIENT_ID="${OGS_CLIENT_ID:-}"
+if [[ -z $GOBAN_TABLET_CLIENT_ID ]]; then echo 'No OGS_CLIENT_ID: this build cannot sign in without a runtime client ID.' >&2; fi
 cargo zigbuild --locked -p goban-app --release --target "$target"
 mkdir -p dist/rm2
 stage=$(mktemp -d "$PWD/dist/rm2/stage.XXXXXX")

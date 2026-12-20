@@ -6,5 +6,6 @@
     <file>PlayerClock.qml</file>
     <file>Action.qml</file>
     <file>Lobby.qml</file>
+    <file>Pairing.qml</file>
   </qresource>
 </RCC>

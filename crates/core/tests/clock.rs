@@ -22,6 +22,7 @@ fn face(text: &str, periods: u32, overtime: bool) -> Display {
         text: text.into(),
         periods,
         overtime,
+        increment: None,
     }
 }
 
@@ -102,6 +103,27 @@ fn offset_correction_and_sleep_do_not_accumulate_ticks() {
     assert_eq!(clock.display(2, 86_400_500), face("01:01:01", 2, false));
     clock.correct(SERVER + 12_002, 86_400_500);
     assert_eq!(clock.display(1, 86_400_500), face("00:04", 1, true));
+}
+
+#[test]
+fn fischer_uses_snapshot_banks_and_caps_each_increment_without_overtime() {
+    let mut wire = snapshot();
+    wire["black_time"] = json!({"thinking_time":14399.8585,"skip_bonus":false});
+    wire["white_time"] = json!({"thinking_time":14400,"skip_bonus":true});
+    let tc = json!({"system":"fischer","initial_time":14400,"time_increment":10,"max_time":14400});
+    let mut clock = Clock::from_wire(&wire, &tc, SERVER, 0).unwrap();
+    assert_eq!(clock.display(1, 1000).text, "03:59:59");
+    assert_eq!(clock.display(1, 1000).increment, Some(10));
+    clock.played(2, 2000);
+    assert_eq!(clock.display(1, 5000).text, "04:00:00");
+    clock.played(1, 22000);
+    assert_eq!(clock.display(2, 22000).text, "03:59:40");
+    clock.played(2, 42000);
+    assert_eq!(clock.display(1, 42000).text, "03:59:50");
+    let expired = clock.display(2, 15000000);
+    assert_eq!(expired.text, "00:00");
+    assert!(!expired.overtime);
+    assert_eq!(clock.next_ms(15000000), None);
 }
 
 #[test]

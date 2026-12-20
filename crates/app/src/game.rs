@@ -40,13 +40,24 @@ fn points(s: &str) -> Result<BTreeSet<usize>, String> {
         .collect()
 }
 
+fn duration(seconds: &Value) -> String {
+    match seconds.as_u64() {
+        Some(s) if s > 0 && s % 3600 == 0 => format!("{}h", s / 3600),
+        Some(s) if s > 0 && s % 60 == 0 => format!("{}m", s / 60),
+        _ => format!("{seconds}s"),
+    }
+}
+
 impl Game {
     pub fn new(data: &Value, user: u64, server: i64, now: u64) -> Result<Self, String> {
         let board = Board::from_data(data)?;
         let players = &data["players"];
         let tc = &data["time_control"];
-        if tc["speed"] != "live" || tc["system"] != "byoyomi" {
-            return Err("Only live Japanese byo-yomi is supported".into());
+        if tc["speed"] != "live" {
+            return Err(format!(
+                "Only live games are supported, not {}",
+                tc["speed"].as_str().unwrap_or("unspecified speed")
+            ));
         }
         let ids = ["black", "white"].map(|k| players[k]["id"].as_u64().unwrap_or(0));
         let mine = ids
@@ -68,17 +79,30 @@ impl Game {
             Some(false) => "Unrated",
             None => return Err("Missing rating status".into()),
         };
-        let terms = format!(
-            "{}  /  Japanese  /  {}s + {} × {}s  /  H{}  /  Komi {}",
-            rating,
-            tc["main_time"],
-            tc["periods"],
-            tc["period_time"],
-            data["handicap"],
-            data["komi"]
-        );
         let wire = &data["clock"];
         let clock = Clock::from_wire(wire, tc, server, now)?;
+        let rules = if data["rules"] == "chinese" {
+            "Chinese"
+        } else {
+            "Japanese"
+        };
+        let timing = if tc["system"] == "fischer" {
+            format!(
+                "Fischer {} + {}s (max {})",
+                duration(&tc["initial_time"]),
+                tc["time_increment"],
+                duration(&tc["max_time"])
+            )
+        } else {
+            format!(
+                "{}s + {} × {}s",
+                tc["main_time"], tc["periods"], tc["period_time"]
+            )
+        };
+        let terms = format!(
+            "{rating}  /  {rules}  /  {timing}  /  H{}  /  Komi {}",
+            data["handicap"], data["komi"]
+        );
         let start = wire["start_mode"] == true;
         let phase = match data["phase"].as_str() {
             Some("play") => Phase::Play,

@@ -7,7 +7,16 @@ Item {
     property bool rated: false
     onVisibleChanged: rated = false
     onSessionChanged: if (!session.online || session.busy || session.screen !== 'lobby') rated = false
+    Loader {
+        active: !!lobby.session.pairing
+        anchors.centerIn: parent
+        sourceComponent: Pairing {
+            details: lobby.session.pairing
+            onCancel: lobby.action({action:'cancellogin'})
+        }
+    }
     Column {
+        visible: !lobby.session.pairing
         x: 144; y: 210; width: 1116; spacing: 42
         Row {
             spacing: 12
@@ -26,7 +35,19 @@ Item {
         }
         Action {
             visible: session.screen === 'signin'; width: parent.width; height: 130; primary: true
-            label: 'Sign in with OGS'; enabled: !session.busy; onClicked: lobby.action({action:'login'})
+            label: session.saved ? 'Continue with saved account' : session.phone ? 'Pair with phone' : 'Sign in with OGS'
+            enabled: !session.busy; onClicked: lobby.action({action:'login'})
+        }
+        Text {
+            visible: session.screen === 'signin' && !!session.phone
+            width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 36
+            text: session.saved ? 'Your account is saved on this device. If OGS authorization expires, pair again.'
+                                : 'Use your phone on the same trusted Wi-Fi to sign in. Goban will remember your account on this device.'
+        }
+        Action {
+            visible: session.screen === 'signin' && !!session.saved
+            width: parent.width; label: 'Forget saved account'; enabled: !session.busy
+            onClicked: lobby.action({action:'forget'})
         }
         Action {
             visible: session.local; label: 'New practice game'; width: parent.width; primary: true
@@ -35,7 +56,7 @@ Item {
         Column {
             visible: !session.local && session.screen === 'lobby'; spacing: 32; width: parent.width
             Text { text: 'Resume or join an agreed game'; font.pixelSize: 42; font.bold: true }
-            Text { text: 'Use the game ID after accepting a challenge on OGS.'; font.pixelSize: 34 }
+            Text { text: '19 × 19   /   Japanese or Chinese   /   Live byo-yomi or Fischer'; font.pixelSize: 34 }
             Row {
                 spacing: 24
                 Rectangle {

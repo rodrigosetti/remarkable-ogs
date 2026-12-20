@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::collections::HashSet;
 
 const SIZE: usize = 19;
 const AREA: usize = SIZE * SIZE;
@@ -55,11 +56,45 @@ fn pairs(
     Ok(())
 }
 
+// OGS Chinese superko compares stone layouts, not turns. Two bits per point
+// keep the full history exact without copying a board for each lookup.
+type Position = [u64; AREA.div_ceil(32)];
+const SUPERKO: &str = "Superko: that move repeats an earlier position";
+
+#[derive(Debug, Clone)]
+struct Positions {
+    current: Position,
+    seen: HashSet<Position>,
+}
+
+impl Positions {
+    fn new(cells: &[u8; AREA]) -> Self {
+        let mut current = [0; AREA.div_ceil(32)];
+        for (p, &stone) in cells.iter().enumerate() {
+            current[p / 32] |= u64::from(stone) << (2 * (p % 32));
+        }
+        Self {
+            current,
+            seen: HashSet::from([current]),
+        }
+    }
+
+    fn next(&self, p: usize, color: u8, captures: &[usize]) -> Position {
+        let mut next = self.current;
+        next[p / 32] |= u64::from(color) << (2 * (p % 32));
+        for &q in captures {
+            next[q / 32] &= !(3 << (2 * (q % 32)));
+        }
+        next
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Board {
     cells: [u8; AREA],
     turn: u8,
     ko: Option<usize>,
+    positions: Option<Positions>,
     handicap_left: u8,
     history: Vec<Option<usize>>,
 }
@@ -69,12 +104,32 @@ impl Board {
         if data["width"] != SIZE || data["height"] != SIZE {
             return Err("Only 19×19 games are supported".into());
         }
-        if data["rules"] != "japanese"
-            || data["allow_self_capture"] == true
-            || data["allow_ko"] == true
-            || data["allow_superko"] == false
-        {
-            return Err("Only Japanese rules with simple ko and no suicide are supported".into());
+        let chinese = match data["rules"].as_str() {
+            Some("japanese") => false,
+            Some("chinese") => true,
+            other => {
+                return Err(format!(
+                    "Unsupported rules: {}. Choose Japanese or Chinese",
+                    other.unwrap_or("unspecified")
+                ));
+            }
+        };
+        if data["allow_self_capture"] == true {
+            return Err("Games allowing self-capture are not supported".into());
+        }
+        if data["allow_ko"] == true {
+            return Err("Games allowing immediate ko recapture are not supported".into());
+        }
+        if chinese {
+            if data["allow_superko"] == true
+                || data
+                    .get("superko_algorithm")
+                    .is_some_and(|v| v != "csk" && v != "psk")
+            {
+                return Err("Chinese rules require positional superko".into());
+            }
+        } else if data["allow_superko"] == false {
+            return Err("Japanese rules require simple ko".into());
         }
         if data["rengo"] == true {
             return Err("Team games are not supported".into());
@@ -83,7 +138,7 @@ impl Board {
             Some(v) => v.as_u64().filter(|&h| h <= 9).ok_or("Invalid handicap")? as u8,
             None => 0,
         };
-        let free = data["free_handicap_placement"] == true;
+        let free = data["free_handicap_placement"].as_bool().unwrap_or(chinese);
         let fixed = handicap >= 2 && !free;
         let turn = match data.get("initial_player").map(Value::as_str) {
             Some(Some("white")) => WHITE,
@@ -96,6 +151,7 @@ impl Board {
             cells: [0; AREA],
             turn,
             ko: None,
+            positions: None,
             handicap_left: if free { handicap } else { 0 },
             history: Vec::new(),
         };
@@ -138,6 +194,9 @@ impl Board {
             }
             board.turn = WHITE;
         }
+        if chinese {
+            board.positions = Some(Positions::new(&board.cells));
+        }
 
         match data.get("moves") {
             Some(Value::Array(moves)) => {
@@ -175,8 +234,21 @@ impl Board {
         groups.stones().to_vec()
     }
 
+    pub fn handicap_left(&self) -> u8 {
+        self.handicap_left
+    }
+
     pub fn check(&self, point: Option<usize>) -> Result<(), String> {
-        self.inspect(point, &mut Groups::new()).map(|_| ())
+        let mut captures = Groups::new();
+        self.inspect(point, &mut captures)?;
+        if let (Some(p), Some(positions)) = (point, &self.positions)
+            && positions
+                .seen
+                .contains(&positions.next(p, self.turn, captures.stones()))
+        {
+            return Err(SUPERKO.into());
+        }
+        Ok(())
     }
 
     pub fn play(&mut self, point: Option<usize>) -> Result<Vec<(usize, u8)>, String> {
@@ -191,8 +263,15 @@ impl Board {
         mut changed: impl FnMut(usize, u8),
     ) -> Result<(), String> {
         let mut captures = Groups::new();
-        self.ko = self.inspect(point, &mut captures)?;
+        let ko = self.inspect(point, &mut captures)?;
         if let Some(p) = point {
+            if let Some(positions) = &mut self.positions {
+                let next = positions.next(p, self.turn, captures.stones());
+                if !positions.seen.insert(next) {
+                    return Err(SUPERKO.into());
+                }
+                positions.current = next;
+            }
             self.cells[p] = self.turn;
             changed(p, self.turn);
             for &stone in captures.stones() {
@@ -200,6 +279,7 @@ impl Board {
                 changed(stone, 0);
             }
         }
+        self.ko = ko;
         self.history.push(point);
         self.handicap_left = self.handicap_left.saturating_sub(1);
         if self.handicap_left == 0 {

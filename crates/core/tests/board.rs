@@ -93,6 +93,28 @@ fn simple_ko_survives_failed_moves_but_not_passes() {
 }
 
 #[test]
+fn chinese_superko_includes_setup_and_replayed_captures_but_allows_passes() {
+    let mut data = setup("ab", "aacabb");
+    data["rules"] = json!("chinese");
+    data["allow_superko"] = json!(false);
+    data["superko_algorithm"] = json!("csk");
+    data["moves"] = json!("ba....");
+    let mut board = Board::from_data(&data).unwrap();
+    assert!(board.check(Some(0)).unwrap_err().contains("Superko"));
+    assert!(board.play(Some(0)).is_err());
+    assert_eq!(&board.cells()[..2], &[0, 1]);
+    assert_eq!(board.turn(), 2);
+    board.play(Some(360)).unwrap();
+    board.play(None).unwrap();
+    assert_eq!(board.play(Some(0)).unwrap(), [(0, 2), (1, 0)]);
+    data["moves"] = json!("ba....aa");
+    assert!(Board::from_data(&data).is_err());
+    data["superko_algorithm"] = json!("ssk");
+    data["moves"] = json!([]);
+    assert!(Board::from_data(&data).is_err());
+}
+
+#[test]
 fn snapback_is_not_ko() {
     let mut board = Board::from_data(&setup("abca", "aacbdabb")).unwrap();
     assert_eq!(board.play(Some(1)).unwrap(), [(1, 1), (0, 0)]);
@@ -142,7 +164,7 @@ fn free_handicap_counts_placements_not_alternating_moves() {
 #[test]
 fn reject_incompatible_rules_and_corrupt_positions() {
     for (key, value) in [
-        ("rules", json!("chinese")),
+        ("rules", json!("ing")),
         ("height", json!(13)),
         ("allow_superko", json!(false)),
         ("allow_ko", json!(true)),

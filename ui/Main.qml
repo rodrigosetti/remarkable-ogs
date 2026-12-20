@@ -55,7 +55,8 @@ Rectangle {
                 x: 48; height: 64; width: 1308; verticalAlignment: Text.AlignVCenter
                 font.pixelSize: 32; font.bold: true; color: 'white'; textFormat: Text.PlainText; elide: Text.ElideRight
                 text: session.connection + '   /   ' + (screen === 'scoring' ? 'SCORING' : screen === 'result' ? 'RESULT' :
-                      (session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) + '   /   ' + session.moveNo + ' moves'
+                      (session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) + '   /   ' +
+                      (session.handicapLeft ? 'Handicap stones left: ' + session.handicapLeft : session.moveNo + ' moves')
             }
             PlayerClock {
                 id: topClock; x: 48; y: 66
@@ -83,7 +84,7 @@ Rectangle {
             Row {
                 x: 48; y: 1752; spacing: 24; visible: screen === 'play' && !root.confirming
                 Action { label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = true }
-                Action { label: 'Pass'; enabled: board.playable && board.preview < 0; onClicked: root.send({action:'pass'}) }
+                Action { label: 'Pass'; enabled: board.playable && !session.handicapLeft && board.preview < 0; onClicked: root.send({action:'pass'}) }
                 Action { label: 'Cancel'; enabled: board.preview >= 0; onClicked: board.preview = -1 }
                 Action {
                     width: 324; label: 'Play'; primary: true; enabled: board.playable && board.preview >= 0

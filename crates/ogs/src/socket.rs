@@ -178,7 +178,7 @@ impl Connection {
                         Some(Request::Game(id)) => *game = id,
                         Some(Request::Send { generation: target, frame }) if target == generation => send(&mut socket, frame).await?,
                         // Never queue a frame for retransmission on another socket.
-                        Some(Request::Send { .. } | Request::Login) => {}
+                        Some(Request::Send { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
                     }
                 }
                 incoming = next(&mut socket) => {

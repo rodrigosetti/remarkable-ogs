@@ -2,6 +2,7 @@ mod browser;
 mod heartbeat;
 mod session;
 mod socket;
+mod store;
 
 use std::time::Duration;
 
@@ -18,6 +19,8 @@ pub use socket::serve;
 #[derive(Debug)]
 pub enum Request {
     Login,
+    CancelLogin,
+    Forget,
     Send { generation: u64, frame: Value },
     Game(Option<u64>),
     Reconnect,
@@ -25,6 +28,11 @@ pub enum Request {
 
 #[derive(Debug)]
 pub enum Event {
+    Pairing {
+        callback: String,
+        modules: String,
+    },
+    Authorizing,
     Connected {
         generation: u64,
         id: u64,
@@ -41,6 +49,15 @@ pub enum Event {
     },
     Disconnected,
     LoginRequired(String),
+}
+
+/// Tablet sign-in is always explicit, including renewal on a new launch.
+pub fn login_options() -> (bool, bool) {
+    let phone = store::tablet();
+    (
+        phone,
+        phone && store::Store::local().is_ok_and(|s| s.exists()),
+    )
 }
 
 // Only static, locally authored messages cross the login/UI boundary. No
@@ -126,7 +143,7 @@ async fn play(
                     None => return Ok(()),
                     Some(Request::Reconnect) => break,
                     Some(Request::Game(id)) => game = id,
-                    Some(Request::Send { .. } | Request::Login) => {}
+                    Some(Request::Send { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
                 }
             }
         }
@@ -140,10 +157,22 @@ pub async fn run(mut rx: Receiver<Request>, tx: Sender<Event>) {
     let worker = async {
         let mut generation = 0;
         while let Some(request) = rx.recv().await {
+            if matches!(request, Request::Forget) && store::tablet() {
+                let message = match store::Store::local()
+                    .and_then(|s| s.forget().map_err(|_| store::STORAGE_ERROR))
+                {
+                    Ok(()) => "Saved account removed from this device.",
+                    Err(message) => message,
+                };
+                if tx.send(Event::LoginRequired(message.into())).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             if !matches!(request, Request::Login) {
                 continue;
             }
-            let message = match Session::login().await {
+            let message = match Session::login(&tx, &mut rx).await {
                 Ok(session) => match play(session, &mut generation, &mut rx, &tx).await {
                     Ok(()) => return,
                     Err(message) => message,
