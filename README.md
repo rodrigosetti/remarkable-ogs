@@ -22,6 +22,23 @@ Choose Black or White, set the level with **− / +** (0–10, initially 3) and 
 
 Two consecutive passes bring up GNU Go's proposed dead stones. Tap groups to correct them. Tap an empty territory square to exclude that point from the count; tap the same intersection to restore it. **Accept score** counts living stones and surrounded points after removal. **Reject & resume** continues play. **Lobby** after a result returns to the launch screen. Closing the app ends offline play.
 
+## Serve KataGo from a Mac
+
+Use a trusted private network shared by the Mac and device. Install Homebrew KataGo (`brew install katago`) and use Python 3.9 or newer. From the checkout root, choose one:
+
+```sh
+make katago             # regular KataGo, Homebrew model
+make katago RANK=5k     # imitate a modern 5-kyu player
+```
+
+Wait for **KataGo ready** and enter the printed IP and port in a GTP-over-TCP client. Allow incoming connections if macOS asks. This starts the Mac server only; Goban's **Offline game** still uses GNU Go and has no remote address field. Leave the terminal open. Each connection gets a fresh engine; disconnecting discards that game. Press Ctrl-C to stop.
+
+The default is the Mac's default-route private IPv4 address and port `19190`. To select another interface or port, use e.g. `make katago KATAGO_HOST=192.168.1.42 KATAGO_PORT=19191`. Use the Mac's address, not the tablet's. **No authentication or encryption**: don't forward the port or use public Wi-Fi. The server accepts one client at a time and only forwards gameplay and configuration commands, not file access or streaming analysis.
+
+If the device times out, look for `Connected:` in the terminal. If it never appears, check macOS **Privacy & Security → Local Network** for your terminal, incoming firewall permissions for Python, and that the Wi-Fi network allows devices to reach each other. For a Mac-only client, run `make katago KATAGO_HOST=127.0.0.1`.
+
+Both modes start with Chinese positional superko and a two-second search limit per move. `RANK` accepts `20k` through `1k` or `1d` through `9d` (imitation, not a guaranteed rating). The first ranked launch downloads the [HumanSL model](https://github.com/lightvector/KataGo/releases/tag/v1.15.0) (~97 MiB) and verifies its SHA-256 before caching it under `.work/katago/`. KataGo logs also live there.
+
 ## Development fixture and shared controls
 
 Black is below in practice. In a live game **your clock is always below**; the board does not rotate. Press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview. In practice, placing immediately below the white stone on the upper-left star point captures it. The deterministic opponent plays a legal reply and answers a pass with a pass. Practice is not a scoring engine or an OGS game.

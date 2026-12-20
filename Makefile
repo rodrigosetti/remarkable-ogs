@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 .PHONY: doctor bootstrap build dev live emulator example linux-smoke test profile screenshots package-rm2
-.PHONY: acceptance acceptance-beta acceptance-offline
+.PHONY: acceptance acceptance-beta acceptance-offline katago
 
 doctor:
 	@bash scripts/doctor.sh
@@ -11,6 +11,9 @@ build:
 
 dev live: build
 	@set -e; if [[ '$@' = live && -f .env ]]; then set -a; source .env; set +a; fi; bash scripts/host.sh $@
+
+katago:
+	@python3 scripts/katago.py
 
 emulator: build
 	@bash scripts/emulator.sh
