@@ -49,7 +49,12 @@ async fn next(socket: &mut Socket) -> Result<Option<Value>, Failure> {
     loop {
         let text = match socket.next().await {
             Some(Ok(Message::Text(text))) => text,
-            Some(Ok(Message::Close(_))) | None => return Ok(None),
+            Some(Ok(Message::Close(_))) => {
+                // Tungstenite queues the peer's close reply until the next I/O.
+                let _ = timeout(Duration::from_secs(1), socket.flush()).await;
+                return Ok(None);
+            }
+            None => return Ok(None),
             // Tungstenite answers protocol-level pings on its next read/write.
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
             _ => return Err(Failure::Network),

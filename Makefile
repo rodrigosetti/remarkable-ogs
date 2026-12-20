@@ -1,5 +1,6 @@
 SHELL := /bin/bash
 .PHONY: doctor bootstrap build dev live emulator example linux-smoke test profile screenshots package-rm2
+.PHONY: acceptance acceptance-beta
 
 doctor:
 	@bash scripts/doctor.sh
@@ -24,6 +25,11 @@ test: build
 	@source scripts/qt.sh; QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$$qtbin/qmltestrunner" -input tests/qml
 	@bash scripts/host.sh probe
 	@bash scripts/host.sh signin
+
+acceptance acceptance-beta:
+	@command -v gnugo >/dev/null && command -v uv >/dev/null || { echo 'Install gnugo and uv first'; exit 1; }
+	cargo build --locked -p goban-app --features acceptance
+	@bash scripts/host.sh $@
 
 screenshots: build
 	@bash scripts/host.sh probe

@@ -1,3 +1,5 @@
+#[cfg(feature = "acceptance")]
+mod acceptance;
 mod game;
 mod ipc;
 #[cfg(test)]
@@ -28,6 +30,10 @@ async fn main() -> Result<()> {
         .nth(1)
         .context("Expected an AppLoad socket path")?;
     let mode = env::var("GOBAN_MODE").unwrap_or_else(|_| "live".into());
+    anyhow::ensure!(
+        (mode == "acceptance") == cfg!(feature = "acceptance"),
+        "Acceptance mode requires the isolated test build and vice versa"
+    );
     let simulated = mode == "probe";
     let local = mode == "dev" || simulated;
     let stream = cfg!(target_os = "macos") || env::var_os("GOBAN_HOST").is_some();
@@ -36,9 +42,16 @@ async fn main() -> Result<()> {
     tokio::spawn(ipc::read(reader, input));
     let (out, requests) = mpsc::channel(32);
     let (events, mut incoming) = mpsc::channel(64);
-    if !local {
-        tokio::spawn(goban_ogs::run(requests, events));
-    }
+    let worker = (!local).then(|| {
+        #[cfg(feature = "acceptance")]
+        let task = tokio::spawn(acceptance::run(requests, events));
+        #[cfg(not(feature = "acceptance"))]
+        let task = tokio::spawn(async move {
+            goban_ogs::run(requests, events).await;
+            Ok::<_, anyhow::Error>(())
+        });
+        task
+    });
     let mut session = Session::new(local);
     let start = Instant::now();
     let mut fake = 0;
@@ -84,7 +97,14 @@ async fn main() -> Result<()> {
             out.send(request).await.context("OGS worker stopped")?;
         }
     }
-    if local {
+    if let Some(worker) = worker {
+        // Let the connected worker send a close frame before the runtime exits.
+        // Never hold AppLoad open waiting for an in-flight login or HTTP call.
+        drop(out);
+        if let Ok(joined) = tokio::time::timeout(Duration::from_secs(1), worker).await {
+            joined??;
+        }
+    } else {
         eprintln!("Goban backend: {wakes} timer wakes, clean exit");
     }
     Ok(())

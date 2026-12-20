@@ -44,12 +44,22 @@ The intended scope excludes bots, team games, correspondence, chat, hints and an
 | Command | What it runs |
 | --- | --- |
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
+| `make acceptance` | Play an entire 19×19 game between two offscreen Qt clients with GNU Go choosing both sides. No OGS traffic. |
+| `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
 | `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `scoring.png`. |
 | `make profile` | Same 120-second simulation, then a five-second real-time offline sample with a running clock. |
 | `make example` | Upstream Rust example, button to reply and exit. |
 | `make emulator` | Stage and launch the native practice package in upstream AppLoad. `GOBAN_SMOKE=1 make emulator` drives pass → scoring → unload offscreen. |
 | `make linux-smoke` | Docker Linux builds the example and Goban; runs both inside AppLoad without external networking. Requires Docker with BuildKit. |
 | `make package-rm2` | Cross-build, load and verify the resource entry on the host, inspect the ELF and archive `dist/rm2/goban/` to `dist/rm2/goban.tar.gz`. |
+
+### Automated game acceptance
+
+Install `gnugo` (tested with GNU Go 3.8) and `uv` in addition to the Mac build tools (`brew install gnugo uv`). Run the two acceptance targets separately. `uv` manages the pinned WebSocket dependency. Neither target loads `.env` or uses your OGS sign-in. The acceptance build connects only to loopback and cannot run in live mode.
+
+Each run launches two native Qt windows offscreen, each with its own Rust process. The driver clicks sign-in, Resume, board intersections, Play, Pass, Accept score and Lobby. A local WebSocket peer checks the outgoing OGS commands and drops the fifth move's reply and broadcast to the sender. After resync, both clients must agree with GNU Go's stone lists. Before every turn the test checks the rendered pixels of all 361 intersections and the last-move marker, not just the internal board. It checks the visible result and both clients' clean exit. See `dist/acceptance/` or `dist/acceptance-beta/` for screenshots, `moves.jsonl` and the success-only `result.json`.
+
+The [beta game](https://beta.online-go.com/game/10399) is a completed Chinese-rules blitz game. Replay uses its moves, removal proposal and outcome with local identities and a supported live clock. This is **not** a new game on OGS. Neither test verifies real OAuth, matchmaking, physical tablet input or E Ink. [OGS requires separate moderator-approved bot accounts even on beta](https://github.com/online-go/gtp2ogs#connecting-to-the-beta-server); never connect this driver to a human account.
 
 Packaging additionally needs `rustup`, `uv`, `file`, `tar` and `llvm-readelf` or `readelf` (Homebrew `llvm` also detected). It adds `armv7-unknown-linux-musleabihf` to rustup and installs Zig 0.14.1 and cargo-zigbuild 0.25.1 under `.work/arm`. The package contains `manifest.json`, `icon.png`, `resources.rcc` and executable `backend/entry`. Eventual location: `/home/root/xovi/exthome/appload/goban/`. **No installation or firmware change is performed.** Tablet pairing, firmware/Qt compatibility, Marker and touch precision, Wi-Fi, physical refresh, ghosting, sleep and battery life require hardware.
 

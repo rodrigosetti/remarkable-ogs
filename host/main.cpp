@@ -6,6 +6,7 @@
 #include <QQuickView>
 #include <QQuickItem>
 #include "Endpoint.h"
+#include "Acceptance.h"
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QResource>
@@ -228,7 +229,7 @@ int main(int argc, char **argv) {
     child.setProcessChannelMode(QProcess::ForwardedChannels);
     child.start(appDir + "/backend/entry", {endpoint->server.fullServerName()});
     require(child.waitForStarted(), "launch backend");
-    const bool test = mode == "probe" || mode == "profile" || mode == "signin";
+    const bool test = mode == "probe" || mode == "profile" || mode == "signin" || mode == "acceptance";
     QObject::connect(&child, &QProcess::finished, &app, [] { QCoreApplication::exit(1); });
     QObject::connect(view.rootObject(), SIGNAL(close()), &view, SLOT(close()));
     view.setTitle("Goban");
@@ -236,7 +237,9 @@ int main(int argc, char **argv) {
     view.resize(h * 3 / 4, h);
     view.show();
     int result = 0;
-    if (test)
+    if (mode == "acceptance")
+        result = Acceptance(view).run();
+    else if (test)
         exercise(view, child, mode);
     else
         result = app.exec();
