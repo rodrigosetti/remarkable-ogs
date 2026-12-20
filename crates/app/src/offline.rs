@@ -1,6 +1,9 @@
+#[cfg(test)]
+mod tests;
+
 use crate::{
     game::{Game, Phase},
-    gtp::Gtp,
+    gtp::{EngineMove, Gtp, Remote},
     session::Intent,
 };
 use goban_core::{Board, encode};
@@ -9,6 +12,7 @@ use std::{
     env, fs,
     future::{Future, pending},
     io,
+    net::SocketAddrV4,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
     pin::Pin,
@@ -27,28 +31,61 @@ fn settings_dir() -> Option<PathBuf> {
     Some(home.join(".goban"))
 }
 
-fn save_level(level: u8) -> io::Result<()> {
+fn save(file: &str, value: impl AsRef<[u8]>) -> io::Result<()> {
     let dir = settings_dir().ok_or(io::ErrorKind::NotFound)?;
     fs::DirBuilder::new()
         .mode(0o700)
         .recursive(true)
         .create(&dir)?;
-    fs::write(dir.join("gnugo-level"), level.to_string())
+    fs::write(dir.join(file), value)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Opponent {
+    GnuGo(u8),
+    Remote(Option<Remote>),
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Generate(u8),
+    Undo,
+    Score,
+}
+
+impl Operation {
+    async fn run(self, mut engine: Gtp) -> io::Result<(Gtp, Reply)> {
+        let reply = match self {
+            Self::Generate(color) => Reply::Move(engine.generate(color).await?),
+            Self::Undo => {
+                engine.undo_turn().await?;
+                Reply::Undone
+            }
+            Self::Score => Reply::Dead(engine.dead_stones().await?),
+        };
+        Ok((engine, reply))
+    }
 }
 
 enum Reply {
-    Started { level: u8, color: u8 },
-    Move(Option<usize>),
+    Started {
+        color: u8,
+        name: String,
+        opponent: Opponent,
+    },
+    Move(EngineMove),
     Undone,
     Dead(Vec<usize>),
 }
 
 type Search = Pin<Box<dyn Future<Output = io::Result<(Gtp, Reply)>>>>;
 
-/// The offline opponent has access to the shared game and UI only, never
-/// an OGS request channel. One outstanding operation owns the engine.
+/// Both engine modes are isolated from OGS. One outstanding operation owns
+/// the engine; the board is authoritative even if its reply is lost.
 pub struct Offline {
-    pub level: u8,
+    pub opponent: Opponent,
+    pub recovering: bool,
+    operation: Option<Operation>,
     pub game: Option<Game>,
     engine: Option<Gtp>,
     search: Option<Search>,
@@ -56,14 +93,26 @@ pub struct Offline {
 }
 
 impl Offline {
-    pub fn new() -> Self {
-        let level = settings_dir()
-            .and_then(|dir| fs::read_to_string(dir.join("gnugo-level")).ok())
-            .and_then(|value| value.trim().parse::<u8>().ok())
-            .filter(|&n| n <= 10)
-            .unwrap_or(3);
+    pub fn new(remote: bool) -> Self {
+        let settings = |file: &str| fs::read_to_string(settings_dir()?.join(file)).ok();
+        let opponent = if remote {
+            Opponent::Remote(
+                settings("remote.json")
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .filter(Remote::valid),
+            )
+        } else {
+            Opponent::GnuGo(
+                settings("gnugo-level")
+                    .and_then(|s| s.trim().parse().ok())
+                    .filter(|&n| n <= 10)
+                    .unwrap_or(3),
+            )
+        };
         Self {
-            level,
+            opponent,
+            recovering: false,
+            operation: None,
             game: None,
             engine: None,
             search: None,
@@ -75,19 +124,78 @@ impl Offline {
         self.search.is_some()
     }
 
+    pub fn remote(&self) -> bool {
+        matches!(self.opponent, Opponent::Remote(_))
+    }
+
+    pub fn disconnected(&self) -> bool {
+        self.recovering && !self.busy()
+    }
+
     pub fn action(&mut self, intent: Intent, ui: &mut Vec<Value>) -> Result<(), String> {
         use Intent::*;
         if self.busy() {
             return Ok(());
         }
+        if self.disconnected() {
+            if matches!(intent, Reconnect) {
+                self.reconnect();
+            }
+            return Ok(());
+        }
         let Some(game) = self.game.as_mut() else {
-            if let StartOffline { level, color } = intent {
-                if level > 10 || !matches!(color, 1 | 2) {
-                    return Err("Choose a level from 0 to 10 and a stone color.".into());
+            match (self.opponent, intent) {
+                (Opponent::GnuGo(_), StartOffline { level, color }) => {
+                    if level > 10 || !matches!(color, 1 | 2) {
+                        return Err("Choose a level from 0 to 10 and a stone color.".into());
+                    }
+                    self.search = Some(search(120, async move {
+                        let name = format!("GNU Go · Level {level}");
+                        let opponent = Opponent::GnuGo(level);
+                        Ok((
+                            Gtp::start(level).await?,
+                            Reply::Started {
+                                color,
+                                name,
+                                opponent,
+                            },
+                        ))
+                    }));
                 }
-                self.search = Some(search(async move {
-                    Ok((Gtp::start(level).await?, Reply::Started { level, color }))
-                }));
+                (
+                    Opponent::Remote(_),
+                    StartRemote {
+                        host,
+                        port,
+                        color,
+                        rank,
+                    },
+                ) => {
+                    let ip = host.parse().map_err(|_| "Enter the Mac’s IPv4 address.")?;
+                    let port = port
+                        .try_into()
+                        .map_err(|_| "Enter a port from 1 to 65535.")?;
+                    let remote = crate::gtp::Remote {
+                        address: SocketAddrV4::new(ip, port),
+                        rank,
+                    };
+                    if !remote.valid() || !matches!(color, 1 | 2) {
+                        return Err("Check the private IPv4 address, port, rank and color.".into());
+                    }
+                    self.search = Some(search(10, async move {
+                        let (engine, name) = Gtp::connect(remote).await?;
+                        let opponent = Opponent::Remote(Some(remote));
+                        Ok((
+                            engine,
+                            Reply::Started {
+                                color,
+                                name,
+                                opponent,
+                            },
+                        ))
+                    }));
+                }
+                _ => (),
             }
             return Ok(());
         };
@@ -102,35 +210,23 @@ impl Offline {
                 let score = self.passed && point.is_none();
                 self.passed = point.is_none();
                 let mine = game.mine;
-                let mut engine = self.engine.take().unwrap();
-                self.search = Some(search(async move {
-                    engine.play(mine, point).await?;
-                    let reply = if score {
-                        Reply::Dead(engine.dead_stones().await?)
-                    } else {
-                        Reply::Move(engine.generate(3 - mine).await?)
-                    };
-                    Ok((engine, reply))
-                }));
+                let op = if score {
+                    Operation::Score
+                } else {
+                    Operation::Generate(3 - mine)
+                };
+                self.run(op, Some((mine, point)));
             }
             RequestUndo { number }
                 if game.my_turn()
                     && game.can_request_undo(true)
                     && number == game.board.history().len() =>
             {
-                let mut engine = self.engine.take().unwrap();
-                self.search = Some(search(async move {
-                    engine.undo_turn().await?;
-                    Ok((engine, Reply::Undone))
-                }));
+                self.run(Operation::Undo, None);
             }
             Resign { confirmed: true } if game.phase == Phase::Play => {
-                game.result = format!(
-                    "{} wins · Resignation",
-                    if game.mine == 1 { "White" } else { "Black" }
-                );
-                game.phase = Phase::Finished;
-                self.engine = None;
+                let winner = 3 - game.mine;
+                self.resignation(winner);
             }
             Mark { point } if game.phase == Phase::Scoring && point < 361 => {
                 let (stones, remove) = game.mark_group(point);
@@ -144,7 +240,8 @@ impl Offline {
                 game.resume();
                 self.passed = false;
                 if !game.my_turn() {
-                    self.generate();
+                    let color = game.board.turn();
+                    self.run(Operation::Generate(color), None);
                 }
             }
             _ => (),
@@ -152,12 +249,41 @@ impl Offline {
         Ok(())
     }
 
-    fn generate(&mut self) {
-        let color = self.game.as_ref().unwrap().board.turn();
+    fn resignation(&mut self, winner: u8) {
+        let game = self.game.as_mut().unwrap();
+        let side = if winner == 1 { "Black" } else { "White" };
+        game.result = format!("{side} wins · Resignation");
+        game.phase = Phase::Finished;
+        self.engine = None;
+    }
+
+    fn run(&mut self, op: Operation, played: Option<(u8, Option<usize>)>) {
+        self.operation = Some(op);
         let mut engine = self.engine.take().unwrap();
-        self.search = Some(search(async move {
-            let point = engine.generate(color).await?;
-            Ok((engine, Reply::Move(point)))
+        let limit = if self.remote() { 20 } else { 120 };
+        self.search = Some(search(limit, async move {
+            if let Some((color, point)) = played {
+                engine.play(color, point).await?;
+            }
+            op.run(engine).await
+        }));
+    }
+
+    fn reconnect(&mut self) {
+        let Opponent::Remote(Some(remote)) = self.opponent else {
+            unreachable!()
+        };
+        let moves = self.game.as_ref().unwrap().board.history().to_vec();
+        let op = self.operation.unwrap();
+        self.recovering = true;
+        self.search = Some(search(60, async move {
+            let (mut engine, _) = Gtp::connect(remote).await?;
+            // A human move is already in history; a lost genmove is not.
+            // Rebuild even after a partially acknowledged two-command undo.
+            for (index, point) in moves.into_iter().enumerate() {
+                engine.play(1 + (index % 2) as u8, point).await?;
+            }
+            op.run(engine).await
         }));
     }
 
@@ -169,38 +295,80 @@ impl Offline {
         };
         let result = job.await;
         self.search = None;
-        let (engine, reply) = result.map_err(|_| {
-            if self.game.is_none() {
-                "Could not start GNU Go. Check the engine installation."
-            } else {
-                "GNU Go stopped responding. Start a new offline game."
+        let (engine, reply) = match result {
+            Ok(response) => response,
+            Err(_) if !self.remote() => {
+                return Err(if self.game.is_none() {
+                    "Could not start GNU Go. Check the engine installation."
+                } else {
+                    "GNU Go stopped responding. Start a new offline game."
+                }
+                .into());
             }
-        })?;
+            Err(error) if self.game.is_none() => {
+                return Ok(match error.kind() {
+                    io::ErrorKind::InvalidInput => {
+                        "Rank needs HumanSL. Start make katago RANK=5k or use Server."
+                    }
+                    io::ErrorKind::Unsupported => {
+                        "This GTP engine needs play, genmove, undo and final_status_list."
+                    }
+                    io::ErrorKind::InvalidData => {
+                        "The server did not accept the GTP game settings."
+                    }
+                    _ => "Could not connect. Check the Mac server, Wi-Fi, address and port.",
+                });
+            }
+            Err(_) if !self.recovering => {
+                self.reconnect();
+                return Ok("");
+            }
+            Err(_) => return Ok("Game kept. Check the engine and Wi-Fi, then reconnect."),
+        };
+        self.recovering = false;
         self.engine = Some(engine);
         match reply {
-            Reply::Started { level, color } => {
-                let game = Game::offline(color, level);
+            Reply::Started {
+                color,
+                name,
+                opponent,
+            } => {
+                let changed = self.opponent != opponent;
+                self.opponent = opponent;
+                let game = Game::offline(color, name);
                 game.snapshot(ui);
                 self.game = Some(game);
                 if color == 2 {
-                    self.generate();
+                    self.run(Operation::Generate(1), None);
                 }
-                if level != self.level {
-                    self.level = level;
-                    if save_level(level).is_err() {
-                        return Ok("Could not save the GNU Go level.");
-                    }
+                if !changed {
+                    return Ok("");
+                }
+                let saved = match opponent {
+                    Opponent::GnuGo(level) => save("gnugo-level", level.to_string()),
+                    Opponent::Remote(remote) => serde_json::to_vec(&remote)
+                        .map_err(io::Error::from)
+                        .and_then(|bytes| save("remote.json", bytes)),
+                };
+                if saved.is_err() {
+                    return Ok("Could not save the engine settings.");
                 }
             }
-            Reply::Move(point) => {
+            Reply::Move(EngineMove::Resign) => {
+                self.resignation(self.game.as_ref().unwrap().mine);
+            }
+            Reply::Move(EngineMove::Play(point)) => {
                 let game = self.game.as_mut().unwrap();
-                game.place(point, ui)?;
+                if let Err(error) = game.place(point, ui) {
+                    if !self.remote() {
+                        return Err(error);
+                    }
+                    self.engine = None;
+                    self.recovering = true;
+                    return Ok("Illegal engine move. Reconnect to restore the game.");
+                }
                 if point.is_none() && self.passed {
-                    let mut engine = self.engine.take().unwrap();
-                    self.search = Some(search(async move {
-                        let dead = engine.dead_stones().await?;
-                        Ok((engine, Reply::Dead(dead)))
-                    }));
+                    self.run(Operation::Score, None);
                 }
                 self.passed = point.is_none();
             }
@@ -227,9 +395,9 @@ impl Offline {
     }
 }
 
-fn search(job: impl Future<Output = io::Result<(Gtp, Reply)>> + 'static) -> Search {
+fn search(seconds: u64, job: impl Future<Output = io::Result<(Gtp, Reply)>> + 'static) -> Search {
     Box::pin(async move {
-        tokio::time::timeout(Duration::from_secs(120), job)
+        tokio::time::timeout(Duration::from_secs(seconds), job)
             .await
             .map_err(|_| io::ErrorKind::TimedOut)?
     })

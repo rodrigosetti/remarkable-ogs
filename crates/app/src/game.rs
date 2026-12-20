@@ -60,9 +60,11 @@ fn duration(seconds: &Value) -> String {
 }
 
 impl Game {
-    pub fn offline(mine: u8, level: u8) -> Self {
-        let mut names = ["You".into(), "You".into()];
-        names[2 - mine as usize] = format!("GNU Go · Level {level}");
+    pub fn offline(mine: u8, opponent: String) -> Self {
+        let mut names = ["You".into(), opponent];
+        if mine == 2 {
+            names.swap(0, 1);
+        }
         Self {
             board: Board::chinese(),
             phase: Phase::Play,

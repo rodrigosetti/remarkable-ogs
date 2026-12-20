@@ -5,7 +5,6 @@ Column {
     required property var session
     signal action(var intent)
     property int level
-    property int side: 1
     Component.onCompleted: level = session.level
     spacing: 44
     enabled: !session.busy
@@ -40,22 +39,7 @@ Column {
             enabled: setup.level < 10; onClicked: ++setup.level
         }
     }
-    Row {
-        spacing: 24
-        Column {
-            width: 524; spacing: 10; anchors.verticalCenter: parent.verticalCenter
-            Text { text: 'Your color'; font.pixelSize: 42; font.bold: true }
-            Text { text: 'Black moves first.'; font.pixelSize: 35 }
-        }
-        Action {
-            objectName: 'chooseBlack'; width: 272; height: 128; label: 'Black'
-            primary: setup.side === 1; onClicked: setup.side = 1
-        }
-        Action {
-            objectName: 'chooseWhite'; width: 272; height: 128; label: 'White'
-            primary: setup.side === 2; onClicked: setup.side = 2
-        }
-    }
+    ColorChoice { id: choice }
     Rectangle { width: parent.width; height: 3; color: 'black' }
     Row {
         spacing: 24
@@ -65,7 +49,7 @@ Column {
         }
         Action {
             objectName: 'startOffline'; width: 728; height: 130; label: 'Start game'; primary: true
-            onClicked: setup.action({action:'startoffline',level:setup.level,color:setup.side})
+            onClicked: setup.action({action:'startoffline',level:setup.level,color:choice.side})
         }
     }
     Text {

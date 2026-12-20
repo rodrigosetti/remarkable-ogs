@@ -8,6 +8,8 @@
     <file>Action.qml</file>
     <file>Lobby.qml</file>
     <file>OfflineSetup.qml</file>
+    <file>RemoteSetup.qml</file>
+    <file>ColorChoice.qml</file>
     <file>Pairing.qml</file>
   </qresource>
 </RCC>

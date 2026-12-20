@@ -74,6 +74,11 @@ def engine_command():
         sys.exit(f"No Homebrew KataGo model in {share}. Try brew reinstall katago.")
     args = [executable, "gtp", "-model", model]
     settings = "rules=chinese-ogs,maxTime=2,ponderingEnabled=false"
+    if os.getenv("KATAGO_ACCEPTANCE") == "1":
+        if os.getenv("KATAGO_HOST") != "127.0.0.1":
+            sys.exit("KataGo acceptance requires loopback.")
+        settings += (",maxVisits=1,allowResignation=false,numSearchThreads=1"
+                     ",nnRandSeed=goban,searchRandSeed=goban")
     rank = os.getenv("RANK")
     if rank:
         if not re.fullmatch(r"(?:[1-9]|1[0-9]|20)k|[1-9]d", rank):

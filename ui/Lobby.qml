@@ -15,8 +15,16 @@ Item {
             onCancel: lobby.action({action:'cancellogin'})
         }
     }
+    Loader {
+        active: lobby.session.screen === 'remote'; focus: active
+        x: 144; y: 72; width: 1116
+        sourceComponent: RemoteSetup {
+            session: lobby.session
+            onAction: intent => lobby.action(intent)
+        }
+    }
     Column {
-        visible: !lobby.session.pairing
+        visible: !lobby.session.pairing && lobby.session.screen !== 'remote'
         x: 144; y: 210; width: 1116; spacing: 42
         Row {
             spacing: 12
@@ -62,10 +70,24 @@ Item {
         Column {
             visible: session.screen === 'signin'; width: parent.width; spacing: 42
             Rectangle { width: parent.width; height: 3; color: 'black' }
-            Text { text: 'GNU Go   /   No connection needed'; font.pixelSize: 45 }
-            Action {
-                objectName: 'offlineGame'; width: parent.width; height: 130; label: 'Offline game'
-                enabled: !session.busy; onClicked: lobby.action({action:'offline'})
+            Row {
+                spacing: 24
+                Column {
+                    width: 546; spacing: 22
+                    Text { text: 'GNU Go on this device'; font.pixelSize: 40 }
+                    Action {
+                        objectName: 'offlineGame'; width: parent.width; height: 130; label: 'Offline game'
+                        enabled: !session.busy; onClicked: lobby.action({action:'offline'})
+                    }
+                }
+                Column {
+                    width: 546; spacing: 22
+                    Text { text: 'KataGo over Wi-Fi'; font.pixelSize: 40 }
+                    Action {
+                        objectName: 'remoteGame'; width: parent.width; height: 130; label: 'Remote engine'
+                        enabled: !session.busy; onClicked: lobby.action({action:'remote'})
+                    }
+                }
             }
         }
         Action {

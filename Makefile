@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 .PHONY: doctor bootstrap build dev live emulator example linux-smoke test profile screenshots package-rm2
-.PHONY: acceptance acceptance-beta acceptance-offline katago
+.PHONY: acceptance acceptance-beta acceptance-offline acceptance-remote katago
 
 doctor:
 	@bash scripts/doctor.sh
@@ -37,6 +37,10 @@ acceptance acceptance-beta:
 acceptance-offline: build
 	@command -v gnugo >/dev/null || { echo 'Install gnugo first'; exit 1; }
 	@bash scripts/host.sh offline-acceptance
+
+acceptance-remote: build
+	@command -v gnugo >/dev/null && command -v katago >/dev/null || { echo 'Install gnugo and katago first'; exit 1; }
+	@bash scripts/host.sh remote-acceptance
 
 screenshots: build
 	@bash scripts/host.sh probe

@@ -1,5 +1,5 @@
 use crate::game::{FIXTURE, Game, Phase};
-use crate::offline::Offline;
+use crate::offline::{Offline, Opponent};
 use goban_core::encode;
 use goban_ogs::{Event, Request};
 use serde::Deserialize;
@@ -13,22 +13,53 @@ pub enum Intent {
     Login,
     CancelLogin,
     Forget,
-    Find { rated: bool },
+    Find {
+        rated: bool,
+    },
     Cancel,
-    Join { id: u64 },
-    Play { point: usize },
+    Join {
+        id: u64,
+    },
+    Play {
+        point: usize,
+    },
     Pass,
-    RequestUndo { number: usize },
-    AcceptUndo { number: usize, count: usize },
-    CancelUndo { number: usize, mine: bool },
-    Resign { confirmed: bool },
-    Mark { point: usize },
-    Accept { proposal: String },
+    RequestUndo {
+        number: usize,
+    },
+    AcceptUndo {
+        number: usize,
+        count: usize,
+    },
+    CancelUndo {
+        number: usize,
+        mine: bool,
+    },
+    Resign {
+        confirmed: bool,
+    },
+    Mark {
+        point: usize,
+    },
+    Accept {
+        proposal: String,
+    },
     Reject,
     Lobby,
     Practice,
     Offline,
-    StartOffline { level: u8, color: u8 },
+    StartOffline {
+        level: u8,
+        color: u8,
+    },
+    Remote,
+    StartRemote {
+        host: String,
+        port: u32,
+        color: u8,
+        rank: i8,
+    },
+    Reconnect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,7 +176,7 @@ impl Session {
     }
     fn can_act(&self) -> bool {
         let ready = match &self.offline {
-            Some(offline) => !offline.busy(),
+            Some(offline) => !offline.busy() && !offline.disconnected(),
             None => self.online && !self.login && self.pending.is_none(),
         };
         ready
@@ -161,9 +192,16 @@ impl Session {
         let game = self.current_game();
         let offline = self.offline.as_ref();
         let thinking = offline.is_some_and(Offline::busy);
+        let remote = offline.is_some_and(Offline::remote);
+        let disconnected = offline.is_some_and(Offline::disconnected);
+        let (level, settings) = match offline.map(|o| o.opponent) {
+            Some(Opponent::GnuGo(level)) => (Some(level), None),
+            Some(Opponent::Remote(settings)) => (None, settings),
+            None => (None, None),
+        };
         let local = self.local || offline.is_some();
         let screen = if offline.is_some() && game.is_none() {
-            "offline"
+            if remote { "remote" } else { "offline" }
         } else if self.login && offline.is_none() {
             "signin"
         } else if let Some(g) = game {
@@ -177,7 +215,11 @@ impl Session {
         } else {
             "lobby"
         };
-        let connection = if offline.is_some() {
+        let connection = if disconnected {
+            "Disconnected".to_string()
+        } else if remote {
+            "Remote engine".to_string()
+        } else if offline.is_some() {
             "Offline".to_string()
         } else if !self.online && !self.login {
             "Reconnecting".to_string()
@@ -191,7 +233,13 @@ impl Session {
             "Connected".to_string()
         };
         let note = if thinking {
-            if game.is_none() {
+            if offline.is_some_and(|o| o.recovering) {
+                "Reconnecting and restoring moves…"
+            } else if remote && game.is_none() {
+                "Connecting to the engine…"
+            } else if remote {
+                "Remote engine is thinking…"
+            } else if game.is_none() {
                 "Starting GNU Go…"
             } else {
                 "GNU Go is thinking…"
@@ -233,7 +281,9 @@ impl Session {
         };
         let mine = game.map_or(1, |g| g.mine);
         self.ui.push(json!({"kind":"status","screen":screen,"local":local,"online":self.online,"connection":connection,"note":note,
-            "untimed":offline.is_some(),"level":offline.map(|o|o.level),
+            "untimed":offline.is_some(),"level":level,"remote":remote,"disconnected":disconnected,
+            "host":settings.map_or_else(String::new, |s|s.address.ip().to_string()),
+            "port":settings.map_or(19190, |s|s.address.port()),"rank":settings.map_or(0,|s|s.rank),
             "phone":self.phone,"saved":self.saved,"pairing":self.pairing,
             "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join)),"user":self.name,"active":self.active.unwrap_or(0),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
@@ -301,7 +351,7 @@ impl Session {
             Ok(note) => self.note = note.into(),
             Err(error) => {
                 // Never continue with different positions in the engine and UI.
-                self.offline = Some(Offline::new());
+                self.offline = Some(Offline::new(offline.remote()));
                 self.note = error;
             }
         }
@@ -311,10 +361,11 @@ impl Session {
         use Intent::*;
         if let Some(offline) = &mut self.offline {
             if matches!(intent, Lobby)
-                && offline
-                    .game
-                    .as_ref()
-                    .is_none_or(|g| g.phase == Phase::Finished)
+                && (offline.disconnected()
+                    || offline
+                        .game
+                        .as_ref()
+                        .is_none_or(|g| g.phase == Phase::Finished))
             {
                 self.offline = None;
                 return Ok(());
@@ -323,7 +374,9 @@ impl Session {
         }
         if self.login {
             match intent {
-                Offline if !self.signing_in => self.offline = Some(crate::offline::Offline::new()),
+                Offline | Remote if !self.signing_in => {
+                    self.offline = Some(crate::offline::Offline::new(matches!(intent, Remote)));
+                }
                 Login if !self.signing_in => {
                     self.signing_in = true;
                     self.requests.push(Request::Login);

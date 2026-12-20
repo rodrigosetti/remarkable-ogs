@@ -1,0 +1,217 @@
+"""A real device host vs. the loopback KataGo launcher, with GNU Go playing by touch."""
+import asyncio
+from contextlib import asynccontextmanager, suppress
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import sys
+
+from acceptance import Client, Referee, check, encode, point, process
+
+LOOPBACK = "127.0.0.1"
+
+
+@asynccontextmanager
+async def launcher():
+    with socket.socket() as sock:
+        sock.bind((LOOPBACK, 0))
+        port = sock.getsockname()[1]
+    env = dict(os.environ, KATAGO_HOST=LOOPBACK, KATAGO_PORT=str(port), KATAGO_ACCEPTANCE="1")
+    env.pop("RANK", None)
+    server = await asyncio.create_subprocess_exec(
+        sys.executable, "scripts/katago.py", env=env, start_new_session=True,
+        stdout=asyncio.subprocess.PIPE)
+    try:
+        while line := await asyncio.wait_for(server.stdout.readline(), 60):
+            if line.startswith(b"KataGo ready"):
+                yield port
+                return
+        raise RuntimeError("KataGo launcher exited before readiness")
+    finally:
+        # Ctrl-C lets the launcher terminate and reap its current engine.
+        if server.returncode is None:
+            server.send_signal(signal.SIGINT)
+        try:
+            await asyncio.wait_for(server.wait(), 5)
+        except TimeoutError:
+            with suppress(ProcessLookupError):
+                os.killpg(server.pid, signal.SIGKILL)
+            await server.wait()
+            raise
+
+
+class Wire:
+    """Forward unmodified GTP. Hold replies until the pending frame has been checked."""
+    def __init__(self, port):
+        self.port = port
+        self.replies = asyncio.Queue()
+        self.plays = []
+
+    async def relay(self, reader, client):
+        engine, writer = await asyncio.open_connection(LOOPBACK, self.port)
+        self.plays = []
+        try:
+            while line := await reader.readline():
+                writer.write(line)
+                response = await engine.readuntil(b"\n\n")
+                command = line.decode().strip().lower()
+                check(response.startswith(b"="), f"KataGo rejected {command}: {response!r}")
+                if command.startswith("play "):
+                    self.plays.append(point(command.split()[2]))
+                if command.startswith(("genmove ", "final_status_list ")):
+                    forward = asyncio.get_running_loop().create_future()
+                    self.replies.put_nowait((command, response[1:].decode().strip(), forward))
+                    if not await forward:
+                        return
+                client.write(response)
+        finally:
+            writer.close()
+            client.close()
+
+    async def receive(self, expected, drop=False):
+        command, reply, forward = await asyncio.wait_for(self.replies.get(), 20)
+        check(command == expected, f"expected {expected}, got {command}")
+        forward.set_result(not drop)
+        return reply
+
+
+def count(cells, dead):
+    # Count Chinese area independently from the rendered score, using KataGo's
+    # dead stones (GNU Go's own final_score can settle open borders differently).
+    removed = [point(v) for v in dead.split()]
+    alive = list(cells)
+    for i in removed:
+        check(alive[i] != "0", "KataGo marked an empty point dead")
+        alive[i] = "0"
+    area = {c: {i for i, stone in enumerate(alive) if stone == c} for c in "12"}
+    empty = set(range(361)) - area["1"] - area["2"]
+    while empty:
+        region = [empty.pop()]
+        borders = set()
+        for i in region:
+            for j in (i - 19, i + 19, i - 1, i + 1):
+                if not 0 <= j < 361 or abs(i % 19 - j % 19) > 1:
+                    continue
+                if j in empty:
+                    region.append(j)
+                    empty.remove(j)
+                elif alive[j] != "0":
+                    borders.add(alive[j])
+        if len(borders) == 1:
+            area[borders.pop()].update(region)
+    black, white = len(area["1"]), len(area["2"]) + 7.5
+    winner = "Black" if black > white else "White"
+    return dict(board=cells, stones="".join(map(encode, removed)),
+                black="".join(map(encode, area["1"])), white="".join(map(encode, area["2"])),
+                blackTotal=str(black), whiteTotal=str(white),
+                result=f"{winner} wins · {abs(black - white):g} points")
+
+
+async def play(ui, wire, engine, log):
+    history = []
+    cells = "0" * 361
+    captures = positions = 0
+
+    async def board(photo=None, pending=False):
+        nonlocal positions
+        await ui("board", ply=len(history), mine=not pending, pending=pending,
+                 last=history[-1] if history else -1, stones=cells, **({"photo": photo} if photo else {}))
+        positions += 1
+
+    async def record(color, vertex):
+        nonlocal cells, captures
+        index = point(vertex)
+        await engine.gtp(f"play {color} {vertex}")
+        after = await engine.stones()
+        taken = after.count("0") - cells.count("0") + int(index >= 0)
+        captures += taken
+        history.append(index)
+        cells = after
+        log.write(json.dumps(dict(ply=len(history), color=color, move=vertex, captures=captures)) + "\n")
+        return taken
+
+    await board("opening")
+    undone = False
+    while len(history) < 600:
+        move = await engine.gtp("reg_genmove black")
+        await ui("move", point=point(move))
+        taken = await record("black", move)
+        await board("capture" if taken and taken == captures else None, pending=True)
+        if history[-2:] == [-1, -1]:
+            break
+        if len(history) in (5, 9):
+            # First recover automatically, then lose the retry too. The manual
+            # reconnect must preserve the same pending stone and locked board.
+            await wire.receive("genmove w", drop=True)
+            if len(history) == 9:
+                await wire.receive("genmove w", drop=True)
+                check(wire.plays == history, "incorrect automatic retry")
+                await ui("reconnect", ply=len(history), mine=False, disconnected=True,
+                         last=history[-1], stones=cells, photo="disconnected")
+                positions += 1
+        reply = await wire.receive("genmove w")
+        if len(history) in (5, 9):
+            check(wire.plays == history, f"incorrect replay: {wire.plays} vs {history}")
+        taken = await record("white", reply)
+        if history[-2:] == [-1, -1]:
+            break
+        photo = {2: "reply", 6: "recovered", 60: "play"}.get(len(history))
+        await board("capture" if taken and taken == captures else photo)
+        if not undone:
+            check(cells.count("1") == cells.count("2") == 1, "missing opening pair")
+            await ui("button", label="Undo")
+            for _ in range(2):
+                await engine.gtp("undo")
+            history.clear()
+            cells = await engine.stones()
+            check(cells == "0" * 361, "GNU Go undo failed")
+            await board("restored")
+            log.write('{"undo":2}\n')
+            undone = True
+    check(history[-2:] == [-1, -1] and captures and undone, "missing double pass, capture or undo")
+    score = count(cells, await wire.receive("final_status_list dead"))
+    await ui("accept", **score)
+    await ui("finish", remote=True, **score)
+    return dict(moves=len(history), captures=captures, positions_checked=positions, result=score["result"])
+
+
+async def main(host, app):
+    directory = Path(os.environ["GOBAN_TEST_DIR"])
+    report = directory / "result.json"
+    report.unlink(missing_ok=True)
+    async with asyncio.timeout(300), launcher() as port, asyncio.TaskGroup() as tasks:
+        wire = Wire(port)
+        server = await asyncio.start_server(lambda r, w: tasks.create_task(wire.relay(r, w)), LOOPBACK, 0)
+        address = str(server.sockets[0].getsockname()[1])
+        async with server, process("gnugo", "--mode", "gtp", "--level", "0", "--never-resign",
+                                   "--chinese-rules", "-r", "23") as child:
+            engine = Referee(child)
+            check(await engine.gtp("version") == "3.8", "GNU Go 3.8 required")
+            await engine.gtp("boardsize 19")
+            await engine.gtp("komi 7.5")
+            for side in ("black", "white"):
+                async with process(host, "remote-acceptance", app, GOBAN_TEST_PLAYER=side) as device:
+                    ui = Client(device).ui
+                    await ui("remote", port=address)
+                    if side == "black":
+                        with (directory / "moves.jsonl").open("w", buffering=1) as log:
+                            result = await play(ui, wire, engine, log)
+                        await engine.gtp("clear_board")
+                    else:
+                        move = await wire.receive("genmove b")
+                        check(point(move) != -1, "missing KataGo opening")
+                        await engine.gtp(f"play black {move}")
+                        await ui("board", ply=1, mine=True, last=point(move), stones=await engine.stones(),
+                                 photo="opening")
+                        await ui("resign")
+                        await ui("finish", remote=True, result="Black wins · Resignation")
+                    await ui("quit")
+            await engine.gtp("quit")
+    report.write_text(json.dumps(result, indent=2) + "\n")
+    print(f"PASS GNU Go vs remote KataGo {result} — {directory}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main(*sys.argv[1:]))

@@ -228,9 +228,9 @@ int main(int argc, char **argv) {
     QProcess child;
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("GOBAN_HOST", "1");
-    const bool offline = mode == "offline-acceptance";
-    const bool acceptance = mode == "acceptance" || offline;
-    env.insert("GOBAN_MODE", mode == "signin" || offline ? "live" : mode == "profile" ? "dev" : mode);
+    const bool localGame = mode == "offline-acceptance" || mode == "remote-acceptance";
+    const bool acceptance = mode == "acceptance" || localGame;
+    env.insert("GOBAN_MODE", mode == "signin" || localGame ? "live" : mode == "profile" ? "dev" : mode);
     child.setProcessEnvironment(env);
     child.setProcessChannelMode(QProcess::ForwardedChannels);
     child.start(appDir + "/backend/entry", {endpoint->server.fullServerName()});
@@ -244,7 +244,7 @@ int main(int argc, char **argv) {
     view.show();
     int result = 0;
     if (acceptance)
-        result = Acceptance(view).run(offline);
+        result = Acceptance(view).run(mode == "offline-acceptance");
     else if (test)
         exercise(view, child, mode);
     else

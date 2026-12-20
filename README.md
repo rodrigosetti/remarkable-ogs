@@ -1,6 +1,6 @@
 # Goban
 
-Live OGS and offline 19×19 Go against GNU Go, with a portrait Qt Quick board shared by macOS and AppLoad. **An authenticated human game on OGS and physical tablet operation are not verified.**
+Play 19×19 Go on OGS, offline against GNU Go, or over Wi-Fi against KataGo on a Mac. The portrait Qt Quick board is shared by macOS and AppLoad. **An authenticated human game on OGS and physical tablet operation are not verified.**
 
 ## Start on a Mac
 
@@ -31,7 +31,11 @@ make katago             # regular KataGo, Homebrew model
 make katago RANK=5k     # imitate a modern 5-kyu player
 ```
 
-Wait for **KataGo ready** and enter the printed IP and port in a GTP-over-TCP client. Allow incoming connections if macOS asks. This starts the Mac server only; Goban's **Offline game** still uses GNU Go and has no remote address field. Leave the terminal open. Each connection gets a fresh engine; disconnecting discards that game. Press Ctrl-C to stop.
+Wait for **KataGo ready**. Allow incoming connections if macOS asks and leave the terminal open. On the device, choose **Remote engine** instead of signing in. Tap the address and port fields and use the keypad to enter the numbers printed by the Mac. Choose Black or White, then **Start game**. The Mac host (`make live`) has the same controls. No OGS account or game ID is involved.
+
+Leave **KataGo rank** on **Server** to use the Mac’s settings. If the Mac started with `RANK`, use **− / +** to override the human rank for this game. Goban remembers the last successful address, port and rank, not the game position. Games are untimed, 19×19, Chinese area scoring with 7.5 komi. Play, undo, scoring and resignation work as in an offline game. A GTP server must support `undo` and `final_status_list` as well as normal play.
+
+If a reply is lost, Goban reconnects once and replays the moves from memory before continuing. If that fails, restore Wi-Fi or restart the Mac server at the same address and tap **Reconnect**. **Leave game** discards the board after confirmation. Closing the app also ends the game. Each connection gets a fresh engine. Press Ctrl-C on the Mac to stop serving.
 
 The default is the Mac's default-route private IPv4 address and port `19190`. To select another interface or port, use e.g. `make katago KATAGO_HOST=192.168.1.42 KATAGO_PORT=19191`. Use the Mac's address, not the tablet's. **No authentication or encryption**: don't forward the port or use public Wi-Fi. The server accepts one client at a time and only forwards gameplay and configuration commands, not file access or streaming analysis.
 
@@ -78,6 +82,7 @@ Online games remain human-only. Team games, correspondence, chat, hints and anal
 | --- | --- |
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen and board as both colors. Checks rendered stones, undo, scoring, results and remembered strength after relaunch. Screenshots: `dist/acceptance-offline/`. |
+| `make acceptance-remote` | GNU Go plays a complete game through the Qt client against the Mac KataGo launcher on loopback. Checks rendered moves, captures, undo, connection recovery, scoring and a second game as White. Screenshots: `dist/acceptance-remote/`. |
 | `make acceptance` | Play an entire 19×19 game between two offscreen Qt clients with GNU Go choosing both sides. No OGS traffic. |
 | `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
 | `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `scoring.png`. |
@@ -89,9 +94,11 @@ Online games remain human-only. Team games, correspondence, chat, hints and anal
 
 ### Automated game acceptance
 
-Install `gnugo` (tested with GNU Go 3.8) and `uv` in addition to the Mac build tools (`brew install gnugo uv`). Run the acceptance targets separately. None loads `.env` or uses your OGS sign-in. `acceptance-offline` runs the normal app with isolated level settings. The two network protocol tests below use `uv` for the pinned WebSocket dependency and an acceptance build that connects only to loopback and cannot run in live mode.
+Install `gnugo` (tested with GNU Go 3.8) and `uv` in addition to the Mac build tools (`brew install gnugo uv`). Run the acceptance targets separately. None loads `.env` or uses your OGS sign-in. `acceptance-offline` and `acceptance-remote` run the normal app with isolated settings. The OGS protocol tests use `uv` for the pinned WebSocket dependency and an acceptance build that connects only to loopback and cannot run in live mode.
 
-Each run launches two native Qt windows offscreen, each with its own Rust process. The driver clicks sign-in, Resume, board intersections, Play, Pass, Accept score and Lobby. A local WebSocket peer checks the outgoing OGS commands and drops the fifth move's reply and broadcast to the sender. The clients withdraw one undo request, decline a two-move request and accept another request. GNU Go rolls back the move (a capture in self-play), then the driver checks both restored boards before replaying it.
+For `make acceptance-remote`, install Homebrew KataGo and Python 3.11+. The test starts the real launcher with one visit per move and engine resignation off. A loopback relay holds replies while the driver checks all 361 rendered intersections against GNU Go and drops replies to force automatic and manual reconnection. The driver checks the replayed moves, counts Chinese area independently using KataGo’s dead stones, checks the territory marks, totals and result, then relaunches to verify the saved endpoint, White’s opening turn and resignation. No model download or LAN access is needed.
+
+`make acceptance` and `make acceptance-beta` each launch two native Qt windows offscreen, each with its own Rust process. The driver clicks sign-in, Resume, board intersections, Play, Pass, Accept score and Lobby. A local WebSocket peer checks the outgoing OGS commands and drops the fifth move's reply and broadcast to the sender. The clients withdraw one undo request, decline a two-move request and accept another request. GNU Go rolls back the move (a capture in self-play), then the driver checks both restored boards before replaying it.
 
 Before every turn the test checks the rendered pixels of all 361 intersections and the last-move marker against GNU Go. It checks the visible result and both clients' clean exit. See `dist/acceptance/` or `dist/acceptance-beta/` for screenshots, `moves.jsonl` and the success-only `result.json`.
 

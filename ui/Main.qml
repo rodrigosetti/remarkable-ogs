@@ -17,6 +17,7 @@ Rectangle {
                            mine:1, black:'', white:'', terms:'', result:'', moveNo:0, turn:1, accepted:false, local:false })
     property string screen: session.screen
     property bool inGame: ['play','scoring','result'].includes(screen)
+    readonly property bool recovering: !!session.remote && !!session.disconnected && (screen === 'play' || screen === 'scoring')
     property bool confirming: false
     readonly property var undo: screen === 'play' ? session.undo : null
     property var black: ({text:'--:--',periods:0,overtime:false})
@@ -30,7 +31,7 @@ Rectangle {
     function receive(msg) {
         switch (msg.kind) {
         case 'status':
-            if (msg.screen !== screen || !msg.canAct || msg.undo) confirming = false
+            if (msg.screen !== screen || !msg.canAct || msg.undo || msg.disconnected) confirming = false
             board.showScore(msg.score)
             session = msg; break
         case 'board': board.sync(msg.cells, msg.last); break
@@ -74,7 +75,9 @@ Rectangle {
                 font.pixelSize: 33; fontSizeMode: Text.Fit; minimumPixelSize: 23
                 textFormat: Text.PlainText; elide: Text.ElideRight
                 text: {
+                    if (recovery.leaving) return 'Leave this game? You won’t be able to resume it.'
                     if (session.note) return session.note
+                    if (root.recovering) return session.busy ? 'Reconnecting to KataGo…' : 'Check the Mac server and Wi-Fi, then reconnect.'
                     if (session.score && screen === 'result') return 'Solid squares: Black   /   Outlined squares: White   /   ×: Dead stone'
                     if (!root.undo) return session.terms
                     const moves = root.undo.count === 1 ? '1 move' : root.undo.count + ' moves'
@@ -84,8 +87,8 @@ Rectangle {
             }
             Board {
                 id: board; objectName: 'board'; y: 234
-                side: session.mine; playable: !!session.canPlay && !root.confirming
-                scoring: screen === 'scoring' && !!session.canAct
+                side: session.mine; playable: !!session.canPlay && !root.confirming && !root.recovering
+                scoring: screen === 'scoring' && !!session.canAct && !root.recovering
                 onMark: point => root.send({action:'mark',point:point})
             }
             PlayerClock {
@@ -97,7 +100,22 @@ Rectangle {
                 turn: session.turn === side && screen === 'play'; uncertain: !session.online && screen !== 'result'
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: screen === 'play' && !root.confirming && !root.undo
+                id: recovery
+                property bool leaving: false
+                x: 48; y: 1752; spacing: 24; visible: root.recovering; enabled: !session.busy
+                onVisibleChanged: leaving = false
+                onEnabledChanged: leaving = false
+                Action {
+                    width: 642; label: recovery.leaving ? 'Cancel' : 'Leave game'
+                    onClicked: recovery.leaving = !recovery.leaving
+                }
+                Action {
+                    width: 642; label: recovery.leaving ? 'Confirm leave' : 'Reconnect'; primary: true
+                    onClicked: root.send({action:recovery.leaving ? 'lobby' : 'reconnect'})
+                }
+            }
+            Row {
+                x: 48; y: 1752; spacing: 24; visible: screen === 'play' && !root.confirming && !root.undo && !root.recovering
                 Action { width: 264; label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = true }
                 Action { label: 'Pass'; enabled: board.playable && !session.handicapLeft && board.preview < 0; onClicked: root.send({action:'pass'}) }
                 Action {
@@ -112,7 +130,7 @@ Rectangle {
                 }
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: !!root.undo
+                x: 48; y: 1752; spacing: 24; visible: !!root.undo && !root.recovering
                 enabled: !!session.canAct
                 Action {
                     width: 642; label: 'Accept undo'; visible: !!root.undo && !root.undo.mine
@@ -130,7 +148,7 @@ Rectangle {
                 Action { width: 642; label: 'Confirm resignation'; primary: true; onClicked: { root.confirming = false; root.send({action:'resign', confirmed:true}) } }
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: screen === 'scoring'
+                x: 48; y: 1752; spacing: 24; visible: screen === 'scoring' && !root.recovering
                 Action { width: 642; label: 'Reject & resume'; enabled: !!session.canAct; onClicked: root.send({action:'reject'}) }
                 Action { width: 642; label: session.accepted ? 'Accepted' : 'Accept score'; primary: true; enabled: !!session.canAct && !session.accepted; onClicked: root.send({action:'accept', proposal:session.proposal}) }
             }

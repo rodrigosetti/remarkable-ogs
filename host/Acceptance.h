@@ -91,6 +91,8 @@ class Acceptance {
         const auto white = indices(cmd["white"].toString());
         int counts[3] = {};
         for (int i = 0; i < 361; ++i) {
+            if (stone(image, i) != cells[i].digitValue())
+                throw std::runtime_error("scoring stones disagree with GNU Go");
             if (cells[i] != '0') {
                 if (marked.contains(i))
                     checkCross(image, i, cells[i].digitValue());
@@ -99,7 +101,7 @@ class Acceptance {
                 const int owner = territory(image, i);
                 ++counts[owner];
                 if (cmd.contains("black") && owner != (black.contains(i) ? 1 : white.contains(i) ? 2 : 0))
-                    throw std::runtime_error("territory disagrees with OGS scoring positions");
+                    throw std::runtime_error("territory disagrees with expected scoring positions");
             }
         }
         if (cmd["both"].toBool() && (!counts[1] || !counts[2]))
@@ -107,7 +109,7 @@ class Acceptance {
         for (const char *name : {"blackTotal", "whiteTotal"}) {
             const auto text = control(name, "objectName")->property("text").toString();
             if (cmd.contains(name) && text != cmd[name].toString())
-                throw std::runtime_error("wrong OGS total");
+                throw std::runtime_error("wrong score total");
         }
     }
     void save(const QImage &image, const QString &name) {
@@ -117,9 +119,12 @@ class Acceptance {
     void board(const QJsonObject &cmd) {
         ply = cmd["ply"].toInt();
         const bool mine = cmd["mine"].toBool();
+        const bool pending = cmd["pending"].toBool();
+        const bool disconnected = cmd["disconnected"].toBool();
         until([&] {
             return field("screen").toString() == "play" && field("moveNo").toInt() == ply &&
-                   field("canAct").toBool() && !field("undo").isObject() &&
+                   field("canAct").toBool() == !(pending || disconnected) && !field("undo").isObject() &&
+                   field("disconnected").toBool() == disconnected && field("busy").toBool() == pending &&
                    field("canPlay").toBool() == mine;
         }, "move count, pending state or playable side");
         const auto expected = cmd["stones"].toString();
@@ -135,7 +140,7 @@ class Acceptance {
                 throw std::runtime_error("board pixels or last-move marker disagree with GNU Go");
             }
         }
-        if (!ply) {
+        if (!ply && !field("remote").toBool()) {
             for (const char *key : {"black", "white"}) {
                 auto digits = root->property(key).value<QJSValue>().property("text").toString();
                 if (digits == "--:--" || !find(root, "text", digits))
@@ -148,10 +153,24 @@ class Acceptance {
             save(image, cmd["photo"].toString());
     }
     void offline();
-    // The online controller supplies independent GTP observations, never UI state to install.
+    void remoteSetup(const QString &port);
+    // Controllers supply independent GTP observations, never UI state to install.
     void dispatch(const QJsonObject &cmd) {
         const auto action = cmd["action"].toString();
-        if (action == "join") {
+        if (action == "resign") {
+            button("Resign");
+            save(view.grabWindow(), "confirm");
+            button("Confirm resignation");
+        } else if (action == "reconnect") {
+            control("Reconnect", "label");
+            board(cmd);
+            button("Leave game");
+            control("Confirm leave", "label");
+            button("Cancel");
+            button("Reconnect");
+        } else if (action == "remote") {
+            remoteSetup(cmd["port"].toString());
+        } else if (action == "join") {
             screen("signin");
             button("Sign in with OGS");
             screen("lobby");
@@ -200,12 +219,20 @@ class Acceptance {
             if (!find(root, "text", cmd["result"].toString()))
                 throw std::runtime_error("wrong visible winner or result");
             const auto image = view.grabWindow();
-            scoreBoard(image, cmd);
+            if (cmd.contains("board"))
+                scoreBoard(image, cmd);
+            else if (find(root, "objectName", "blackTotal"))
+                throw std::runtime_error("score after resignation");
             save(image, "result");
             button("Lobby");
-            screen("lobby");
-            if (!find(root, "label", "Select rated play"))
-                throw std::runtime_error("lobby did not restore controls");
+            if (cmd["remote"].toBool()) {
+                screen("signin");
+                control("remoteGame", "objectName");
+            } else {
+                screen("lobby");
+                if (!find(root, "label", "Select rated play"))
+                    throw std::runtime_error("lobby did not restore controls");
+            }
             save(view.grabWindow(), "lobby");
         } else {
             throw std::runtime_error("unknown acceptance command");

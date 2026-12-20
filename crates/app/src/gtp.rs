@@ -1,7 +1,9 @@
-use std::{io, path::PathBuf, process::Stdio};
+use std::{io, net::SocketAddrV4, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::TcpStream,
+    process::{Child, Command},
+    time::timeout,
 };
 
 const FILES: &[u8] = b"ABCDEFGHJKLMNOPQRST";
@@ -39,12 +41,32 @@ fn executable() -> io::Result<PathBuf> {
     }
 }
 
-/// One private process per offline game. No pondering: GNU Go blocks on stdin
-/// between commands. Dropping an in-flight search also stops its process.
+pub enum EngineMove {
+    Play(Option<usize>),
+    Resign,
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Remote {
+    pub address: SocketAddrV4,
+    pub rank: i8,
+}
+
+impl Remote {
+    pub fn valid(&self) -> bool {
+        let ip = self.address.ip();
+        (ip.is_private() || ip.is_loopback())
+            && self.address.port() != 0
+            && (-20..=9).contains(&self.rank)
+    }
+}
+
+// A search owns either the GNU Go child or both halves of a TCP connection.
+// Dropping a cancelled operation must discard any partial command/reply.
 pub struct Gtp {
-    _child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    _child: Option<Child>,
+    input: Box<dyn AsyncWrite + Unpin>,
+    output: BufReader<Box<dyn AsyncRead + Unpin>>,
 }
 
 impl Gtp {
@@ -69,23 +91,82 @@ impl Gtp {
             unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, 10) };
         }
         let mut gtp = Self {
-            input: child.stdin.take().unwrap(),
-            output: BufReader::new(child.stdout.take().unwrap()),
-            _child: child,
+            input: Box::new(child.stdin.take().unwrap()),
+            output: BufReader::new(Box::new(child.stdout.take().unwrap())),
+            _child: Some(child),
         };
-        gtp.command("boardsize 19").await?;
-        gtp.command("clear_board").await?;
-        gtp.command(&format!("komi {KOMI}")).await?;
+        gtp.initialize().await?;
         Ok(gtp)
     }
 
+    pub async fn connect(remote: Remote) -> io::Result<(Self, String)> {
+        timeout(Duration::from_secs(10), async {
+            let socket = TcpStream::connect(remote.address).await?;
+            socket.set_nodelay(true)?;
+            let (read, write) = socket.into_split();
+            let mut gtp = Self {
+                input: Box::new(write),
+                output: BufReader::new(Box::new(read)),
+                _child: None,
+            };
+            let reply = gtp.command("name").await?;
+            let mut name = reply[1..].trim().to_owned();
+            if name.is_empty() || name.len() > 48 || name.contains(char::is_control) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let commands = gtp.command("list_commands").await?;
+            let has = |cmd| commands[1..].split_whitespace().any(|s| s == cmd);
+            if !["genmove", "play", "undo", "final_status_list"]
+                .into_iter()
+                .all(has)
+            {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            if has("kata-set-rules") {
+                gtp.command("kata-set-rules chinese-ogs").await?;
+            }
+            if remote.rank != 0 {
+                // A regular KataGo process can accept a profile without actually
+                // using it for play. Only override an active HumanSL setup.
+                if !has("kata-set-param")
+                    || !has("kata-get-param")
+                    || !gtp.command("kata-get-param humanSLProfile").await?[1..]
+                        .trim()
+                        .starts_with("rank_")
+                {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let suffix = if remote.rank < 0 { 'k' } else { 'd' };
+                let rank = format!("{}{suffix}", remote.rank.unsigned_abs());
+                gtp.command(&format!("kata-set-param humanSLProfile rank_{rank}"))
+                    .await?;
+                name.push_str(" · ");
+                name.push_str(&rank);
+            }
+            gtp.initialize().await?;
+            Ok((gtp, name))
+        })
+        .await?
+    }
+
+    async fn initialize(&mut self) -> io::Result<()> {
+        self.command("boardsize 19").await?;
+        self.command("clear_board").await?;
+        self.command(&format!("komi {KOMI}")).await?;
+        Ok(())
+    }
+
     async fn command(&mut self, command: &str) -> io::Result<String> {
-        self.input.write_all(command.as_bytes()).await?;
-        self.input.write_all(b"\n").await?;
-        let mut reply = String::new();
+        let mut reply = String::with_capacity(command.len() + 1);
+        reply.push_str(command);
+        reply.push('\n');
+        self.input.write_all(reply.as_bytes()).await?;
+        reply.clear();
+        // Bound even a single unterminated line from a wrong LAN service.
+        let mut response = (&mut self.output).take(16 * 1024);
         loop {
             let start = reply.len();
-            if self.output.read_line(&mut reply).await? == 0 {
+            if response.read_line(&mut reply).await? == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
             if reply[start..].trim().is_empty() {
@@ -104,15 +185,17 @@ impl Gtp {
         Ok(())
     }
 
-    pub async fn generate(&mut self, color: u8) -> io::Result<Option<usize>> {
+    pub async fn generate(&mut self, color: u8) -> io::Result<EngineMove> {
         let reply = self
             .command(if color == 1 { "genmove b" } else { "genmove w" })
             .await?;
         let text = reply[1..].trim();
         if text.eq_ignore_ascii_case("pass") {
-            Ok(None)
+            Ok(EngineMove::Play(None))
+        } else if text.eq_ignore_ascii_case("resign") {
+            Ok(EngineMove::Resign)
         } else {
-            point(text).map(Some)
+            point(text).map(Some).map(EngineMove::Play)
         }
     }
 

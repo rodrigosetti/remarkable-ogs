@@ -12,8 +12,6 @@ import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
-from websockets.asyncio.client import connect
-from websockets.asyncio.server import serve
 
 PLAYERS = (7, 9)
 LETTERS = "ABCDEFGHJKLMNOPQRST"
@@ -44,6 +42,8 @@ def encode(index):
 
 
 async def beta_record():
+    from websockets.asyncio.client import connect
+
     # The only external connection is anonymous, read-only and closed before
     # the first UI action. Never forward client frames to beta or production.
     data = subprocess.check_output([
@@ -304,6 +304,8 @@ async def play(clients, engine, record, directory):
 
 
 async def main(mode):
+    from websockets.asyncio.server import serve
+
     check(mode in ("acceptance", "acceptance-beta"), "unknown test mode")
     directory = Path("dist") / mode
     directory.mkdir(parents=True, exist_ok=True)

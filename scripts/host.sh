@@ -7,18 +7,23 @@ if [[ $1 = verify ]]; then build=.work/verify; fi
 mkdir -p "$build"
 (cd "$build"; "$qmake" ../../host/host.pro "${flags[@]}"; make -j4) >"$build/build.log" 2>&1 || { tail -40 "$build/build.log"; exit 1; }
 if [[ $1 = verify ]]; then exec "$build/goban-host" verify "$2"; fi
-if [[ $1 = acceptance || $1 = acceptance-beta || $1 = offline-acceptance ]]; then
+if [[ $1 = acceptance || $1 = acceptance-beta || $1 = offline-acceptance || $1 = remote-acceptance ]]; then
     export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1
     unset OGS_CLIENT_ID
-    if [[ $1 = offline-acceptance ]]; then
+    if [[ $1 = offline-acceptance || $1 = remote-acceptance ]]; then
         command -v gnugo >/dev/null || { echo 'GNU Go is required on PATH' >&2; exit 1; }
-        app="$PWD/.work/acceptance-offline"
+        suite="acceptance-${1%-acceptance}"
+        app="$PWD/.work/$suite"
         bash scripts/stage.sh "$app" "$PWD/target/debug/goban"
         settings=$(mktemp -d)
         trap 'rm -rf "$settings"' EXIT
-        export GOBAN_OFFLINE_DIR="$settings" GOBAN_PAIRING=0 GOBAN_TEST_DIR=dist/acceptance-offline
+        export GOBAN_OFFLINE_DIR="$settings" GOBAN_PAIRING=0 GOBAN_TEST_DIR="dist/$suite"
         mkdir -p "$GOBAN_TEST_DIR"
         rm -f "$GOBAN_TEST_DIR"/{black,white}-failure.png
+        if [[ $1 = remote-acceptance ]]; then
+            python3 -B tests/remote.py "$build/goban-host" "$app"
+            exit 0
+        fi
         for side in black white; do
             GOBAN_TEST_PLAYER=$side "$build/goban-host" "$1" "$app"
         done
