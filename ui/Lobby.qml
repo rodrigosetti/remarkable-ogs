@@ -56,7 +56,10 @@ Item {
         Column {
             visible: !session.local && session.screen === 'lobby'; spacing: 32; width: parent.width
             Text { text: 'Resume or join an agreed game'; font.pixelSize: 42; font.bold: true }
-            Text { text: '19 × 19   /   Japanese or Chinese   /   Live byo-yomi or Fischer'; font.pixelSize: 34 }
+            Text {
+                width: parent.width; font.pixelSize: 34; wrapMode: Text.Wrap
+                text: '19 × 19   /   Japanese, Chinese or AGA   /   Live byo-yomi or Fischer'
+            }
             Row {
                 spacing: 24
                 Rectangle {
@@ -77,7 +80,13 @@ Item {
             }
             Rectangle { width: parent.width; height: 3; color: 'black' }
             Text { text: 'Rated automatch'; font.pixelSize: 42; font.bold: true }
-            Text { text: '19 × 19    /    Japanese    /    No handicap    /    ±3 ranks\n20 minutes + 5 × 30 seconds byo-yomi'; font.pixelSize: 38 }
+            Text {
+                width: parent.width; font.pixelSize: 38; wrapMode: Text.Wrap
+                text: '19 × 19    /    No handicap    /    ±3 ranks\n'
+                    + 'AGA preferred. Japanese rules also accepted.\n'
+                    + 'Fischer preferred: 10 min + 10 s per move (1 h cap)\n'
+                    + 'Also accepted: 20 min + 5 × 30 s byo-yomi'
+            }
             Row {
                 spacing: 24
                 Action {

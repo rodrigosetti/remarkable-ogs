@@ -115,6 +115,45 @@ fn chinese_superko_includes_setup_and_replayed_captures_but_allows_passes() {
 }
 
 #[test]
+fn aga_allows_the_same_stones_with_the_other_player_to_move() {
+    // Sending two, returning one: White captures aa and ba, Black retakes ca.
+    let mut data = setup("badacb", "abbb");
+    data["rules"] = json!("aga");
+    data["superko_algorithm"] = json!("ssk");
+    let initial = Board::from_data(&data).unwrap();
+    data["moves"] = json!("aaca");
+    let mut board = Board::from_data(&data).unwrap();
+    board.check(Some(1)).unwrap();
+    board.play(Some(1)).unwrap();
+    assert_eq!(board.cells(), initial.cells());
+    assert_eq!(board.turn(), 2);
+    data["moves"] = json!("aacaba");
+    assert_eq!(Board::from_data(&data).unwrap().cells(), initial.cells());
+    data["superko_algorithm"] = json!("csk");
+    assert!(Board::from_data(&data).is_err());
+    data["rules"] = json!("chinese");
+    assert!(Board::from_data(&data).unwrap_err().contains("Superko"));
+}
+
+#[test]
+fn aga_rejects_same_turn_repetition_even_after_passes() {
+    let mut data = setup("ab", "aacabb");
+    data["rules"] = json!("aga");
+    data["allow_superko"] = json!(false);
+    for (player, moves) in [("black", "ba...."), ("white", "..ba....")] {
+        data["initial_player"] = json!(player);
+        data["moves"] = json!(moves);
+        let mut board = Board::from_data(&data).unwrap();
+        assert!(board.check(Some(0)).unwrap_err().contains("Superko"));
+        assert!(board.play(Some(0)).unwrap_err().contains("Superko"));
+        assert_eq!(board.turn(), 2);
+        board.play(None).unwrap();
+        data["moves"] = json!(format!("{moves}aa"));
+        assert!(Board::from_data(&data).unwrap_err().contains("Superko"));
+    }
+}
+
+#[test]
 fn snapback_is_not_ko() {
     let mut board = Board::from_data(&setup("abca", "aacbdabb")).unwrap();
     assert_eq!(board.play(Some(1)).unwrap(), [(1, 1), (0, 0)]);

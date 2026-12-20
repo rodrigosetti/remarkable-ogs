@@ -111,7 +111,20 @@ fn explicit_rating_and_cancel() {
     assert_eq!(request[0], "automatch/find_match");
     assert_eq!(
         request[1]["size_speed_options"],
-        json!([{"size":"19x19","speed":"live","system":"byoyomi"}])
+        json!([
+            {"size":"19x19","speed":"live","system":"fischer"},
+            {"size":"19x19","speed":"live","system":"byoyomi"}
+        ])
+    );
+    assert_eq!(
+        request[1]["rules"],
+        json!({"condition":"preferred","value":"aga"})
+    );
+    assert_eq!(request[1]["lower_rank_diff"], 3);
+    assert_eq!(request[1]["upper_rank_diff"], 3);
+    assert_eq!(
+        request[1]["handicap"],
+        json!({"condition":"required","value":"disabled"})
     );
     s.intent(Intent::Cancel, 0);
     let cancel = outbound(&mut s);
@@ -119,6 +132,86 @@ fn explicit_rating_and_cancel() {
     assert_eq!(cancel[1]["uuid"], request[1]["uuid"]);
     s.event(event(1, json!(["automatch/cancel", cancel[1]])), 0);
     assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
+}
+
+fn fischer(d: &mut Value, seconds: u64) {
+    d["time_control"] = json!({
+        "system":"fischer", "speed":"live", "initial_time":seconds,
+        "time_increment":10, "max_time":3600
+    });
+    for side in ["black_time", "white_time"] {
+        d["clock"][side] = json!({"thinking_time":seconds});
+    }
+}
+
+#[test]
+fn custom_fischer_keeps_forty_minutes_and_adds_ten_seconds() {
+    let mut s = Session::new(false);
+    s.event(connected(1), 0);
+    s.event(
+        Event::Time {
+            generation: 1,
+            server_ms: 0,
+        },
+        0,
+    );
+    s.intent(Intent::Join { id: 42 }, 0);
+    let mut d = data();
+    fischer(&mut d, 2400);
+    sync(&mut s, 1, d);
+    let g = s.game.as_ref().unwrap();
+    assert!(g.terms.contains("Fischer 40m + 10s"));
+    assert_eq!(g.clock.display(1, 0).text, "40:00");
+    let played = json!(["game/42/move",{"move_number":41,"move":[3,4]}]);
+    s.event(event(1, played), 15_000);
+    let clock = &s.game.as_ref().unwrap().clock;
+    assert_eq!(clock.display(1, 15_000).text, "39:55");
+    assert_eq!(clock.display(2, 15_000).text, "40:00");
+}
+
+#[test]
+fn rated_search_plays_negotiated_rules_and_clocks_without_requeueing() {
+    for (rules, algorithm, name, komi, use_fischer) in [
+        ("aga", "ssk", "AGA", 7.5, true),
+        ("japanese", "noresult", "Japanese", 6.5, true),
+        ("japanese", "noresult", "Japanese", 6.5, false),
+        ("chinese", "csk", "Chinese", 7.5, false),
+    ] {
+        let mut s = Session::new(false);
+        s.event(connected(1), 0);
+        s.requests.clear();
+        s.intent(Intent::Find { rated: true }, 0);
+        let request = outbound(&mut s);
+        let start = json!({"uuid":request[1]["uuid"],"game_id":42});
+        s.event(event(1, json!(["automatch/start", start])), 0);
+        assert_eq!(outbound(&mut s)[0], "game/connect");
+        let mut d = data();
+        d["ranked"] = json!(true);
+        d["rules"] = json!(rules);
+        d["allow_superko"] = json!(rules == "japanese");
+        d["superko_algorithm"] = json!(algorithm);
+        d["komi"] = json!(komi);
+        if use_fischer {
+            fischer(&mut d, 600);
+        }
+        sync(&mut s, 1, d);
+        let status = s.ui.last().unwrap();
+        let terms = status["terms"].as_str().unwrap();
+        assert!(terms.contains(name) && terms.contains(&format!("Komi {komi}")));
+        let clock = s.game.as_ref().unwrap().clock.display(2, 0);
+        if use_fischer {
+            assert!(terms.contains("Fischer 10m + 10s (max 1h)"));
+            assert_eq!(clock.increment, Some(10));
+        } else {
+            assert_eq!(clock.increment, None);
+            assert_eq!(clock.periods, 5);
+        }
+        assert_eq!(status["canPlay"], true);
+        assert!(matches!(s.requests.as_slice(), [Request::Game(Some(42))]));
+        s.requests.clear();
+        s.intent(Intent::Play { point: 79 }, 0);
+        assert_eq!(outbound(&mut s)[1], json!({"game_id":42,"move":"de"}));
+    }
 }
 
 #[test]

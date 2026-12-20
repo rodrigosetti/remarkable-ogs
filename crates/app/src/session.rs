@@ -314,10 +314,22 @@ impl Session {
                 Join { id } if !self.local && id > 0 => self.join(id, now),
                 Find { rated: true } if !self.local => {
                     self.search = Some(Uuid::new_v4().to_string());
-                    self.command(Operation::Find,"automatch/find_match",json!({"uuid":self.search,
-                        "size_speed_options":[{"size":"19x19","speed":"live","system":"byoyomi"}],
-                        "lower_rank_diff":3,"upper_rank_diff":3,"rules":{"condition":"required","value":"japanese"},
-                        "handicap":{"condition":"required","value":"disabled"}}),now);
+                    self.command(
+                        Operation::Find,
+                        "automatch/find_match",
+                        json!({
+                            "uuid": self.search,
+                            "size_speed_options": [
+                                {"size":"19x19","speed":"live","system":"fischer"},
+                                {"size":"19x19","speed":"live","system":"byoyomi"}
+                            ],
+                            "lower_rank_diff": 3,
+                            "upper_rank_diff": 3,
+                            "rules": {"condition":"preferred","value":"aga"},
+                            "handicap": {"condition":"required","value":"disabled"}
+                        }),
+                        now,
+                    );
                 }
                 _ => {}
             }

@@ -81,10 +81,10 @@ impl Game {
         };
         let wire = &data["clock"];
         let clock = Clock::from_wire(wire, tc, server, now)?;
-        let rules = if data["rules"] == "chinese" {
-            "Chinese"
-        } else {
-            "Japanese"
+        let rules = match data["rules"].as_str() {
+            Some("aga") => "AGA",
+            Some("chinese") => "Chinese",
+            _ => "Japanese",
         };
         let timing = if tc["system"] == "fischer" {
             format!(

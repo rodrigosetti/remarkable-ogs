@@ -56,27 +56,35 @@ fn pairs(
     Ok(())
 }
 
-// OGS Chinese superko compares stone layouts, not turns. Two bits per point
-// keep the full history exact without copying a board for each lookup.
+// Two bits per point keep the full superko history exact. Chinese rules
+// key on stones alone (turn 0); AGA also compares the next player.
 type Position = [u64; AREA.div_ceil(32)];
 const SUPERKO: &str = "Superko: that move repeats an earlier position";
 
 #[derive(Debug, Clone)]
 struct Positions {
     current: Position,
-    seen: HashSet<Position>,
+    seen: HashSet<(Position, u8)>,
+    situational: bool,
 }
 
 impl Positions {
-    fn new(cells: &[u8; AREA]) -> Self {
+    fn new(cells: &[u8; AREA], turn: u8, situational: bool) -> Self {
         let mut current = [0; AREA.div_ceil(32)];
         for (p, &stone) in cells.iter().enumerate() {
             current[p / 32] |= u64::from(stone) << (2 * (p % 32));
         }
-        Self {
+        let mut positions = Self {
             current,
-            seen: HashSet::from([current]),
-        }
+            seen: HashSet::new(),
+            situational,
+        };
+        positions.seen.insert(positions.key(current, turn));
+        positions
+    }
+
+    fn key(&self, stones: Position, turn: u8) -> (Position, u8) {
+        (stones, if self.situational { turn } else { 0 })
     }
 
     fn next(&self, p: usize, color: u8, captures: &[usize]) -> Position {
@@ -104,29 +112,31 @@ impl Board {
         if data["width"] != SIZE || data["height"] != SIZE {
             return Err("Only 19×19 games are supported".into());
         }
-        let chinese = match data["rules"].as_str() {
-            Some("japanese") => false,
-            Some("chinese") => true,
-            other => {
-                return Err(format!(
-                    "Unsupported rules: {}. Choose Japanese or Chinese",
-                    other.unwrap_or("unspecified")
-                ));
-            }
-        };
+        let rules = data["rules"].as_str().unwrap_or("unspecified");
+        if !matches!(rules, "japanese" | "chinese" | "aga") {
+            return Err(format!(
+                "Unsupported rules: {rules}. Choose Japanese, Chinese or AGA"
+            ));
+        }
         if data["allow_self_capture"] == true {
             return Err("Games allowing self-capture are not supported".into());
         }
         if data["allow_ko"] == true {
             return Err("Games allowing immediate ko recapture are not supported".into());
         }
-        if chinese {
+        if rules == "chinese" {
             if data["allow_superko"] == true
                 || data
                     .get("superko_algorithm")
                     .is_some_and(|v| v != "csk" && v != "psk")
             {
                 return Err("Chinese rules require positional superko".into());
+            }
+        } else if rules == "aga" {
+            if data["allow_superko"] == true
+                || data.get("superko_algorithm").is_some_and(|v| v != "ssk")
+            {
+                return Err("AGA rules require situational superko".into());
             }
         } else if data["allow_superko"] == false {
             return Err("Japanese rules require simple ko".into());
@@ -138,7 +148,9 @@ impl Board {
             Some(v) => v.as_u64().filter(|&h| h <= 9).ok_or("Invalid handicap")? as u8,
             None => 0,
         };
-        let free = data["free_handicap_placement"].as_bool().unwrap_or(chinese);
+        let free = data["free_handicap_placement"]
+            .as_bool()
+            .unwrap_or(rules == "chinese");
         let fixed = handicap >= 2 && !free;
         let turn = match data.get("initial_player").map(Value::as_str) {
             Some(Some("white")) => WHITE,
@@ -194,8 +206,8 @@ impl Board {
             }
             board.turn = WHITE;
         }
-        if chinese {
-            board.positions = Some(Positions::new(&board.cells));
+        if rules != "japanese" {
+            board.positions = Some(Positions::new(&board.cells, board.turn, rules == "aga"));
         }
 
         match data.get("moves") {
@@ -238,15 +250,23 @@ impl Board {
         self.handicap_left
     }
 
+    fn next_turn(&self) -> u8 {
+        if self.handicap_left > 1 {
+            self.turn
+        } else {
+            3 - self.turn
+        }
+    }
+
     pub fn check(&self, point: Option<usize>) -> Result<(), String> {
         let mut captures = Groups::new();
         self.inspect(point, &mut captures)?;
-        if let (Some(p), Some(positions)) = (point, &self.positions)
-            && positions
-                .seen
-                .contains(&positions.next(p, self.turn, captures.stones()))
-        {
-            return Err(SUPERKO.into());
+        if let (Some(p), Some(positions)) = (point, &self.positions) {
+            let next = positions.next(p, self.turn, captures.stones());
+            let key = positions.key(next, self.next_turn());
+            if positions.seen.contains(&key) {
+                return Err(SUPERKO.into());
+            }
         }
         Ok(())
     }
@@ -264,10 +284,11 @@ impl Board {
     ) -> Result<(), String> {
         let mut captures = Groups::new();
         let ko = self.inspect(point, &mut captures)?;
+        let next_turn = self.next_turn();
         if let Some(p) = point {
             if let Some(positions) = &mut self.positions {
                 let next = positions.next(p, self.turn, captures.stones());
-                if !positions.seen.insert(next) {
+                if !positions.seen.insert(positions.key(next, next_turn)) {
                     return Err(SUPERKO.into());
                 }
                 positions.current = next;
@@ -278,13 +299,16 @@ impl Board {
                 self.cells[stone] = 0;
                 changed(stone, 0);
             }
+        } else if let Some(positions) = &mut self.positions
+            && positions.situational
+        {
+            // Passes are always legal, but the resulting turn counts for later plays.
+            positions.seen.insert((positions.current, next_turn));
         }
         self.ko = ko;
         self.history.push(point);
         self.handicap_left = self.handicap_left.saturating_sub(1);
-        if self.handicap_left == 0 {
-            self.turn = 3 - self.turn;
-        }
+        self.turn = next_turn;
         Ok(())
     }
 
