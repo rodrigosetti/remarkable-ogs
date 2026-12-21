@@ -4,6 +4,8 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QQuickView>
+#include <QQmlContext>
+#include <QQmlEngine>
 #include <QQuickItem>
 #include "Endpoint.h"
 #include "Acceptance.h"
@@ -296,6 +298,12 @@ int main(int argc, char **argv) {
     qmlRegisterType<Endpoint>("net.asivery.AppLoad", 1, 0, "AppLoad");
     QQuickView view;
     view.setResizeMode(QQuickView::SizeRootObjectToView);
+    // The list uses Date.now(); the board gets the same epoch via net/pong.
+    if (mode == "acceptance" && !qEnvironmentVariableIsEmpty("GOBAN_TEST_NOW")) {
+        const auto now = qEnvironmentVariable("GOBAN_TEST_NOW").toLongLong();
+        const auto date = view.engine()->evaluate(QString("({now: () => %1})").arg(now));
+        view.rootContext()->setContextProperty("Date", QVariant::fromValue(date));
+    }
     view.setSource(QUrl("qrc:" + path));
     if (!view.rootObject())
         return 1;

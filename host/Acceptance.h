@@ -2,6 +2,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJSValue>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
@@ -32,13 +33,13 @@ class Acceptance {
     void screen(QString expected) {
         until([&] { return field("screen").toString() == expected; }, "wrong screen");
     }
-    QQuickItem *find(QQuickItem *item, const char *key, const QString &text) {
-        if (!item->isVisible() || !item->isEnabled() || item->opacity() == 0)
+    QQuickItem *find(QQuickItem *item, const char *key, const QString &text, bool disabled = false) {
+        if (!item->isVisible() || (!disabled && !item->isEnabled()) || item->opacity() == 0)
             return nullptr;
         if (item->property(key).toString() == text && item->width() > 0 && item->height() > 0)
             return item;
         for (auto *child : item->childItems())
-            if (auto *match = find(child, key, text))
+            if (auto *match = find(child, key, text, disabled))
                 return match;
         return nullptr;
     }
@@ -57,6 +58,51 @@ class Acceptance {
         for (auto *parent = item->parentItem(); parent; parent = parent->parentItem())
             parent->ensurePolished();
         tap(item->mapToScene(item->boundingRect().center()).toPoint());
+    }
+    void controls(const QJsonObject &cmd) {
+        const auto states = cmd["controls"].toObject();
+        for (auto it = states.begin(); it != states.end(); ++it) {
+            auto *item = find(root, "label", it.key(), true);
+            if (!item || item->isEnabled() != it.value().toBool())
+                throw std::runtime_error(("missing or wrong eligibility: " + it.key()).toStdString());
+        }
+        for (auto text : cmd["absent"].toArray())
+            if (find(root, "text", text.toString(), true))
+                throw std::runtime_error(("unexpected visible text: " + text.toString()).toStdString());
+    }
+    void row(const QJsonObject &cmd) {
+        const auto name = "gameRow" + QString::number(cmd["index"].toInt());
+        const auto texts = cmd["texts"].toArray();
+        until([&] {
+            auto *item = find(root, "objectName", name, true);
+            if (!item || item->isEnabled() != cmd["enabled"].toBool(true))
+                return false;
+            for (auto text : texts)
+                if (!find(item, "text", text.toString(), true))
+                    return false;
+            return true;
+        }, qPrintable("wrong row: " + name + " " + texts.first().toString()));
+    }
+    void clocks(const QJsonObject &cmd) {
+        // Match each name, bank and clock family in its own visible panel.
+        const auto faces = cmd["clocks"].toArray();
+        until([&] {
+            int seen = 0;
+            for (auto *digits : root->findChildren<QQuickItem *>("clockDigits")) {
+                if (!digits->isVisible())
+                    continue;
+                const int side = digits->mapToScene(QPointF()).y() < 234 ? 0 : 1;
+                const auto face = faces.at(side).toArray();
+                auto *panel = digits->parentItem();
+                auto *detail = find(panel, "objectName", "clockDetail");
+                if (!find(panel, "text", face.at(0).toString()) ||
+                    digits->property("text").toString() != face.at(1).toString() ||
+                    !detail || detail->property("text").toString() != face.at(2).toString())
+                    return false;
+                seen |= 1 << side;
+            }
+            return seen == 3;
+        }, "wrong visible players, clock digits or clock details");
     }
     static bool dark(const QImage &image, QPoint p) { return qGray(image.pixel(p)) < 128; }
     void selectedSize(int size) {
@@ -170,12 +216,21 @@ class Acceptance {
         const bool mine = cmd["mine"].toBool();
         const bool pending = cmd["pending"].toBool();
         const bool disconnected = cmd["disconnected"].toBool();
+        const bool submitted = cmd["submitted"].toBool();
+        const bool uncertain = cmd["uncertain"].toBool();
         until([&] {
             return field("screen").toString() == "play" && field("moveNo").toInt() == ply &&
-                   field("canAct").toBool() == !(pending || disconnected) && !field("undo").isObject() &&
-                   field("disconnected").toBool() == disconnected && field("busy").toBool() == pending &&
+                   field("canAct").toBool() == !(pending || disconnected || submitted) && !field("undo").isObject() &&
+                   field("disconnected").toBool() == disconnected && field("busy").toBool() == (pending || uncertain) &&
+                   field("pending").toBool() == submitted && field("uncertain").toBool() == uncertain &&
                    field("canPlay").toBool() == mine;
         }, "move count, pending state or playable side");
+        if (cmd.contains("clocks")) {
+            clocks(cmd);
+            control(cmd["header"].toString(), "text");
+            control(cmd["message"].toString(), "text");
+            controls(cmd);
+        }
         const auto grid = geometry(expectedSize(cmd));
         const auto expected = cmd["stones"].toString();
         until([&] { return grid.item->property("paints").toInt() > 0; }, "board never painted");
@@ -285,11 +340,14 @@ class Acceptance {
             save(view.grabWindow(), "resume");
             button(cmd["opponent"].toString(), "text");
             until([&] { return field("busy").toBool(); }, "resume was not submitted");
+        } else if (action == "row") {
+            row(cmd);
         } else if (action == "inspect") {
             if (cmd.contains("text"))
                 control(cmd["text"].toString(), "text");
             if (cmd.contains("label"))
                 control(cmd["label"].toString(), "label");
+            controls(cmd);
             if (cmd.contains("photo"))
                 save(view.grabWindow(), cmd["photo"].toString());
         } else if (action == "open") {
@@ -302,10 +360,16 @@ class Acceptance {
             if (!back || !back->isVisible() || back->isEnabled())
                 throw std::runtime_error("Back not locked during submission");
             tap(back->mapToScene(back->boundingRect().center()).toPoint());
-            save(view.grabWindow(), "pending");
+            if (field("canAct").toBool() || field("canPlay").toBool())
+                throw std::runtime_error("action available before confirmation");
         } else if (action == "back") {
+            const auto grid = geometry(expectedSize(cmd));
+            const int changes = grid.item->property("changes").toInt();
+            const int last = grid.item->property("last").toInt();
             button("Back to games");
             screen("correspondence");
+            if (grid.item->property("changes").toInt() != changes || grid.item->property("last").toInt() != last)
+                throw std::runtime_error("Back changed stones or last move");
             if (root->property("preview").toInt() != -1 || root->property("confirming").value<QJSValue>().isObject()
                 || root->property("undo").value<QJSValue>().isObject() || geometry(expectedSize(cmd)).item->property("counted").toBool())
                 throw std::runtime_error("board state survived Back");
@@ -338,18 +402,26 @@ class Acceptance {
             tap(geometry(expectedSize(cmd)).point(index));
             if (root->property("preview").toInt() != index)
                 throw std::runtime_error("preview did not land on target");
-            if (action == "preview")
-                save(view.grabWindow(), "preview");
-            else
+            if (action == "preview") {
+                controls(cmd);
+                const auto grid = geometry(expectedSize(cmd));
+                const auto image = view.grabWindow();
+                const int side = field("mine").toInt();
+                if (grid.stone(image, index) != side || dark(image, grid.point(index, 15, 0)) != (side == 2))
+                    throw std::runtime_error("missing rendered preview or square");
+                save(image, "preview");
+            } else
                 button("Play");
-        } else if (action == "accept") {
+        } else if (action == "accept" || action == "score") {
             screen("scoring");
             until([&] { return field("proposal").toString() == cmd["stones"].toString(); },
                   "wrong scoring proposal");
             const auto image = view.grabWindow();
             scoreBoard(image, cmd);
-            save(image, "scoring");
-            button("Accept score");
+            controls(cmd);
+            save(image, cmd["photo"].toString("scoring"));
+            if (action == "accept")
+                button("Accept score");
         } else if (action == "finish") {
             screen("result");
             if (!find(root, "text", cmd["result"].toString()))

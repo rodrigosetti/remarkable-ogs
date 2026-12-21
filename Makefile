@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 .PHONY: doctor bootstrap build dev live emulator example linux-smoke test profile screenshots package-rm2
-.PHONY: acceptance acceptance-beta acceptance-board acceptance-offline acceptance-remote katago
+.PHONY: acceptance acceptance-correspondence acceptance-beta acceptance-board acceptance-offline acceptance-remote katago
 
 doctor:
 	@bash scripts/doctor.sh
@@ -29,8 +29,9 @@ test: build
 	@bash scripts/host.sh probe
 	@bash scripts/host.sh signin
 
-acceptance acceptance-beta:
-	@command -v gnugo >/dev/null && command -v uv >/dev/null || { echo 'Install gnugo and uv first'; exit 1; }
+acceptance acceptance-correspondence acceptance-beta:
+	@command -v uv >/dev/null || { echo 'Install uv first'; exit 1; }
+	@[[ $@ = acceptance-correspondence ]] || command -v gnugo >/dev/null || { echo 'Install gnugo first'; exit 1; }
 	cargo build --locked -p goban-app --features acceptance
 	@bash scripts/host.sh $@
 

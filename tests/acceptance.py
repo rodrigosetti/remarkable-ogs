@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["websockets==15.0.1"]
 # ///
-"""Two real Qt processes, a loopback OGS protocol peer and an independent GTP referee."""
+"""Native Qt clients with loopback OGS peers and an independent GTP referee for live games."""
 import asyncio
 import json
 import os
@@ -161,7 +161,6 @@ class Client:
         self.size = size
         self.commands = asyncio.Queue()
         self.ws = None
-        self.overview = []
 
     async def ui(self, action, **fields):
         self.child.stdin.write((json.dumps(dict(action=action, size=self.size, **fields)) + "\n").encode())
@@ -210,85 +209,77 @@ async def search(client, saved, size, reconnect):
     await client.ui("lobby", selected=size)
 
 
-async def correspondence(client, fixture):
-    async def show(text, photo):
-        await client.ui("inspect", text=text, photo=photo)
+class DailyClient(Client):
+    """Arm only the traffic caused by the next gesture or deliberate disconnect."""
 
-    await client.ui("button", label="Correspondence")
-    await show("No current correspondence games.", "empty")
-    client.overview = None
-    await client.ui("button", label="Refresh")
-    await client.ui("inspect", label="Retry", photo="error")
+    def __init__(self, child):
+        super().__init__(child)
+        self.account = None
+        self.login = None
+        self.command = None
+        self.fetch = None
+        self.subscription = None
+        self.moves = []
+        self.opens = []
+        self.gets = 0
 
-    def daily(index, name):
-        waiting = index % 2 == 1
-        clock = dict(fixture["clock"], game_id=index, current_player=9 if waiting else 7,
-                     last_move=time.time_ns() // 1_000_000,
-                     black_time={"thinking_time": index * 3600}, white_time={"thinking_time": 24000})
-        players = dict(fixture["players"], white={"id": 9, "username": name})
-        game = dict(fixture, game_id=index, clock=clock, players=players, ranked=waiting,
-                    moves=["aa"] if waiting else ["aa", ".."],
-                    time_control=dict(speed="correspondence", system="fischer",
-                                      initial_time=259200, time_increment=86400, max_time=604800))
-        return dict(id=index, width=9, height=9, json=game, **players)
+    def connected(self, player):
+        check(self.login == player, "unexpected sign-in, reconnect or account")
+        self.account, self.login = player, None
+        self.subscription = None
 
-    games = [daily(i, name) for i, name in enumerate([
-        "Cedar", "Birch", "A very long player name that must not overlap controls", "Maple", "Aspen",
-        "Willow", "Elm", "Pine", "Ash", "Alder"], 60)]
-    games[2]["json"].update(phase="stone removal", removed="aa")
-    games[4]["json"]["time_control"] = dict(speed="correspondence", system="none")
-    games[6]["json"]["clock"]["paused"] = True
-    games[8]["width"] = 11
-    client.overview = games
-    await client.ui("button", label="Retry")
-    await show("Page 1 of 2", "games")
-    await client.ui("button", label="Next")
-    await show("Page 2 of 2", "more")
-    await client.ui("button", label="Previous")
-    await client.ui("inspect", text="Page 1 of 2")
-    client.overview = None
-    await client.ui("button", label="Refresh")
-    await client.ui("inspect", label="Retry", photo="stale")
-    client.overview = games
-    await client.ui("button", label="Retry")
+    def received(self, frame):
+        name, data = frame[:2]
+        if name == "game/latency":
+            check(self.subscription and data["game_id"] == self.subscription, "latency for hidden game")
+            return
+        check(name == self.command, f"unexpected {name}, expected {self.command}")
+        self.command = None
+        if name == "game/connect":
+            check(self.subscription is None, "second board subscription")
+            self.subscription = data["game_id"]
+            self.opens.append(self.subscription)
+        elif name in ("game/disconnect", "game/move"):
+            check(data["game_id"] == self.subscription, "command for hidden board")
+            if name == "game/disconnect":
+                self.subscription = None
+            else:
+                self.moves.append((self.subscription, data["move"]))
 
-    async def open_game(row):
-        await client.ui("inspect", label="Refresh")
-        await client.ui("open", opponent=row["white"]["username"])
-        await client.expect("game/connect", {"game_id": row["id"], "chat": False})
-        await client.ws.send(json.dumps([f"game/{row['id']}/gamedata", row["json"]]))
+    async def overview(self, player):
+        check(self.fetch is not None and player == self.account, "unplanned overview or wrong account")
+        started, response = self.fetch
+        self.fetch = None
+        self.gets += 1
+        started.set()
+        return await response
 
-    async def back(row):
-        await client.ui("back")
-        await client.expect("game/disconnect", {"game_id": row["id"]}, ack=False)
+    async def exchange(self, trigger, command=None, payload=None, *, login=None, fetch=False, ack=True):
+        self.command = command
+        self.login = login
+        if fetch:
+            started = asyncio.Event()
+            response = asyncio.get_running_loop().create_future()
+            self.fetch = started, response
+        await trigger
+        if command:
+            await self.expect(command, payload, ack=ack)
+        if fetch:
+            await asyncio.wait_for(started.wait(), 5)
+            return response
 
-    stones = "1" + "0" * 80
-    await open_game(games[0])
-    await client.ui("board", mine=True, ply=2, stones=stones, photo="turn")
-    await client.ui("preview", point=40)
-    await back(games[0])
-    await open_game(games[2])
-    await client.ui("inspect", label="Accept score", photo="daily-score")
-    await back(games[2])
-    await open_game(games[1])
-    await client.ui("board", mine=False, ply=1, last=0, stones=stones, photo="waiting")
-    await client.ui("button", label="Resign")
-    await client.ui("inspect", label="Keep playing")
-    await back(games[1])
-    await open_game(games[0])
-    await client.ui("board", mine=True, ply=2, stones=stones)
-    await client.ui("move", point=40)
-    await client.expect("game/move", {"game_id": 60, "move": "ee"})
-    await client.ui("pending")
-    await client.ws.send(json.dumps(["game/60/move", {"move_number": 3, "move": "ee"}]))
-    await client.ui("inspect", label="Back to games")
-    await client.ws.send(json.dumps(["game/60/removed_stones_accepted",
-                                     {"phase": "finished", "winner": 7, "outcome": "Resignation"}]))
-    await show("Black wins · Resignation", "daily-result")
-    client.overview = []
-    await back(games[0])
-    await show("No current correspondence games.", "cleared")
-    await client.ui("button", label="Back")
+    def point(self, move):
+        return decode(move, self.size)
+
+    def position(self, moves):
+        # These short synthetic histories contain no captures.
+        cells = ["0"] * (self.size ** 2)
+        for ply, move in enumerate(moves):
+            if move != "..":
+                index = self.point(move)
+                check(cells[index] == "0", "overlapping fixture moves")
+                cells[index] = str(1 + ply % 2)
+        return "".join(cells)
 
 
 async def resume_handicap(client, fixture, preference):
@@ -456,8 +447,6 @@ async def play(clients, engine, record, directory, settings, saved, preference):
         await client.expect("automatch/list", {}, ack=False)
         if not record:
             await search(client, saved, preference, reconnect=player == 9)
-    if size == 9 and not record:
-        await correspondence(clients[7], fixture)
     if not record and not switched:
         await resume_handicap(clients[7], fixture, preference)
     for player, c in clients.items():
@@ -569,16 +558,31 @@ async def play(clients, engine, record, directory, settings, saved, preference):
                 cross_mode_switches_checked=switched)
 
 
-async def scenario(directory, size, record, settings, saved, preference):
+async def scenario(directory, size, record, settings, saved=None, preference=None):
     from websockets.asyncio.server import serve
+    from correspondence import NOW, exercise
 
+    daily = size is None
     directory.mkdir(parents=True, exist_ok=True)
+    (directory / "7-failure.png").unlink(missing_ok=True)
     clients = {}
     closed = []
+    failures = []
 
     async def peer(ws):
+        # websockets logs handler exceptions without failing serve(). Retain
+        # the error even if a subsequent reconnect would otherwise succeed.
+        try:
+            await socket(ws)
+        except Exception as error:
+            failures.append(error)
+            raise
+
+    async def socket(ws):
         player = int(ws.request.path[1:])
-        client = clients[player]
+        client = clients[7 if daily else player]
+        if daily:
+            client.connected(player)
         client.ws = ws
         auth = json.loads(await ws.recv())
         check(auth[0] == "authenticate" and auth[1]["jwt"] == "loopback", "unexpected authentication")
@@ -587,9 +591,12 @@ async def scenario(directory, size, record, settings, saved, preference):
             frame = json.loads(message)
             if frame[0] == "net/ping":
                 await ws.send(json.dumps(["net/pong", {"client": frame[1]["client"],
-                                                       "server": time.time_ns() // 1_000_000}]))
-            elif frame[0] != "game/latency":
-                client.commands.put_nowait(frame)
+                                                       "server": NOW if daily else time.time_ns() // 1_000_000}]))
+            else:
+                if daily:
+                    client.received(frame)
+                if frame[0] != "game/latency":
+                    client.commands.put_nowait(frame)
         closed.append(player)
 
     async def overview(reader, writer):
@@ -597,7 +604,9 @@ async def scenario(directory, size, record, settings, saved, preference):
             request = await reader.readuntil(b"\r\n\r\n")
             check(request.startswith(b"GET /api/v1/ui/overview "), "unexpected loopback URL")
             headers = dict(line.split(b": ", 1) for line in request.lower().splitlines()[1:] if line)
-            games = clients[int(headers[b"x-goban-test-player"])].overview
+            check(not {b"authorization", b"cookie"} & headers.keys(), "credentials on loopback")
+            player = int(headers[b"x-goban-test-player"])
+            games = await clients[7].overview(player) if daily else []
             status = "503 Unavailable" if games is None else "200 OK"
             body = json.dumps({"active_games": games}).encode()
             writer.write(f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
@@ -606,19 +615,33 @@ async def scenario(directory, size, record, settings, saved, preference):
             writer.close()
             await writer.wait_closed()
 
-    async with serve(peer, "127.0.0.1", 0, close_timeout=1) as server, AsyncExitStack() as stack:
-        http = await stack.enter_async_context(await asyncio.start_server(overview, "127.0.0.1", 0))
-        engine = Referee(await stack.enter_async_context(process(
-            "gnugo", "--mode", "gtp", "--level", "0", "--never-resign", "--chinese-rules", "-r", "23")), size)
-        for player in PLAYERS:
-            clients[player] = Client(await stack.enter_async_context(process(
+    async with asyncio.timeout(120), asyncio.TaskGroup() as tasks, AsyncExitStack() as stack:
+        server = await stack.enter_async_context(serve(peer, "127.0.0.1", 0, close_timeout=1))
+        http = await stack.enter_async_context(await asyncio.start_server(
+            lambda r, w: tasks.create_task(overview(r, w)), "127.0.0.1", 0))
+        for player in (7,) if daily else PLAYERS:
+            device = await stack.enter_async_context(process(
                 ".work/host/goban-host", "acceptance", ".work/acceptance",
                 GOBAN_TEST_DIR=str(directory), GOBAN_TEST_PLAYER=str(player), GOBAN_PAIRING="0",
+                GOBAN_TEST_SCENARIO="correspondence" if daily else "live",
+                GOBAN_TEST_NOW=str(NOW) if daily else "",
                 GOBAN_OFFLINE_DIR=str(settings / str(player)),
                 GOBAN_TEST_OVERVIEW_PORT=str(http.sockets[0].getsockname()[1]),
-                GOBAN_TEST_PORT=str(server.sockets[0].getsockname()[1]))), size)
-        async with asyncio.timeout(120):
+                GOBAN_TEST_PORT=str(server.sockets[0].getsockname()[1])))
+            clients[player] = DailyClient(device) if daily else Client(device, size)
+        if daily:
+            result = await exercise(clients[7])
+        else:
+            engine = Referee(await stack.enter_async_context(process(
+                "gnugo", "--mode", "gtp", "--level", "0", "--never-resign", "--chinese-rules", "-r", "23")), size)
             result = await play(clients, engine, record, directory, settings, saved, preference)
+    if failures:
+        raise failures[0]
+    if daily:
+        check(closed == [7, 7, 7, 7, 9], f"unexpected socket closures: {closed}")
+        check(clients[7].commands.empty() and clients[7].subscription is None, "extra command or open game")
+        print(f"PASS correspondence {result} — {directory}")
+        return result
     expected = [7, 7, 7, 9, 9] if record else [7, 7, 7, 9, 9, 9]
     check(sorted(closed) == expected, f"incomplete WebSocket handshakes: {closed}")
     for c in clients.values():
@@ -629,7 +652,7 @@ async def scenario(directory, size, record, settings, saved, preference):
 
 
 async def main(mode):
-    check(mode in ("acceptance", "acceptance-beta"), "unknown test mode")
+    check(mode in ("acceptance", "acceptance-correspondence", "acceptance-beta"), "unknown test mode")
     directory = Path("dist") / mode
     report = directory / "result.json"
     report.unlink(missing_ok=True)
@@ -637,8 +660,10 @@ async def main(mode):
         settings = Path(temp).resolve()
         if mode == "acceptance-beta":
             result = await scenario(directory, 19, await beta_record(), settings, 19, 19)
+        elif mode == "acceptance-correspondence":
+            result = await scenario(directory, None, None, settings)
         else:
-            result = {}
+            result = {"correspondence": await scenario(directory / "correspondence", None, None, settings)}
             saved = 19
             for size, preference in [(9, 13), (13, 19), (19, 9)]:
                 result[size] = await scenario(directory / str(size), size, None, settings, saved, preference)

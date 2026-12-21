@@ -11,16 +11,18 @@ pub async fn run(mut requests: Receiver<Request>, events: Sender<Event>) -> Resu
         .ok()
         .map(|port| port.parse::<u16>())
         .transpose()?;
-    let id: u64 = env::var("GOBAN_TEST_PLAYER")?.parse()?;
+    let mut id: u64 = env::var("GOBAN_TEST_PLAYER")?.parse()?;
     ensure!(matches!(id, 7 | 9));
+    let daily = env::var("GOBAN_TEST_SCENARIO").as_deref() == Ok("correspondence");
     let mut generation = 0;
     while let Some(request) = requests.recv().await {
         if matches!(request, Request::Overview { .. }) {
             continue;
         }
         ensure!(matches!(request, Request::Login));
-        // Permit one deliberate lost-ack disconnect per sign-in.
-        for attempt in 0..=1 {
+        // List reconnect and both move-loss cases share one sign-in.
+        let retries = if daily { 3 } else { 1 };
+        for attempt in 0..=retries {
             generation += 1;
             let (socket, _) = connect_async(format!("ws://127.0.0.1:{port}/{id}")).await?;
             let exit = goban_ogs::serve(
@@ -37,10 +39,13 @@ pub async fn run(mut requests: Receiver<Request>, events: Sender<Event>) -> Resu
                 return Ok(());
             }
             if exit == SocketExit::Logout {
+                if daily {
+                    id = if id == 7 { 9 } else { 7 };
+                }
                 events.send(Event::LoginRequired(String::new())).await?;
                 break;
             }
-            ensure!(attempt == 0, "Unexpected second disconnect");
+            ensure!(attempt < retries, "Unexpected loopback disconnect");
             events.send(Event::Disconnected).await?;
         }
     }

@@ -13,7 +13,7 @@ if [[ $1 = board-acceptance ]]; then
     mkdir -p "$GOBAN_TEST_DIR"
     exec python3 -B tests/acceptance_board.py "$build/goban-host"
 fi
-if [[ $1 = acceptance || $1 = acceptance-beta || $1 = offline-acceptance || $1 = remote-acceptance ]]; then
+if [[ $1 = acceptance || $1 = acceptance-correspondence || $1 = acceptance-beta || $1 = offline-acceptance || $1 = remote-acceptance ]]; then
     export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1
     unset OGS_CLIENT_ID
     if [[ $1 = offline-acceptance || $1 = remote-acceptance ]]; then
