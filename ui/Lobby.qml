@@ -82,7 +82,7 @@ Item {
                 }
                 Column {
                     width: 546; spacing: 22
-                    Text { text: 'KataGo over Wi-Fi'; font.pixelSize: 40 }
+                    Text { text: 'GTP over TCP'; font.pixelSize: 40 }
                     Action {
                         objectName: 'remoteGame'; width: parent.width; height: 130; label: 'Remote engine'
                         enabled: !session.busy; onClicked: lobby.action({action:'remote'})

@@ -56,7 +56,7 @@ Item {
                     {action:'startremote',host:config.host,port:19190,color:2,rank:-20})
             lobby.session = Object.assign({}, config, {busy:true})
             verify(!start.enabled && findChild(lobby, 'remoteBack').enabled)
-            lobby.session = Object.assign({}, config, {note:'Could not connect. Check the Mac server, Wi-Fi, address and port.'})
+            lobby.session = Object.assign({}, config, {note:'Could not connect. Check the GTP server, address and port.'})
             waitForRendering(lobby)
             const error = findChild(lobby, 'remoteError')
             verify(error.visible && !error.truncated && error.height > 0)

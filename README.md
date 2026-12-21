@@ -7,7 +7,7 @@ Play 19×19 Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/a
 | Play mode | What you need |
 | --- | --- |
 | [Offline against GNU Go](#play-offline-against-gnu-go) | Just the tablet. The engine runs on the device. |
-| [KataGo over Wi-Fi](#serve-katago-from-a-mac) | A Mac serving KataGo on a trusted network. |
+| [Remote engine](#play-against-a-remote-engine) | A trusted Go Text Protocol (GTP) server over TCP. |
 | [Online Go Server (OGS)](#play-on-ogs) | An OGS account, a build with a public OAuth client ID and a phone for pairing. Human play only. |
 
 **Tablet status:** Offline launch and GNU Go’s opening move are verified on firmware 3.29.1.0 with AppLoad 0.6.0. Remote engine play over Wi-Fi, phone pairing and a complete live OGS game still need device testing.
@@ -22,7 +22,17 @@ Choose Black or White, set the level with **− / +** (0–10, initially 3) and 
 
 Two consecutive passes bring up GNU Go's proposed dead stones. Tap groups to correct them. Tap an empty territory square to exclude that point from the count; tap the same intersection to restore it. **Accept score** counts living stones and surrounded points after removal. **Reject & resume** continues play. **Lobby** after a result returns to the launch screen. Closing the app ends offline play.
 
-## Serve KataGo from a Mac
+## Play against a remote engine
+
+Choose **Remote engine** instead of signing in. Enter the server’s private IPv4 address and TCP port, choose Black or White and tap **Start game**. Goban also accepts loopback for testing. Use a trusted connection only: there’s **no authentication or encryption**. No OGS account or game ID is involved.
+
+Goban speaks Go Text Protocol (GTP) directly over TCP. You don’t need the bundled launcher or a particular operating system. The engine must support `undo` and `final_status_list dead` in addition to standard setup and play. Configure it for Chinese rules with positional superko. If the engine advertises KataGo’s `kata-set-rules` extension, Goban requests `chinese-ogs` automatically.
+
+Leave **Rank** on **Server** to use the engine’s settings. Choosing a rank requires an active KataGo HumanSL rank profile and the `kata-get-param` and `kata-set-param` extensions. Goban remembers the last successful address, port and rank, not the game position. Games are untimed, 19×19, with Chinese area scoring and 7.5 komi. Play, undo, scoring and resignation work as in an offline game.
+
+If a reply is lost, Goban reconnects once and replays the moves from memory. If that fails, restore the connection or restart the server at the same address and tap **Reconnect**. **Leave game** discards the board after confirmation. Closing the app also ends the game.
+
+### Serve KataGo from a Mac
 
 Use a trusted private network shared by the Mac and device. Install Homebrew KataGo (`brew install katago`) and use Python 3.9 or newer. From the checkout root, choose one:
 
@@ -31,11 +41,7 @@ make katago             # regular KataGo, Homebrew model
 make katago RANK=5k     # imitate a modern 5-kyu player
 ```
 
-Wait for **KataGo ready**. Allow incoming connections if macOS asks and leave the terminal open. On the tablet, choose **Remote engine** instead of signing in. Tap the address and port fields and type the values printed by the Mac. Choose Black or White, then **Start game**. No OGS account or game ID is involved.
-
-Leave **KataGo rank** on **Server** to use the Mac’s settings. If the Mac started with `RANK`, use **− / +** to override the human rank for this game. Goban remembers the last successful address, port and rank, not the game position. Games are untimed, 19×19, Chinese area scoring with 7.5 komi. Play, undo, scoring and resignation work as in an offline game. A GTP server must support `undo` and `final_status_list` as well as normal play.
-
-If a reply is lost, Goban reconnects once and replays the moves from memory before continuing. If that fails, restore Wi-Fi or restart the Mac server at the same address and tap **Reconnect**. **Leave game** discards the board after confirmation. Closing the app also ends the game. Each connection gets a fresh engine. Press Ctrl-C on the Mac to stop serving.
+Wait for **KataGo ready**. Allow incoming connections if macOS asks and leave the terminal open. Enter the printed address and port on the **Remote engine** screen. If you started the launcher with `RANK`, use **− / +** to override the human rank for this game. Each connection gets a fresh engine. Press Ctrl-C on the Mac to stop serving.
 
 The default is the Mac's default-route private IPv4 address and port `19190`. To select another interface or port, use e.g. `make katago KATAGO_HOST=192.168.1.42 KATAGO_PORT=19191`. Use the Mac's address, not the tablet's. **No authentication or encryption**: don't forward the port or use public Wi-Fi. The server accepts one client at a time and only forwards gameplay and configuration commands, not file access or streaming analysis.
 

@@ -171,7 +171,9 @@ impl Offline {
                         rank,
                     },
                 ) => {
-                    let ip = host.parse().map_err(|_| "Enter the Mac’s IPv4 address.")?;
+                    let ip = host
+                        .parse()
+                        .map_err(|_| "Enter the server’s private IPv4 address.")?;
                     let port = port
                         .try_into()
                         .map_err(|_| "Enter a port from 1 to 65535.")?;
@@ -308,7 +310,7 @@ impl Offline {
             Err(error) if self.game.is_none() => {
                 return Ok(match error.kind() {
                     io::ErrorKind::InvalidInput => {
-                        "Rank needs HumanSL. Start make katago RANK=5k or use Server."
+                        "Choose Server for rank or enable a KataGo HumanSL rank profile."
                     }
                     io::ErrorKind::Unsupported => {
                         "This GTP engine needs play, genmove, undo and final_status_list."
@@ -316,14 +318,14 @@ impl Offline {
                     io::ErrorKind::InvalidData => {
                         "The server did not accept the GTP game settings."
                     }
-                    _ => "Could not connect. Check the Mac server, Wi-Fi, address and port.",
+                    _ => "Could not connect. Check the GTP server, address and port.",
                 });
             }
             Err(_) if !self.recovering => {
                 self.reconnect();
                 return Ok("");
             }
-            Err(_) => return Ok("Game kept. Check the engine and Wi-Fi, then reconnect."),
+            Err(_) => return Ok("Game kept. Check the server and your connection, then reconnect."),
         };
         self.recovering = false;
         self.engine = Some(engine);

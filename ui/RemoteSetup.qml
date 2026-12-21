@@ -8,7 +8,7 @@ Column {
     readonly property string inputHint: {
         const parts = host.text.split('.')
         if (parts.length !== 4 || !parts.every(n => /^(0|[1-9][0-9]{0,2})$/.test(n) && Number(n) <= 255))
-            return 'Enter the Mac’s IPv4 address, for example 192.168.1.42.'
+            return 'Enter the server’s address, for example 192.168.1.42.'
         if (Number(port.text) < 1 || Number(port.text) > 65535)
             return 'Enter a port from 1 to 65535. The default is 19190.'
         return ''
@@ -29,7 +29,7 @@ Column {
     Rectangle { width: parent.width; height: 5; color: 'black' }
     Text {
         width: parent.width; font.pixelSize: 36; wrapMode: Text.Wrap
-        text: 'Run make katago on your Mac. Use the same trusted Wi-Fi and enter the address and port shown on the Mac.'
+        text: 'Connect to a trusted Go Text Protocol (GTP) server over TCP. The engine must support undo and final_status_list.'
     }
 
     component Field: TextInput {
@@ -46,7 +46,7 @@ Column {
         spacing: 24; enabled: !setup.session.busy
         Column {
             spacing: 10
-            Text { text: 'Mac IPv4 address'; font.pixelSize: 38; font.bold: true }
+            Text { text: 'Private IPv4 address'; font.pixelSize: 38; font.bold: true }
             Field {
                 id: host; objectName: 'remoteHost'; width: 728
                 maximumLength: 15; inputMethodHints: Qt.ImhFormattedNumbersOnly
@@ -68,8 +68,11 @@ Column {
         spacing: 24; enabled: !setup.session.busy
         Column {
             width: 524; spacing: 6; anchors.verticalCenter: parent.verticalCenter
-            Text { text: 'KataGo rank'; font.pixelSize: 42; font.bold: true }
-            Text { text: 'Server uses the Mac’s settings.\nOther ranks need HumanSL.'; font.pixelSize: 33 }
+            Text { text: 'Rank'; font.pixelSize: 42; font.bold: true }
+            Text {
+                width: parent.width; font.pixelSize: 33; wrapMode: Text.Wrap
+                text: 'Leave on Server to use the engine’s settings. Other ranks require KataGo’s GTP extensions and HumanSL.'
+            }
         }
         Action {
             objectName: 'rankDown'; width: 140; height: 128; label: '−'

@@ -78,7 +78,7 @@ Rectangle {
                 text: {
                     if (recovery.leaving) return 'Leave this game? You won’t be able to resume it.'
                     if (session.note) return session.note
-                    if (root.recovering) return session.busy ? 'Reconnecting to KataGo…' : 'Check the Mac server and Wi-Fi, then reconnect.'
+                    if (root.recovering) return session.busy ? 'Reconnecting to the engine…' : 'Check the server and your connection, then reconnect.'
                     if (session.score && screen === 'result') return 'Solid squares: Black   /   Outlined squares: White   /   ×: Dead stone'
                     if (!root.undo) return session.terms
                     const moves = root.undo.count === 1 ? '1 move' : root.undo.count + ' moves'
