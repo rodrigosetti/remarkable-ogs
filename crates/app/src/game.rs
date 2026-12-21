@@ -404,6 +404,10 @@ impl Game {
         Ok(())
     }
 
+    pub fn is_removed(&self, point: usize) -> bool {
+        self.removed.contains(&point)
+    }
+
     pub fn mark_group(&self, p: usize) -> Result<(String, bool), String> {
         let group = self.board.group(p);
         let stones = if group.is_empty() {
@@ -473,6 +477,7 @@ impl Game {
     pub fn broadcast(
         &mut self,
         data: &Value,
+        submitted: Option<(usize, Option<usize>)>,
         now: u64,
         ui: &mut Vec<Value>,
     ) -> Result<bool, String> {
@@ -483,6 +488,9 @@ impl Game {
         }
         if n != self.board.history().len() + 1 {
             return Err("Out-of-order move".into());
+        }
+        if submitted.is_some_and(|expected| expected != (n - 1, point)) {
+            return Err("Unexpected move".into());
         }
         self.apply(point, now, ui)?;
         Ok(true)

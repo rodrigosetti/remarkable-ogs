@@ -105,7 +105,13 @@ async fn authenticates_before_delivery_and_never_replays_stale_generations() {
                 result: Err(OverviewError::Busy)
             })
         ));
-        commands.send(Request::Game(Some(9))).await.unwrap();
+        for (generation, id) in [(7, Some(9)), (6, Some(22)), (6, None)] {
+            commands
+                .send(Request::Game { generation, id })
+                .await
+                .unwrap();
+        }
+        commands.send(Request::Reconnect(6)).await.unwrap();
         commands
             .send(Request::Send {
                 generation: 6,
@@ -171,7 +177,7 @@ async fn authenticates_before_delivery_and_never_replays_stale_generations() {
             .await
             .unwrap();
         assert_eq!(read(&mut peer).await, json!(["automatch/list", {}]));
-        commands.send(Request::Reconnect).await.unwrap();
+        commands.send(Request::Reconnect(7)).await.unwrap();
     };
     timeout(Duration::from_secs(3), async {
         let (result, ()) = tokio::join!(client, server);
@@ -320,7 +326,7 @@ async fn reconnect_and_logout_drop_http_before_the_next_account() {
                 assert!(matches!(events.recv().await, Some(Event::Connected {id: account, ..}) if account == id));
                 commands.send(Request::Overview {generation, request_id: 1}).await.unwrap();
                 let stream = overview_get(&http, id).await;
-                commands.send(if exit == SocketExit::Reconnect { Request::Reconnect } else { Request::Logout }).await.unwrap();
+                commands.send(if exit == SocketExit::Reconnect { Request::Reconnect(generation) } else { Request::Logout }).await.unwrap();
                 assert!(matches!(peer.next().await, Some(Ok(Message::Close(_)))));
                 stream
             };

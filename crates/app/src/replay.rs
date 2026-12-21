@@ -339,6 +339,7 @@ fn automatch_cannot_open_non_live_positions() {
 }
 
 mod correspondence;
+mod navigation;
 
 #[test]
 fn resume_chinese_fischer_with_five_free_placements() {
@@ -580,7 +581,13 @@ fn rated_search_plays_negotiated_rules_and_clocks_without_requeueing() {
             assert_eq!(clock.periods, 5);
         }
         assert_eq!(status["canPlay"], true);
-        assert!(matches!(s.requests.as_slice(), [Request::Game(Some(42))]));
+        assert!(matches!(
+            s.requests.as_slice(),
+            [Request::Game {
+                generation: 1,
+                id: Some(42)
+            }]
+        ));
         s.requests.clear();
         s.intent(Intent::Play { point: 79 }, 0);
         assert_eq!(outbound(&mut s)[1], json!({"game_id":42,"move":"de"}));
@@ -615,7 +622,7 @@ fn rejected_duplicate_and_gapped_moves() {
         6,
     );
     assert!(!s.online);
-    assert!(matches!(s.requests.as_slice(), [Request::Reconnect]));
+    assert!(matches!(s.requests.as_slice(), [Request::Reconnect(1)]));
 }
 
 #[test]
@@ -693,7 +700,7 @@ fn missing_ack_reconciles_only_from_new_history() {
         outbound(&mut s);
         s.wake(12010);
         s.intent(Intent::Pass, 12011);
-        assert!(matches!(s.requests.as_slice(), [Request::Reconnect]));
+        assert!(matches!(s.requests.as_slice(), [Request::Reconnect(1)]));
         s.requests.clear();
         s.event(connected(2), 12012);
         assert_eq!(on_connection(&mut s)[0], "game/connect");
@@ -708,7 +715,13 @@ fn missing_ack_reconciles_only_from_new_history() {
         let status = s.ui.last().unwrap();
         assert_eq!(status["canPlay"], !recorded);
         assert_eq!(status["moveNo"], if recorded { 41 } else { 40 });
-        assert!(matches!(s.requests.as_slice(), [Request::Game(Some(42))]));
+        assert!(matches!(
+            s.requests.as_slice(),
+            [Request::Game {
+                generation: 2,
+                id: Some(42)
+            }]
+        ));
     }
 }
 

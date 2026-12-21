@@ -1,6 +1,6 @@
 //! Account discovery is independent of the one subscribed board. Keep only
 //! list fields here: no positions, moves, credentials or raw socket events.
-use crate::game::{Game, Phase};
+use crate::game::{Game, Phase, Speed};
 use goban_core::{BoardSize, Clock};
 use goban_ogs::{ActiveGame, Overview, OverviewError, Player};
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ pub(super) struct Roster {
     stale: bool,
     failed: bool,
     page: usize,
-    live: bool,
+    pub destination: Option<Speed>,
 }
 
 struct Fetch {
@@ -170,14 +170,25 @@ impl Roster {
         self.touch(id);
     }
 
-    pub fn select(&mut self, page: usize, live: bool) {
+    pub fn select(&mut self, page: usize, destination: Option<Speed>) {
         self.page = page;
-        self.live = live;
+        self.destination = destination;
+    }
+
+    pub fn selection(&self, id: u64, user: u64) -> Option<Selection> {
+        self.rows.get(&id)?.selection(user, self.destination?)
+    }
+
+    pub fn has_live(&self, user: u64) -> bool {
+        self.rows
+            .values()
+            .any(|row| row.selection(user, Speed::Live).is_some())
     }
 
     // Only lobby status carries rows. Bound even worst-case escaped names well
     // below a Linux SEQPACKET record; paging never starts another HTTP request.
     pub fn lobby(&self, user: u64, status: &mut Value) {
+        let show_live = self.destination == Some(Speed::Live);
         let mut visible = Vec::new();
         let mut correspondence_count = 0;
         let mut attention = 0;
@@ -203,7 +214,7 @@ impl Roster {
             } else {
                 correspondence_count += 1;
             }
-            if live == self.live {
+            if live == show_live {
                 attention += usize::from(action.is_some());
                 visible.push((key, row, mine, action, reason));
             }
@@ -218,7 +229,8 @@ impl Roster {
         let page = self.page.min(pages.saturating_sub(1));
         let rows = visible.into_iter().skip(page * PAGE_SIZE).take(PAGE_SIZE)
             .map(|((_, _, id), row, mine, action, reason)| json!({
-                "id":id, "mine":mine.map(|i| i+1), "opponent":mine.and_then(|i| row.players[1-i].name.as_deref()),
+                "id":id, "canOpen":self.destination.is_some_and(|speed| row.selection(user,speed).is_some()),
+                "mine":mine.map(|i| i+1), "opponent":mine.and_then(|i| row.players[1-i].name.as_deref()),
                 "width":row.width, "height":row.height, "ranked":row.ranked, "private":row.private,
                 "moveNo":row.moves, "phase":row.phase, "action":action, "needsOgs":reason,
                 "paused":row.paused, "untimed":row.untimed(), "deadlineMs":row.expiration(),
@@ -236,8 +248,32 @@ impl Roster {
         };
         status["roster"] = json!({"state":state, "refreshing":self.pending.is_some(),
             "count":count, "attention":attention, "liveCount":live_count,
-            "correspondenceCount":correspondence_count, "live":self.live, "page":page, "pages":pages});
+            "correspondenceCount":correspondence_count, "live":show_live, "page":page, "pages":pages});
         status["roster"]["rows"] = Value::Array(rows);
+    }
+}
+
+// Freeze known terms at selection. Sparse account events can omit terms,
+// but a connect reply may not silently substitute a different game.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Selection {
+    pub speed: Speed,
+    players: [u64; 2],
+    size: BoardSize,
+    ranked: Option<bool>,
+    rules: Option<&'static str>,
+    system: Option<&'static str>,
+}
+
+impl Selection {
+    pub fn matches(self, game: &Game, data: &Value) -> bool {
+        self.players == game.ids
+            && self.size == game.board.size()
+            && self.ranked.is_none_or(|rated| data["ranked"] == rated)
+            && self.rules.is_none_or(|rules| data["rules"] == rules)
+            && self
+                .system
+                .is_none_or(|system| game.system() == Some(system))
     }
 }
 
@@ -269,7 +305,7 @@ struct Row {
     private: Option<bool>,
     team: Option<bool>,
     bot: Option<bool>,
-    rules_ok: Option<bool>,
+    rules: Option<&'static str>,
     speed: Option<&'static str>,
     system: Option<&'static str>,
     per_move: Option<f64>,
@@ -288,8 +324,13 @@ fn phase(value: &str) -> &'static str {
     }
 }
 
-fn rules_ok(rules: &str) -> bool {
-    matches!(rules, "japanese" | "chinese" | "aga")
+fn rules(name: &str) -> &'static str {
+    match name {
+        "japanese" => "japanese",
+        "chinese" => "chinese",
+        "aga" => "aga",
+        _ => "unsupported",
+    }
 }
 
 fn deadline(clock: &Clock, server: i64, now: u64) -> Option<i64> {
@@ -321,7 +362,7 @@ impl Row {
         row.width = Some(game.width.into());
         row.height = Some(game.height.into());
         row.phase = Some(phase(&game.phase));
-        row.rules_ok = game.rules.as_deref().map(rules_ok);
+        row.rules = game.rules.as_deref().map(rules);
         row.ranked = game.ranked;
         row.private = game.private;
         row.team = game.rengo;
@@ -371,7 +412,7 @@ impl Row {
             private: data["private"].as_bool(),
             team: data["rengo"].as_bool(),
             bot: data["bot_game"].as_bool(),
-            rules_ok: data["rules"].as_str().map(rules_ok),
+            rules: data["rules"].as_str().map(rules),
             speed: tc["speed"]
                 .as_str()
                 .or_else(|| data["speed"].as_str())
@@ -382,8 +423,11 @@ impl Row {
                 }),
             system: tc["system"].as_str().map(|s| match s {
                 "none" => "none",
-                "byoyomi" | "fischer" => "live-compatible",
-                "simple" | "absolute" | "canadian" => "correspondence-only",
+                "byoyomi" => "byoyomi",
+                "fischer" => "fischer",
+                "simple" => "simple",
+                "absolute" => "absolute",
+                "canadian" => "canadian",
                 _ => "unsupported",
             }),
             per_move: data["time_per_move"].as_f64(),
@@ -436,13 +480,33 @@ impl Row {
         self.private = self.private.or(old.private);
         self.team = self.team.or(old.team);
         self.bot = self.bot.or(old.bot);
-        self.rules_ok = self.rules_ok.or(old.rules_ok);
+        self.rules = self.rules.or(old.rules);
         self.speed = self.speed.or(old.speed);
         self.system = self.system.or(old.system);
         self.per_move = self.per_move.or(old.per_move);
         self.phase = self.phase.or(old.phase);
         self.moves = self.moves.or(old.moves);
         self.paused = self.paused.or(old.paused);
+    }
+
+    fn selection(&self, user: u64, speed: Speed) -> Option<Selection> {
+        let players = [self.players[0].id?, self.players[1].id?];
+        if players.contains(&0)
+            || !players.contains(&user)
+            || self.unsupported().is_some()
+            || (self.speed.is_none() && self.per_move.is_none())
+            || self.correspondence() != (speed == Speed::Correspondence)
+        {
+            return None;
+        }
+        Some(Selection {
+            speed,
+            players,
+            size: self.size()?,
+            ranked: self.ranked,
+            rules: self.rules,
+            system: self.system,
+        })
     }
 
     fn correspondence(&self) -> bool {
@@ -478,7 +542,7 @@ impl Row {
         if self.size().is_none() {
             return Some("Unsupported board size");
         }
-        if self.rules_ok == Some(false) {
+        if self.rules == Some("unsupported") {
             return Some("Unsupported rules");
         }
         if !matches!(self.phase, None | Some("play" | "stone removal")) {
@@ -490,7 +554,7 @@ impl Row {
             }
         } else if !matches!(self.speed, None | Some("live"))
             || (self.speed.is_none() && self.per_move.is_some_and(|t| t < 10.))
-            || !matches!(self.system, None | Some("live-compatible"))
+            || !matches!(self.system, None | Some("byoyomi" | "fischer"))
         {
             return Some("Unsupported live clock");
         }

@@ -11,7 +11,9 @@ Rectangle {
         if (!stopped) { stopped = true; endpoint.terminate() }
     }
     function send(intent) {
-        if (!stopped) endpoint.sendMessage(1, JSON.stringify(intent))
+        if (stopped) return
+        if (session.boardToken) intent.boardToken = session.boardToken
+        endpoint.sendMessage(1, JSON.stringify(intent))
     }
     property var session: ({ screen:'signin', busy:true, online:false, connection:'Starting', user:'', note:'', active:0,
                            mine:1, black:'', white:'', terms:'', result:'', moveNo:0, turn:1, accepted:false, local:false })
@@ -31,6 +33,14 @@ Rectangle {
     function receive(msg) {
         switch (msg.kind) {
         case 'status':
+            if (session.boardToken && msg.boardToken !== session.boardToken) {
+                board.preview = -1
+                confirming = null
+                if (!msg.boardToken) {
+                    black = {text:'--:--', periods:0, overtime:false}
+                    white = {text:'--:--', periods:0, overtime:false}
+                }
+            }
             if (msg.screen !== screen || !msg.canAct || msg.undo || msg.disconnected ||
                     (confirming && confirming.action === 'pass' && (!msg.canPlay || msg.handicapLeft)))
                 confirming = null

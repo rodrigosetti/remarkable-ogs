@@ -153,7 +153,6 @@ impl Connection {
         generation: u64,
         rx: &mut Receiver<Request>,
         tx: &Sender<Event>,
-        game: &mut Option<u64>,
         overview_request: impl Fn() -> Result<reqwest::RequestBuilder, OverviewError>,
     ) -> Result<SocketExit, Failure> {
         let Self {
@@ -162,6 +161,8 @@ impl Connection {
             username,
             early,
         } = self;
+        // A new socket has no subscribed board until its own gamedata arrives.
+        let mut game = None;
         let mut heartbeat = Heartbeat::new();
         send(&mut socket, ("net/ping", heartbeat.ping(Stamp::now()))).await?;
         tx.send(Event::Connected {
@@ -192,15 +193,16 @@ impl Connection {
                 }
                 request = rx.recv() => {
                     match request {
-                        None | Some(Request::Logout | Request::Reconnect) => {
+                        Some(Request::Reconnect(target)) if target != generation => {}
+                        None | Some(Request::Logout | Request::Reconnect(_)) => {
                             let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
-                            return Ok(if matches!(request, Some(Request::Reconnect)) {
+                            return Ok(if matches!(request, Some(Request::Reconnect(_))) {
                                 SocketExit::Reconnect
                             } else {
                                 SocketExit::Logout
                             });
                         }
-                        Some(Request::Game(id)) => *game = id,
+                        Some(Request::Game { generation: target, id }) if target == generation => game = id,
                         Some(Request::Overview { generation: target, request_id }) if target == generation => {
                             let request = if pending.is_terminated() {
                                 overview_request()
@@ -225,7 +227,7 @@ impl Connection {
                             send(&mut socket, frame).await?;
                         }
                         // Never queue a frame for retransmission on another socket.
-                        Some(Request::Send { .. } | Request::Overview { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
+                        Some(Request::Game { .. } | Request::Send { .. } | Request::Overview { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
                     }
                 }
                 incoming = next(&mut socket) => {
@@ -235,7 +237,7 @@ impl Connection {
                     if frame[0] == "net/pong" {
                         let Some(server_ms) = heartbeat.pong(&frame[1], now) else { continue };
                         tx.send(Event::Time { generation, server_ms }).await.map_err(|_| Failure::Network)?;
-                        if let Some(game_id) = *game {
+                        if let Some(game_id) = game {
                             let report = serde_json::json!({ "game_id": game_id, "latency": heartbeat.latency });
                             send(&mut socket, ("game/latency", report)).await?;
                         }
@@ -276,7 +278,5 @@ pub async fn serve(
         let (client, url) = fixture.as_ref().ok_or(OverviewError::Unavailable)?;
         Ok(client.get(url).header("X-Goban-Test-Player", expected_id))
     };
-    Ok(connection
-        .pump(generation, rx, tx, &mut None, request)
-        .await?)
+    Ok(connection.pump(generation, rx, tx, request).await?)
 }

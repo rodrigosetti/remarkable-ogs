@@ -1,10 +1,12 @@
 use super::*;
 
-fn daily() -> Value {
+pub(super) fn daily() -> Value {
     let mut d = data();
     d["width"] = json!(9);
     d["height"] = json!(9);
     d["moves"] = json!([]);
+    d["bot_game"] = json!(false);
+    d["rengo"] = json!(false);
     d["time_control"] = json!({"speed":"correspondence", "system":"fischer",
         "initial_time":259200, "time_increment":86400, "max_time":604800});
     for side in ["black_time", "white_time"] {
@@ -13,8 +15,7 @@ fn daily() -> Value {
     d
 }
 
-// Select the game mode explicitly, without enabling it on the live Join intent.
-fn open(d: &Value, id: u64) -> Session {
+pub(super) fn open(d: &Value, id: u64) -> Session {
     let mut s = Session::with_settings(false, Settings::default());
     s.event(
         Event::Connected {
@@ -31,11 +32,24 @@ fn open(d: &Value, id: u64) -> Session {
         },
         0,
     );
-    s.intent(Intent::Join { id: 42 }, 0);
-    s.requests.clear();
-    s.load(d, Speed::Correspondence, 0).unwrap();
-    s.status();
-    assert!(matches!(s.requests.as_slice(), [Request::Game(Some(42))]));
+    assert_eq!(on_connection(&mut s), json!(["automatch/list", {}]));
+    let mut entry = d.clone();
+    entry["id"] = json!(42);
+    s.event(event(1, json!(["active_game", entry])), 0);
+    s.input(json!({"action":"games","page":0}), 0);
+    s.input(json!({"action":"open","id":42}), 0);
+    assert_eq!(
+        outbound(&mut s),
+        json!(["game/connect",{"game_id":42,"chat":false},3])
+    );
+    sync(&mut s, 1, d.clone());
+    assert!(matches!(
+        s.requests.as_slice(),
+        [Request::Game {
+            generation: 1,
+            id: Some(42)
+        }]
+    ));
     s.requests.clear();
     s
 }
@@ -310,7 +324,13 @@ fn handicap_undo_scoring_and_server_result_survive_untimed_replacement() {
     );
     assert_eq!(s.ui.last().unwrap()["result"], "White wins · Resignation");
     assert_eq!(s.ui.last().unwrap()["canAct"], false);
-    assert!(matches!(s.requests.as_slice(), [Request::Game(None)]));
+    assert!(matches!(
+        s.requests.as_slice(),
+        [Request::Game {
+            generation: 1,
+            id: None
+        }]
+    ));
     s.intent(Intent::Lobby, 9);
     assert_eq!(s.ui.last().unwrap()["size"], 19);
 }

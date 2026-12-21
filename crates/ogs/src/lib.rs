@@ -26,8 +26,8 @@ pub enum Request {
     Forget,
     Send { generation: u64, frame: Value },
     Overview { generation: u64, request_id: u64 },
-    Game(Option<u64>),
-    Reconnect,
+    Game { generation: u64, id: Option<u64> },
+    Reconnect(u64),
 }
 
 #[derive(Debug)]
@@ -92,7 +92,6 @@ async fn play(
     rx: &mut Receiver<Request>,
     tx: &Sender<Event>,
 ) -> Result<(), &'static str> {
-    let mut game = None;
     let mut failures = 0;
     let mut disconnected = false;
     let mut need_refresh = false;
@@ -114,7 +113,7 @@ async fn play(
             let started = Instant::now();
             let result = timeout(
                 session.until_renewal(),
-                connection.pump(*generation, rx, tx, &mut game, || session.overview()),
+                connection.pump(*generation, rx, tx, || session.overview()),
             )
             .await;
             // A server repeatedly accepting then dropping sockets must still
@@ -151,9 +150,8 @@ async fn play(
                 _ = &mut delay => break,
                 request = rx.recv() => match request {
                     None | Some(Request::Logout) => return Ok(()),
-                    Some(Request::Reconnect) => break,
-                    Some(Request::Game(id)) => game = id,
-                    Some(Request::Send { .. } | Request::Overview { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
+                    Some(Request::Reconnect(target)) if target == *generation => break,
+                    Some(Request::Game { .. } | Request::Reconnect(_) | Request::Send { .. } | Request::Overview { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
                 }
             }
         }

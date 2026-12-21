@@ -85,7 +85,7 @@ async fn main() -> Result<()> {
                             session.ui.push(json!({"kind":"metrics","elapsed":fake,"wakeups":wakes}));
                         }else if simulated && data["action"]=="connection" {
                             session.online=data["online"]==true;session.status();
-                        }else if let Ok(intent)=serde_json::from_value(data) {session.intent(intent,now);}
+                        }else {session.input(data,now);}
                     }
                     _=>continue
                 }

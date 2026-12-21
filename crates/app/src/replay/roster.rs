@@ -145,6 +145,7 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
         1,
     );
     assert_eq!(ids(&s), [42]);
+    s.intent(Intent::Lobby, 2);
     s.intent(Intent::Join { id: 42 }, 2);
     assert_eq!(outbound(&mut s)[0], "game/connect");
     let mut d = data();
@@ -152,7 +153,7 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
     sync(&mut s, 1, d.clone());
     assert_eq!(s.ui.last().unwrap()["active"], 0);
     assert!(
-        matches!(s.requests.as_slice(), [Request::Send { frame,.. }, Request::Game(None)] if frame[0]=="game/disconnect")
+        matches!(s.requests.as_slice(), [Request::Send { frame,.. }, Request::Game { generation: 1, id: None }] if frame[0]=="game/disconnect")
     );
     s.requests.clear();
     overview(&mut s, 1, req, vec![]);
@@ -161,7 +162,7 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
         &mut s,
         json!({"id":42,"width":19,"height":19,"time_per_move":90}),
     );
-    assert_eq!(list(&s)["state"], "ready");
+    assert_eq!(s.ui.last().unwrap()["active"], 42);
     s.intent(Intent::Join { id: 42 }, 3);
     assert_eq!(outbound(&mut s)[0], "game/connect");
     d["time_control"]["speed"] = json!("correspondence");
@@ -384,11 +385,18 @@ fn bounded_pages_and_one_board_refresh_without_background_joins() {
         assert!(serde_json::to_vec(s.ui.last().unwrap()).unwrap().len() < 16 * 1024);
     }
     assert_eq!(displayed, (1..=512).collect::<Vec<_>>());
+    s.intent(Intent::Lobby, 2);
     assert!(s.requests.is_empty());
     s.intent(Intent::Join { id: 42 }, 2);
     assert_eq!(outbound(&mut s)[0], "game/connect");
     sync(&mut s, 1, data());
-    assert!(matches!(s.requests.pop(), Some(Request::Game(Some(42)))));
+    assert!(matches!(
+        s.requests.pop(),
+        Some(Request::Game {
+            generation: 1,
+            id: Some(42)
+        })
+    ));
     assert!(list(&s).is_null());
     s.ui.clear();
     s.wake(1000);
@@ -397,11 +405,17 @@ fn bounded_pages_and_one_board_refresh_without_background_joins() {
     d["phase"] = json!("finished");
     d["outcome"] = json!("Resignation");
     sync(&mut s, 1, d);
-    assert!(matches!(s.requests.pop(), Some(Request::Game(None))));
+    assert!(matches!(
+        s.requests.pop(),
+        Some(Request::Game {
+            generation: 1,
+            id: None
+        })
+    ));
     s.intent(Intent::Lobby, 3);
     assert_eq!(list(&s)["count"], 511);
     assert_eq!(s.ui.last().unwrap()["size"], 19);
     assert!(
-        matches!(s.requests.as_slice(), [Request::Send {frame,..},Request::Game(None),Request::Overview {generation:1,..}] if frame[0]=="game/disconnect")
+        matches!(s.requests.as_slice(), [Request::Send {frame,..},Request::Game {generation:1,id:None},Request::Overview {generation:1,..}] if frame[0]=="game/disconnect")
     );
 }
