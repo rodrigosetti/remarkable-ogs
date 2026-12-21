@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -177,7 +178,68 @@ class Client:
             await self.ws.send(json.dumps([frame[2], None]))
 
 
-async def play(clients, engine, record, directory):
+async def search(client, saved, size, reconnect):
+    choice = f"{size}×{size}"
+    initial, cap, main = {9: (3, 30, 5), 13: (5, 30, 10), 19: (10, 60, 20)}[size]
+    await client.ui("lobby", selected=f"{saved}×{saved}")
+    await client.ui("find", choice=choice, terms=(
+        f"{choice}    /    No handicap    /    ±3 ranks\n"
+        "AGA preferred. Japanese rules also accepted.\n"
+        f"Fischer preferred: {initial} min + 10 s per move ({cap} min cap)\n"
+        f"Also accepted: {main} min + 5 × 30 s byo-yomi"))
+    frame = await asyncio.wait_for(client.commands.get(), 5)
+    check(frame[0] == "automatch/find_match", f"unexpected search: {frame}")
+    entry = frame[1]
+    check(entry["size_speed_options"] == [
+        dict(size=f"{size}x{size}", speed="live", system=system)
+        for system in ("fischer", "byoyomi")
+    ], f"wrong live presets: {entry}")
+    check(entry["rules"] == dict(condition="preferred", value="aga")
+          and entry["handicap"] == dict(condition="required", value="disabled")
+          and entry["lower_rank_diff"] == entry["upper_rank_diff"] == 3, "wrong rated terms")
+    await client.ws.send(json.dumps(["automatch/entry", entry]))
+    if reconnect:
+        await client.ws.close()
+        await client.expect("automatch/list", {}, ack=False)
+        await client.ws.send(json.dumps(["automatch/entry", entry]))
+    await client.ui("queue", choice=choice)
+    cancel = {"uuid": entry["uuid"]}
+    await client.expect("automatch/cancel", cancel)
+    await client.ws.send(json.dumps(["automatch/cancel", cancel]))
+    await client.ui("lobby", selected=choice)
+
+
+async def open_by_id(client, fixture, preference):
+    # Check rejection before loading a separate human game with free placement.
+    size = client.size
+    for game_id, width, height in [(41, 11, 11), (40, 9, 13), (43, size, size)]:
+        await client.ui("join", id=str(game_id))
+        await client.expect("game/connect", {"game_id": game_id, "chat": False})
+        game = dict(fixture, game_id=game_id, width=width, height=height, handicap=2,
+                    free_handicap_placement=True, komi=0.5, clock=dict(fixture["clock"], game_id=game_id))
+        await client.ws.send(json.dumps([f"game/{game_id}/gamedata", game]))
+        if game_id != 43:
+            await client.expect("game/disconnect", {"game_id": game_id}, ack=False)
+            await client.ui("lobby", selected=f"{preference}×{preference}")
+    cells = ["0"] * (size * size)
+    last = -1
+    for ply, index in enumerate((size * size - 1, 0)):
+        await client.ui("board", ply=ply, mine=True, last=last, stones="".join(cells))
+        await client.ui("move", point=index)
+        await client.expect("game/move", {"game_id": 43, "move": encode(index, size)})
+        await client.ws.send(json.dumps(["game/43/move", {"move_number": ply + 1, "move": xy(index, size)}]))
+        cells[index] = "1"
+        last = index
+    await client.ui("board", ply=2, mine=False, last=last, stones="".join(cells), photo="handicap")
+    await client.ws.send(json.dumps(["game/43/removed_stones_accepted",
+                                     {"phase": "finished", "winner": 7, "outcome": "Resignation"}]))
+    await client.ui("finish", result="Black wins · Resignation")
+    await client.expect("game/disconnect", {"game_id": 43}, ack=False)
+    await client.ui("lobby", selected=f"{preference}×{preference}")
+
+
+async def play(clients, engine, record, directory, saved, preference):
+    size = engine.size
     async def both(*tasks):
         return await asyncio.gather(*tasks)
 
@@ -186,13 +248,15 @@ async def play(clients, engine, record, directory):
 
     fixture = json.loads(Path("tests/fixtures/game.json").read_text())
     history = []
-    fixture.update(rules="chinese", komi=7.5, moves=history, allow_superko=False,
+    fixture.update(width=size, height=size, rules="chinese", komi=7.5, moves=history, allow_superko=False,
                    superko_algorithm="csk", allow_self_capture=False, allow_ko=False)
     for color in ("black", "white"):
         fixture["players"][color]["username"] = color.title()
     clock = fixture["clock"]
-    clock["black_time"]["thinking_time"] = 1200
-    clock["white_time"]["thinking_time"] = 900
+    main = {9: 300, 13: 600, 19: 1200}[size]
+    fixture["time_control"]["main_time"] = main
+    clock["black_time"]["thinking_time"] = main
+    clock["white_time"]["thinking_time"] = main * 3 // 4
     clock["last_move"] = time.time_ns() // 1_000_000
 
     async def sync(client):
@@ -230,11 +294,11 @@ async def play(clients, engine, record, directory):
     async def submit(color, vertex, drop=False):
         ply = len(history)
         mover = clients[PLAYERS[ply % 2]]
-        index = point(vertex)
+        index = point(vertex, size)
         await mover.ui("move", point=index)
-        await mover.expect("game/move", {"game_id": 42, "move": encode(index)}, ack=not drop)
+        await mover.expect("game/move", {"game_id": 42, "move": encode(index, size)}, ack=not drop)
         await engine.gtp(f"play {color} {vertex}")
-        history.append(xy(index))
+        history.append(xy(index, size))
         now = time.time_ns() // 1_000_000
         clock[color + "_time"]["thinking_time"] -= (now - clock["last_move"]) / 1000
         clock.update(current_player=PLAYERS[1 - ply % 2], last_move=now)
@@ -243,15 +307,24 @@ async def play(clients, engine, record, directory):
                 await client.ws.close()
                 await sync(client)
             else:
-                await client.emit("move", {"move_number": ply + 1, "move": xy(index)})
+                await client.emit("move", {"move_number": ply + 1, "move": xy(index, size)})
                 await client.emit("clock", clock)
         return await engine.stones()
 
     await engine.setup()
+    for player, client in clients.items():
+        await client.ui("button", label="Sign in with OGS")
+        await client.expect("automatch/list", {}, ack=False)
+        if not record:
+            await search(client, saved, preference, reconnect=player == 9)
+    if not record:
+        await open_by_id(clients[7], fixture, preference)
+    for c in clients.values():
+        await c.ws.send(json.dumps(["active_game", {"id": 42, "width": size, "height": size, "phase": "play"}]))
     await both(*(c.ui("join") for c in clients.values()))
     await both(*(sync(c) for c in clients.values()))
     last, passes, captures = -1, 0, 0
-    stones = "0" * 361
+    stones = "0" * (size * size)
     undone = None
     with (directory / "moves.jsonl").open("w") as log:
         for ply in range(600):
@@ -268,10 +341,10 @@ async def play(clients, engine, record, directory):
             color = "black" if who == 7 else "white"
             if record:
                 x, y = record["moves"][ply][:2]
-                vertex = gtp_vertex(from_xy(x, y))
+                vertex = gtp_vertex(from_xy(x, y, size), size)
             else:
                 vertex = await engine.gtp(f"reg_genmove {color}")
-            index = point(vertex)
+            index = point(vertex, size)
             # Lose the fifth move's acknowledgement AND broadcast on the moving
             # socket. The resumed board must come from history, not a retry.
             after = await submit(color, vertex, drop=ply == 4)
@@ -308,7 +381,7 @@ async def play(clients, engine, record, directory):
         winner = {"B": 7, "W": 9}[score[0]]
         outcome = f"{float(score[2:]):g} points"
         dead = (await engine.gtp("final_status_list dead")).split()
-        removed = "".join(sorted(encode(point(v)) for v in dead))
+        removed = "".join(sorted(encode(point(v, size), size) for v in dead))
         rows = await engine.final_count(stones, dead)
         margin = rows["black"]["total"] - rows["white"]["total"]
         check(margin == float(score[2:]) * (1 if winner == 7 else -1),
@@ -331,21 +404,17 @@ async def play(clients, engine, record, directory):
     for c in clients.values():
         await c.ui("finish", result=result, board=stones, stones=removed, both=not record, **expected)
         await c.expect("game/disconnect", {"game_id": 42}, ack=False)
+        await c.ui("lobby", selected=f"{preference}×{preference}")
         await c.ui("quit")
     await engine.gtp("quit")
     return dict(moves=len(history), captures=captures, result=result,
                 positions_checked=positions, undone_and_replayed=undone)
 
 
-async def main(mode):
+async def scenario(directory, size, record, settings, saved, preference):
     from websockets.asyncio.server import serve
 
-    check(mode in ("acceptance", "acceptance-beta"), "unknown test mode")
-    directory = Path("dist") / mode
     directory.mkdir(parents=True, exist_ok=True)
-    report = directory / "result.json"
-    report.unlink(missing_ok=True)
-    record = await beta_record() if mode == "acceptance-beta" else None
     clients = {}
     closed = []
 
@@ -356,32 +425,51 @@ async def main(mode):
         auth = json.loads(await ws.recv())
         check(auth[0] == "authenticate" and auth[1]["jwt"] == "loopback", "unexpected authentication")
         await ws.send(json.dumps([auth[2], {"id": player, "username": "Black" if player == 7 else "White"}]))
-        await ws.send(json.dumps(["active_game", {"id": 42, "width": 19, "height": 19, "phase": "play"}]))
         async for message in ws:
             frame = json.loads(message)
             if frame[0] == "net/ping":
                 await ws.send(json.dumps(["net/pong", {"client": frame[1]["client"],
                                                        "server": time.time_ns() // 1_000_000}]))
-            elif frame[0] not in ("automatch/list", "game/latency"):
+            elif frame[0] != "game/latency":
                 client.commands.put_nowait(frame)
         closed.append(player)
 
     async with serve(peer, "127.0.0.1", 0, close_timeout=1) as server, AsyncExitStack() as stack:
         engine = Referee(await stack.enter_async_context(process(
-            "gnugo", "--mode", "gtp", "--level", "0", "--never-resign", "--chinese-rules", "-r", "23")))
+            "gnugo", "--mode", "gtp", "--level", "0", "--never-resign", "--chinese-rules", "-r", "23")), size)
         for player in PLAYERS:
             clients[player] = Client(await stack.enter_async_context(process(
                 ".work/host/goban-host", "acceptance", ".work/acceptance",
                 GOBAN_TEST_DIR=str(directory), GOBAN_TEST_PLAYER=str(player), GOBAN_PAIRING="0",
-                GOBAN_TEST_PORT=str(server.sockets[0].getsockname()[1]))))
+                GOBAN_OFFLINE_DIR=str(settings / str(player)),
+                GOBAN_TEST_PORT=str(server.sockets[0].getsockname()[1]))), size)
         async with asyncio.timeout(120):
-            result = await play(clients, engine, record, directory)
-    check(sorted(closed) == [7, 7, 9], f"incomplete WebSocket handshakes: {closed}")
+            result = await play(clients, engine, record, directory, saved, preference)
+    expected = [7, 7, 9] if record else [7, 7, 9, 9]
+    check(sorted(closed) == expected, f"incomplete WebSocket handshakes: {closed}")
     for c in clients.values():
         check(c.commands.empty(), "unexpected additional client command")
     result["source"] = f"beta #{GAME} replay" if record else "GNU Go self-play"
+    print(f"PASS {size}×{size} {result} — {directory}")
+    return result
+
+
+async def main(mode):
+    check(mode in ("acceptance", "acceptance-beta"), "unknown test mode")
+    directory = Path("dist") / mode
+    report = directory / "result.json"
+    report.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(dir=".work/host") as temp:
+        settings = Path(temp).resolve()
+        if mode == "acceptance-beta":
+            result = await scenario(directory, 19, await beta_record(), settings, 19, 19)
+        else:
+            result = {}
+            saved = 19
+            for size, preference in [(9, 13), (13, 19), (19, 9)]:
+                result[size] = await scenario(directory / str(size), size, None, settings, saved, preference)
+                saved = preference
     report.write_text(json.dumps(result, indent=2) + "\n")
-    print(f"PASS {result} — {directory}")
 
 
 if __name__ == "__main__":

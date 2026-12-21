@@ -206,15 +206,41 @@ class Acceptance {
             button("Reconnect");
         } else if (action == "remote") {
             remoteSetup(cmd);
-        } else if (action == "join") {
-            screen("signin");
-            button("Sign in with OGS");
+        } else if (action == "lobby") {
             screen("lobby");
-            // The active-game message inserts Resume into a Column. Finish
-            // that layout before mapping the button to a screen coordinate.
-            control("Resume #42", "label");
-            view.grabWindow();
-            button("Resume #42");
+            control("Select rated play", "label");
+            const auto image = view.grabWindow();
+            auto *choice = control(cmd["selected"].toString(), "label");
+            if (!dark(image, choice->mapToScene(QPointF(16, 16)).toPoint()))
+                throw std::runtime_error("wrong remembered Quick Match size");
+        } else if (action == "find") {
+            button(cmd["choice"].toString());
+            button("Select rated play");
+            auto *terms = control("matchTerms", "objectName");
+            if (terms->property("text").toString() != cmd["terms"].toString())
+                throw std::runtime_error("wrong live Quick Match terms");
+            save(view.grabWindow(), "rated");
+            button("Confirm rated " + cmd["choice"].toString());
+        } else if (action == "queue") {
+            screen("queue");
+            control("Rated search   ·   " + cmd["choice"].toString(), "text");
+            control("Cancel search", "label");
+            save(view.grabWindow(), "search");
+            button("Cancel search");
+        } else if (action == "join") {
+            screen("lobby");
+            if (cmd.contains("id")) {
+                button("gameId", "objectName");
+                QTest::keySequence(&view, QKeySequence::SelectAll);
+                for (auto digit : cmd["id"].toString())
+                    QTest::keyClick(&view, digit.toLatin1());
+                button("Open game");
+            } else {
+                const auto resume = QString("Resume #42   ·   %1×%1").arg(expectedSize(cmd));
+                control(resume, "label");
+                view.grabWindow();
+                button(resume);
+            }
             until([&] { return field("busy").toBool(); }, "join was not submitted");
         } else if (action == "board") {
             board(cmd);

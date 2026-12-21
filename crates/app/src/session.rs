@@ -101,6 +101,34 @@ struct Pending {
     until: u64,
 }
 
+struct Search {
+    uuid: String,
+    // OGS may list a search started elsewhere with several board sizes.
+    sizes: Vec<usize>,
+}
+
+impl Search {
+    fn from_entry(data: &Value) -> Option<Self> {
+        let uuid = data["uuid"].as_str().filter(|id| !id.is_empty())?;
+        let options = data["size_speed_options"].as_array()?;
+        let sizes: Vec<_> = [BoardSize::Nine, BoardSize::Thirteen, BoardSize::Nineteen]
+            .into_iter()
+            .filter(|&size| {
+                options.iter().any(|v| {
+                    v["speed"] == "live"
+                        && v["size"] == match_size(size)
+                        && matches!(v["system"].as_str(), Some("fischer" | "byoyomi"))
+                })
+            })
+            .map(BoardSize::side)
+            .collect();
+        (!sizes.is_empty()).then(|| Self {
+            uuid: uuid.into(),
+            sizes,
+        })
+    }
+}
+
 pub struct Session {
     pub ui: Vec<Value>,
     pub requests: Vec<Request>,
@@ -118,9 +146,9 @@ pub struct Session {
     phone: bool,
     saved: bool,
     pairing: Option<Value>,
-    active: Option<u64>,
+    active: Option<(u64, BoardSize)>,
     id: Option<u64>,
-    search: Option<String>,
+    search: Option<Search>,
     next_id: u64,
     pending: Option<Pending>,
     // Survives socket loss, unlike the request and its deadline.
@@ -259,7 +287,6 @@ impl Session {
         } else {
             "Connected".to_string()
         };
-        let search_note;
         let note = if thinking {
             if offline.is_some_and(|o| o.recovering) {
                 "Reconnecting and restoring moves…"
@@ -290,9 +317,7 @@ impl Session {
                 _ => "Waiting for OGS…",
             }
         } else if self.search.is_some() {
-            let n = self.quick_match_size.side();
-            search_note = format!("Searching for a rated {n} × {n} game…");
-            &search_note
+            "Searching for a human opponent…"
         } else if let Some(g) = game {
             match g.phase {
                 Phase::Scoring if g.accepted[2 - g.mine as usize] => {
@@ -310,17 +335,24 @@ impl Session {
             ""
         };
         let mine = game.map_or(1, |g| g.mine);
-        let size = game.map_or_else(
-            || offline.map_or(self.quick_match_size, |o| o.size),
-            |g| g.board.size(),
-        );
+        let size = if let Some(g) = game {
+            g.board.size().side()
+        } else if let Some(o) = offline {
+            o.size.side()
+        } else if let Some(search) = &self.search {
+            search.sizes[0]
+        } else {
+            self.quick_match_size.side()
+        };
         self.ui.push(json!({"kind":"status","screen":screen,"local":local,"online":self.online,"connection":connection,"note":note,
-            "size":size.side(),"untimed":offline.is_some(),"level":level,"remote":remote,"disconnected":disconnected,
+            "size":size,"searchSizes":self.search.as_ref().map(|s| &s.sizes),
+            "untimed":offline.is_some(),"level":level,"remote":remote,"disconnected":disconnected,
             "host":settings.map_or_else(String::new, |s|s.address.ip().to_string()),
             "port":settings.map_or(19190, |s|s.address.port()),
             "options":(screen == "remote").then(|| settings.map(|s|s.options).unwrap_or_default()),
             "phone":self.phone,"saved":self.saved,"pairing":self.pairing,
-            "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join)),"user":self.name,"active":self.active.unwrap_or(0),
+            "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join)),"user":self.name,
+            "active":self.active.map_or(0, |(id, _)| id),"activeSize":self.active.map(|(_, size)| size.side()),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
             "handicapLeft":game.map_or(0,|g|g.board.handicap_left()),
             "canUndo":self.can_act() && game.is_some_and(|g|g.can_request_undo(local)),
@@ -443,12 +475,12 @@ impl Session {
         if !self.online {
             return Ok(());
         }
-        if let Some(uuid) = &self.search {
+        if let Some(search) = &self.search {
             if matches!(intent, Cancel) && self.op() != Some(Operation::Cancel) {
                 self.command(
                     Operation::Cancel,
                     "automatch/cancel",
-                    json!({"uuid":uuid}),
+                    json!({"uuid":search.uuid}),
                     now,
                 );
             }
@@ -468,16 +500,16 @@ impl Session {
                             self.note = "Could not save the Quick Match size.".into();
                         }
                     }
-                    let size = match_size(size);
-                    self.search = Some(Uuid::new_v4().to_string());
+                    let uuid = Uuid::new_v4().to_string();
+                    let wire = match_size(size);
                     self.command(
                         Operation::Find,
                         "automatch/find_match",
                         json!({
-                            "uuid": self.search,
+                            "uuid": uuid,
                             "size_speed_options": [
-                                {"size":size,"speed":"live","system":"fischer"},
-                                {"size":size,"speed":"live","system":"byoyomi"}
+                                {"size":wire,"speed":"live","system":"fischer"},
+                                {"size":wire,"speed":"live","system":"byoyomi"}
                             ],
                             "lower_rank_diff": 3,
                             "upper_rank_diff": 3,
@@ -486,6 +518,10 @@ impl Session {
                         }),
                         now,
                     );
+                    self.search = Some(Search {
+                        uuid,
+                        sizes: vec![size.side()],
+                    });
                 }
                 _ => {}
             }
@@ -753,8 +789,17 @@ impl Session {
         let data = &frame[1];
         match event {
             "active_game" => {
-                if data["width"] != 19
-                    || data["height"] != 19
+                let Some(id) = data["id"].as_u64().filter(|&id| id > 0) else {
+                    return Ok(false);
+                };
+                let Some(size) = data["width"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| BoardSize::new(n).ok())
+                else {
+                    return Ok(false);
+                };
+                if data["height"] != size.side()
                     || data["bot_game"] == true
                     || data["rengo"] == true
                     || data["time_per_move"].as_f64().is_some_and(|t| t >= 3600.)
@@ -762,32 +807,28 @@ impl Session {
                     return Ok(false);
                 }
                 if data["phase"] != "finished" {
-                    self.active = data["id"].as_u64();
-                } else if self.active == data["id"].as_u64() {
+                    self.active = Some((id, size));
+                } else if self.active.is_some_and(|(active, _)| active == id) {
                     self.active = None;
                 }
             }
-            "automatch/entry"
-                if self.id.is_none()
-                    && data["size_speed_options"].as_array().is_some_and(|a| {
-                        a.iter().any(|v| {
-                            v["speed"] == "live" && v["size"] == match_size(self.quick_match_size)
-                        })
-                    }) =>
-            {
-                if self.search.is_none() {
-                    self.search = data["uuid"].as_str().map(str::to_owned);
+            "automatch/entry" if self.id.is_none() => {
+                let Some(search) = Search::from_entry(data) else {
+                    return Ok(false);
+                };
+                if self.search.as_ref().is_some_and(|s| s.uuid != search.uuid) {
+                    return Ok(false);
                 }
-                if self.op() == Some(Operation::Find)
-                    && self.search.as_deref() == data["uuid"].as_str()
-                {
+                self.search = Some(search);
+                if self.op() == Some(Operation::Find) {
                     self.pending = None;
                 }
             }
             "automatch/cancel"
-                if self.search.is_some()
-                    && (data["uuid"].is_null()
-                        || self.search.as_deref() == data["uuid"].as_str()) =>
+                if self
+                    .search
+                    .as_ref()
+                    .is_some_and(|s| data["uuid"].is_null() || data["uuid"] == s.uuid) =>
             {
                 self.search = None;
                 self.pending = None;
@@ -795,8 +836,7 @@ impl Session {
             }
             "automatch/start"
                 if self.id.is_none()
-                    && self.search.is_some()
-                    && self.search.as_deref() == data["uuid"].as_str() =>
+                    && self.search.as_ref().is_some_and(|s| data["uuid"] == s.uuid) =>
             {
                 self.join(data["game_id"].as_u64().ok_or("Missing game ID")?, now);
             }

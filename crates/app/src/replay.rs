@@ -104,12 +104,25 @@ fn server_dimensions_drive_snapshots_moves_and_score_maps() {
     for (n, corner) in [(9, "ii"), (13, "mm"), (19, "ss")] {
         let mut s = Session::with_settings(false, Settings::default());
         s.event(connected(1), 0);
+        s.event(
+            event(
+                1,
+                json!(["active_game", {"id":42,"width":n,"height":n,"phase":"play"}]),
+            ),
+            0,
+        );
+        let status = s.ui.last().unwrap();
+        assert_eq!(status["active"], 42);
+        assert_eq!(status["activeSize"], n);
+        assert_eq!(status["size"], 19);
         s.intent(Intent::Join { id: 42 }, 0);
         let mut d = data();
         d["width"] = json!(n);
         d["height"] = json!(n);
         d["moves"] = json!([]);
-        sync(&mut s, 1, d);
+        d["handicap"] = json!(2);
+        d["free_handicap_placement"] = json!(true);
+        sync(&mut s, 1, d.clone());
         let board = s.ui.iter().find(|m| m["kind"] == "board").unwrap();
         let area = n * n;
         assert_eq!(board["size"], n);
@@ -126,18 +139,94 @@ fn server_dimensions_drive_snapshots_moves_and_score_maps() {
         let delta = s.ui.iter().find(|m| m["kind"] == "delta").unwrap();
         assert_eq!(delta["changes"], json!([[area - 1, 1]]));
         assert_eq!(delta["last"], area - 1);
-        s.event(event(1, json!(["game/42/phase", "stone removal"])), 2);
+        assert_eq!(s.ui.last().unwrap()["handicapLeft"], 1);
+        s.intent(Intent::Pass, 1);
+        assert!(s.requests.is_empty());
+        s.intent(Intent::Play { point: 0 }, 1);
+        assert_eq!(outbound(&mut s)[1]["move"], "aa");
+        s.event(Event::Disconnected, 2);
+        s.event(connected(2), 3);
+        assert_eq!(outbound(&mut s)[0], "game/connect");
+        d["moves"] = json!([corner, "aa"]);
+        d["clock"]["current_player"] = json!(9);
+        sync(&mut s, 2, d.clone());
+        assert_eq!(s.ui.last().unwrap()["handicapLeft"], 0);
+        assert_eq!(s.ui.last().unwrap()["turn"], 2);
+        assert_eq!(s.game.as_ref().unwrap().board.cells()[area - 1], 1);
+        s.requests.clear();
+        s.event(
+            event(2, json!(["game/42/move", {"move_number":3,"move":"bb"}])),
+            4,
+        );
+        s.event(event(2, json!(["game/42/undo_accepted", 3])), 5);
+        assert_eq!(outbound(&mut s)[0], "game/connect");
+        sync(&mut s, 2, d);
+        assert_eq!(s.game.as_ref().unwrap().board.cells()[n + 1], 0);
+        assert_eq!(s.ui.last().unwrap()["moveNo"], 2);
+        s.requests.clear();
+        s.event(event(2, json!(["game/42/phase", "stone removal"])), 6);
         s.intent(Intent::Mark { point: area }, 2);
         assert!(s.requests.is_empty());
         s.intent(Intent::Mark { point: area - 1 }, 2);
         assert_eq!(outbound(&mut s)[1]["stones"], corner);
         s.event(
-            event(1, json!(["game/42/removed_stones",{"all_removed":corner}])),
-            3,
+            event(2, json!(["game/42/removed_stones",{"all_removed":corner}])),
+            7,
         );
         let markers = &s.ui.last().unwrap()["score"]["markers"];
         assert_eq!(markers.as_array().unwrap().len(), area);
         assert_eq!(markers[area - 1], 3);
+        s.event(
+            event(
+                2,
+                json!(["game/42/removed_stones_accepted", {
+                    "phase":"finished","winner":9,"outcome":"1.5 points"
+                }]),
+            ),
+            8,
+        );
+        assert_eq!(s.ui.last().unwrap()["result"], "White wins · 1.5 points");
+        s.intent(Intent::Lobby, 9);
+        assert_eq!(s.ui.last().unwrap()["size"], 19);
+    }
+}
+
+#[test]
+fn discovery_and_join_reject_ineligible_games() {
+    let mut s = Session::with_settings(false, Settings::default());
+    s.event(connected(1), 0);
+    for patch in [
+        json!({"width": 9, "height": 13}),
+        json!({"width": 11, "height": 11}),
+        json!({"width": 4294967305_u64, "height": 9}),
+        json!({"bot_game":true}),
+        json!({"rengo":true}),
+        json!({"time_per_move":3600,"time_control":{"speed":"correspondence"}}),
+        json!({"players":{"black":{"id":7},"white":{"id":9,"bot":true}}}),
+        json!({"players":{"black":{"id":8},"white":{"id":9}}}),
+        json!({"time_control":{"speed":"rapid"}}),
+        json!({"time_control":{"speed":"live","system":"canadian"}}),
+        json!({"rules":"nz"}),
+    ] {
+        let mut d = data();
+        d["id"] = json!(42);
+        d["width"] = json!(9);
+        d["height"] = json!(9);
+        d["moves"] = json!([]);
+        d.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        if ["width", "bot_game", "rengo", "time_per_move"]
+            .iter()
+            .any(|key| patch.get(key).is_some())
+        {
+            s.event(event(1, json!(["active_game", d])), 0);
+            assert_eq!(s.ui.last().unwrap()["active"], 0, "{patch}");
+        }
+        s.intent(Intent::Join { id: 42 }, 0);
+        sync(&mut s, 1, d);
+        assert_eq!(s.ui.last().unwrap()["screen"], "lobby", "{patch}");
+        assert!(s.game.is_none());
     }
 }
 
@@ -238,6 +327,58 @@ fn explicit_rating_and_cancel() {
     assert_eq!(cancel[1]["uuid"], request[1]["uuid"]);
     s.event(event(1, json!(["automatch/cancel", cancel[1]])), 0);
     assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
+}
+
+#[test]
+fn reconnect_lists_live_searches_without_changing_the_confirmed_size() {
+    for (size, other) in [(9, 13), (13, 19), (19, 9)] {
+        let mut s = Session::with_settings(false, Settings::default());
+        s.event(connected(1), 0);
+        assert_eq!(outbound(&mut s)[0], "automatch/list");
+        s.intent(
+            serde_json::from_value(json!({"action":"find","rated":true,"size":size})).unwrap(),
+            0,
+        );
+        let find = outbound(&mut s);
+        let wire = format!("{size}x{size}");
+        assert_eq!(
+            find[1]["size_speed_options"],
+            json!([
+                {"size":wire,"speed":"live","system":"fischer"},
+                {"size":wire,"speed":"live","system":"byoyomi"}
+            ])
+        );
+        assert_eq!(s.ui.last().unwrap()["searchSizes"], json!([size]));
+        s.event(event(1, json!(["automatch/entry", find[1]])), 1);
+        s.event(Event::Disconnected, 2);
+        s.intent(Intent::Cancel, 2);
+        s.event(connected(2), 3);
+        assert_eq!(outbound(&mut s)[0], "automatch/list");
+        s.event(event(1, json!(["automatch/entry", find[1]])), 3);
+        assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
+        let other_wire = format!("{other}x{other}");
+        let entry = json!({"uuid":"existing","size_speed_options":[
+            {"size":other_wire,"speed":"live","system":"byoyomi"},
+            {"size":other_wire,"speed":"live","system":"fischer"},
+            {"size":wire,"speed":"rapid","system":"fischer"}
+        ]});
+        s.event(event(2, json!(["automatch/entry", entry])), 4);
+        s.event(event(2, json!(["automatch/cancel", find[1]])), 4);
+        s.event(
+            event(2, json!(["automatch/start",{"uuid":"other","game_id":9}])),
+            4,
+        );
+        assert_eq!(s.ui.last().unwrap()["searchSizes"], json!([other]));
+        s.intent(Intent::Cancel, 5);
+        s.event(event(2, json!(["automatch/entry", entry])), 5);
+        s.intent(Intent::Cancel, 5);
+        let cancel = outbound(&mut s);
+        assert_eq!(cancel[1], json!({"uuid":"existing"}));
+        s.event(event(2, json!(["automatch/cancel", cancel[1]])), 6);
+        assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
+        assert_eq!(s.ui.last().unwrap()["size"], size);
+        assert!(s.requests.is_empty());
+    }
 }
 
 fn fischer(d: &mut Value, seconds: u64) {

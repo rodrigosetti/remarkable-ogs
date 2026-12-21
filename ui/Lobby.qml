@@ -5,6 +5,10 @@ Item {
     property var session
     signal action(var intent)
     property bool rated: false
+    property int matchSize: 19
+    readonly property string matchLabel: matchSize + '×' + matchSize
+    // OGS Play/SPEED_OPTIONS.ts, live presets (minutes).
+    readonly property var preset: ({9: [3, 30, 5], 13: [5, 30, 10], 19: [10, 60, 20]})[matchSize]
     onVisibleChanged: rated = false
     onSessionChanged: if (!session.online || session.busy || session.screen !== 'lobby') rated = false
     Loader {
@@ -25,7 +29,8 @@ Item {
     }
     Column {
         visible: !lobby.session.pairing && lobby.session.screen !== 'remote'
-        x: 144; y: 210; width: 1116; spacing: 42
+        x: 144; y: session.screen === 'lobby' ? 84 : 210; width: 1116
+        spacing: session.screen === 'lobby' ? 28 : 42
         Row {
             spacing: 12
             Stone { side: 1 }
@@ -96,18 +101,19 @@ Item {
             onClicked: lobby.action({action:'practice'})
         }
         Column {
-            visible: !session.local && session.screen === 'lobby'; spacing: 32; width: parent.width
+            visible: !session.local && session.screen === 'lobby'; spacing: 24; width: parent.width
+            onVisibleChanged: if (visible) lobby.matchSize = session.size || 19
             Text { text: 'Resume or join an agreed game'; font.pixelSize: 42; font.bold: true }
             Text {
                 width: parent.width; font.pixelSize: 34; wrapMode: Text.Wrap
-                text: '19 × 19   /   Japanese, Chinese or AGA   /   Live byo-yomi or Fischer'
+                text: '9×9, 13×13 or 19×19   /   Japanese, Chinese or AGA\nLive byo-yomi or Fischer   /   Human players only'
             }
             Row {
                 spacing: 24
                 Rectangle {
                     border.width: 3; width: 690; height: 106
                     TextInput {
-                        id: game; anchors.fill: parent; anchors.margins: 20
+                        id: game; objectName: 'gameId'; anchors.fill: parent; anchors.margins: 20
                         font.pixelSize: 46; maximumLength: 12; inputMethodHints: Qt.ImhDigitsOnly
                         validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]{0,11}/ }
                         selectByMouse: true
@@ -117,17 +123,25 @@ Item {
                 Action { width: 402; height: 106; label: 'Open game'; enabled: game.acceptableInput && session.online && !session.busy; onClicked: lobby.action({action:'join', id:Number(game.text)}) }
             }
             Action {
-                visible: !!session.active; width: parent.width; label: 'Resume #' + session.active; enabled: session.online && !session.busy
+                visible: !!session.active; width: parent.width; enabled: session.online && !session.busy
+                label: 'Resume #' + session.active + '   ·   ' + session.activeSize + '×' + session.activeSize
                 onClicked: lobby.action({action:'join',id:session.active})
             }
             Rectangle { width: parent.width; height: 3; color: 'black' }
-            Text { text: 'Rated automatch'; font.pixelSize: 42; font.bold: true }
+            Text { text: 'Rated Quick Match'; font.pixelSize: 42; font.bold: true }
+            BoardSizeSelector {
+                objectName: 'matchBoardSize'
+                selected: lobby.matchSize
+                enabled: session.online && !session.busy
+                onChoose: size => { lobby.rated = false; lobby.matchSize = size }
+            }
             Text {
+                objectName: 'matchTerms'
                 width: parent.width; font.pixelSize: 38; wrapMode: Text.Wrap
-                text: '19 × 19    /    No handicap    /    ±3 ranks\n'
+                text: lobby.matchLabel + '    /    No handicap    /    ±3 ranks\n'
                     + 'AGA preferred. Japanese rules also accepted.\n'
-                    + 'Fischer preferred: 10 min + 10 s per move (1 h cap)\n'
-                    + 'Also accepted: 20 min + 5 × 30 s byo-yomi'
+                    + 'Fischer preferred: ' + lobby.preset[0] + ' min + 10 s per move (' + lobby.preset[1] + ' min cap)\n'
+                    + 'Also accepted: ' + lobby.preset[2] + ' min + 5 × 30 s byo-yomi'
             }
             Row {
                 spacing: 24
@@ -139,11 +153,16 @@ Item {
                 }
                 Action {
                     objectName: 'confirmRated'
-                    width: 592; height: 116; enabled: lobby.rated; primary: true
-                    label: 'Confirm rated search'
-                    onClicked: { lobby.rated = false; lobby.action({action:'find', rated:true}) }
+                    width: 592; height: 116; enabled: lobby.rated && session.online && !session.busy; primary: true
+                    label: 'Confirm rated ' + lobby.matchLabel
+                    onClicked: { lobby.rated = false; lobby.action({action:'find', rated:true, size:lobby.matchSize}) }
                 }
             }
+        }
+        Text {
+            visible: session.screen === 'queue'
+            width: parent.width; font.pixelSize: 48; font.bold: true; wrapMode: Text.Wrap
+            text: 'Rated search   ·   ' + (session.searchSizes || []).map(n => n + '×' + n).join(', ')
         }
         Action {
             visible: session.screen === 'queue'; label: 'Cancel search'; width: parent.width; enabled: session.online && !session.busy

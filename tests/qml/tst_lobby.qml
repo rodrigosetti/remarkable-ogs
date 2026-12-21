@@ -90,10 +90,16 @@ Item {
         }
 
         function test_ratingRequiresTwoDifferentControls() {
-            lobby.session = {screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',note:'',busy:false,active:42}
+            lobby.session = {screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',note:'',busy:false,
+                             active:42,activeSize:9,size:13}
             waitForRendering(lobby)
             const select = findChild(lobby, 'selectRated')
             const confirm = findChild(lobby, 'confirmRated')
+            const selector = findChild(lobby, 'matchBoardSize')
+            compare(selector.selected, 13)
+            const terms = findChild(lobby, 'matchTerms')
+            verify(terms.text.includes('5 min + 10 s per move (30 min cap)'))
+            verify(terms.text.includes('10 min + 5 × 30 s'))
             const bottom = confirm.mapToItem(lobby, confirm.width, confirm.height)
             verify(bottom.x <= lobby.width && bottom.y <= lobby.height)
             mouseClick(confirm)
@@ -101,9 +107,18 @@ Item {
             mouseClick(select)
             compare(requests.count,0)
             mouseClick(select)
+            mouseClick(selector.children.filter(item => item.label === '19×19')[0])
+            verify(!confirm.enabled)
+            verify(terms.text.includes('10 min + 10 s per move (60 min cap)'))
+            verify(terms.text.includes('20 min + 5 × 30 s'))
+            mouseClick(selector.children.filter(item => item.label === '9×9')[0])
+            verify(terms.text.includes('3 min + 10 s per move (30 min cap)'))
+            verify(terms.text.includes('5 min + 5 × 30 s'))
+            mouseClick(select)
+            compare(confirm.label, 'Confirm rated 9×9')
             mouseClick(confirm)
             compare(requests.count,1)
-            compare(requests.signalArguments[0][0], {action:'find',rated:true})
+            compare(requests.signalArguments[0][0], {action:'find',rated:true,size:9})
             verify(!confirm.enabled)
         }
     }
