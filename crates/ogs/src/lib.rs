@@ -14,11 +14,12 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-pub use socket::serve;
+pub use socket::{SocketExit, serve};
 
 #[derive(Debug)]
 pub enum Request {
     Login,
+    Logout,
     CancelLogin,
     Forget,
     Send { generation: u64, frame: Value },
@@ -125,7 +126,8 @@ async fn play(
                 return Err("OGS did not authenticate this account. Please sign in again.");
             }
             Err(Failure::Unauthorized) => need_refresh = true,
-            Err(Failure::Network) | Ok(()) => {}
+            Ok(SocketExit::Logout) => return Ok(()),
+            Err(Failure::Network) | Ok(SocketExit::Reconnect) => {}
         }
         if !disconnected {
             if tx.send(Event::Disconnected).await.is_err() {
@@ -140,7 +142,7 @@ async fn play(
             tokio::select! {
                 _ = &mut delay => break,
                 request = rx.recv() => match request {
-                    None => return Ok(()),
+                    None | Some(Request::Logout) => return Ok(()),
                     Some(Request::Reconnect) => break,
                     Some(Request::Game(id)) => game = id,
                     Some(Request::Send { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
@@ -174,7 +176,8 @@ pub async fn run(mut rx: Receiver<Request>, tx: Sender<Event>) {
             }
             let message = match Session::login(&tx, &mut rx).await {
                 Ok(session) => match play(session, &mut generation, &mut rx, &tx).await {
-                    Ok(()) => return,
+                    Ok(()) if rx.is_closed() => return,
+                    Ok(()) => "",
                     Err(message) => message,
                 },
                 Err(message) => message,

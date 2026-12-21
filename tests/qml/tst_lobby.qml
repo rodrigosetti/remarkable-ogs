@@ -89,6 +89,30 @@ Item {
             compare(requests.signalArguments[2][0].size, 19)
         }
 
+        function test_backToMainLobby() {
+            const saved = {screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',
+                           note:'',busy:false,active:42,activeSize:9,size:13}
+            lobby.session = saved
+            waitForRendering(lobby)
+            const back = findChild(lobby, 'ogsBack')
+            const game = findChild(lobby, 'gameId')
+            verify(back.visible && back.enabled)
+            game.text = '42'
+            mouseClick(back)
+            compare(requests.signalArguments[0][0], {action:'home'})
+            compare(game.text, '')
+            lobby.session = Object.assign({}, saved, {busy:true})
+            verify(!back.enabled)
+            lobby.session = Object.assign({}, saved, {online:false})
+            verify(back.enabled)
+            for (const screen of ['signin', 'queue']) {
+                lobby.session = Object.assign({}, saved, {screen:screen})
+                verify(!back.visible)
+            }
+            lobby.session = Object.assign({}, saved, {local:true})
+            verify(!back.visible)
+        }
+
         function test_findRated_data() {
             return [
                 {tag:'9×9', size:9, initial:3, cap:30, main:5},

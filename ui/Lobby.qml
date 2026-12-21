@@ -33,7 +33,21 @@ Item {
             Stone { side: 1 }
             Stone { side: 2 }
         }
-        Text { text: 'Goban'; font.pixelSize: 136; font.bold: true }
+        Item {
+            width: parent.width; height: title.height
+            Text { id: title; text: 'Goban'; font.pixelSize: 136; font.bold: true }
+            Action {
+                objectName: 'ogsBack'; label: 'Back to main lobby'; width: 480; height: 112
+                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                visible: !session.local && session.screen === 'lobby'
+                enabled: !session.busy
+                onClicked: {
+                    game.focus = false
+                    game.clear()
+                    lobby.action({action:'home'})
+                }
+            }
+        }
         Rectangle { width: parent.width; height: 5; color: 'black' }
         Loader {
             active: lobby.session.screen === 'offline'; visible: active; width: parent.width
@@ -56,7 +70,7 @@ Item {
         Action {
             visible: session.screen === 'signin'; width: parent.width; height: 130; primary: true
             label: session.saved ? 'Continue with saved account' : session.phone ? 'Pair with phone' : 'Sign in with OGS'
-            enabled: !session.busy; onClicked: lobby.action({action:'login'})
+            enabled: !session.busy && !session.leaving; onClicked: lobby.action({action:'login'})
         }
         Text {
             visible: session.screen === 'signin' && !!session.phone
@@ -66,7 +80,7 @@ Item {
         }
         Action {
             visible: session.screen === 'signin' && !!session.saved
-            width: parent.width; label: 'Forget saved account'; enabled: !session.busy
+            width: parent.width; label: 'Forget saved account'; enabled: !session.busy && !session.leaving
             onClicked: lobby.action({action:'forget'})
         }
         Column {

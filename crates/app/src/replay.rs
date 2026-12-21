@@ -100,6 +100,64 @@ fn offline_setup_cannot_queue_sign_in_or_take_over_a_live_game() {
 }
 
 #[test]
+fn home_returns_to_engine_choices_even_during_reconnect() {
+    for reconnecting in [false, true] {
+        let mut s = Session::with_settings(false, Settings::default());
+        s.event(connected(1), 0);
+        s.event(
+            event(1, json!(["active_game", {"id":42,"width":9,"height":9}])),
+            0,
+        );
+        s.requests.clear();
+        if reconnecting {
+            s.event(Event::Disconnected, 1);
+        }
+        s.intent(Intent::Home, 2);
+        let status = s.ui.last().unwrap();
+        assert_eq!(status["screen"], "signin");
+        assert_eq!(status["active"], 0);
+        assert_eq!(status["user"], "");
+        s.event(connected(2), 3);
+        s.intent(Intent::Login, 4);
+        assert!(matches!(s.requests.as_slice(), [Request::Logout]));
+        s.intent(Intent::Offline, 5);
+        s.event(Event::LoginRequired(String::new()), 6);
+        assert_eq!(s.ui.last().unwrap()["screen"], "offline");
+        s.intent(Intent::Lobby, 7);
+        s.intent(Intent::Remote, 8);
+        assert_eq!(s.ui.last().unwrap()["screen"], "remote");
+        s.intent(Intent::Lobby, 9);
+        s.intent(Intent::Login, 10);
+        assert!(matches!(
+            s.requests.as_slice(),
+            [Request::Logout, Request::Login]
+        ));
+        s.requests.clear();
+        s.event(connected(3), 11);
+        assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
+        assert_eq!(outbound(&mut s)[0], "automatch/list");
+    }
+}
+
+#[test]
+fn home_cannot_abandon_a_join_or_game() {
+    let mut s = Session::new(false);
+    s.event(connected(1), 0);
+    s.intent(Intent::Join { id: 42 }, 1);
+    s.requests.clear();
+    s.intent(Intent::Home, 2);
+    assert_eq!(s.ui.last().unwrap()["busy"], true);
+    s.event(Event::Disconnected, 3);
+    assert_eq!(s.ui.last().unwrap()["busy"], true);
+    s.event(connected(2), 4);
+    sync(&mut s, 2, data());
+    s.requests.clear();
+    s.intent(Intent::Home, 5);
+    assert_eq!(s.ui.last().unwrap()["screen"], "play");
+    assert!(s.requests.is_empty());
+}
+
+#[test]
 fn server_dimensions_drive_snapshots_moves_and_score_maps() {
     for (n, corner) in [(9, "ii"), (13, "mm"), (19, "ss")] {
         let mut s = Session::with_settings(false, Settings::default());
@@ -321,6 +379,9 @@ fn explicit_rating_and_cancel() {
         request[1]["handicap"],
         json!({"condition":"required","value":"disabled"})
     );
+    s.intent(Intent::Home, 0);
+    assert_eq!(s.ui.last().unwrap()["screen"], "queue");
+    assert!(s.requests.is_empty());
     s.intent(Intent::Cancel, 0);
     let cancel = outbound(&mut s);
     assert_eq!(cancel[0], "automatch/cancel");

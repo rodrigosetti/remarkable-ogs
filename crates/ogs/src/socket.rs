@@ -80,6 +80,12 @@ struct Authenticate<'a> {
     client_version: &'static str,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum SocketExit {
+    Reconnect,
+    Logout,
+}
+
 pub(super) struct Connection {
     socket: Socket,
     id: u64,
@@ -144,7 +150,7 @@ impl Connection {
         rx: &mut Receiver<Request>,
         tx: &Sender<Event>,
         game: &mut Option<u64>,
-    ) -> Result<(), Failure> {
+    ) -> Result<SocketExit, Failure> {
         let Self {
             mut socket,
             id,
@@ -167,27 +173,33 @@ impl Connection {
         }
         loop {
             tokio::select! {
-                _ = tx.closed() => return Ok(()),
+                _ = tx.closed() => return Ok(SocketExit::Logout),
                 _ = sleep_until(heartbeat.deadline(game.is_some())) => {
                     let now = Stamp::now();
                     heartbeat.check(now)?;
                     send(&mut socket, ("net/ping", heartbeat.ping(now))).await?;
                 }
                 request = rx.recv() => {
-                    heartbeat.check(Stamp::now())?;
                     match request {
-                        None | Some(Request::Reconnect) => {
+                        None | Some(Request::Logout | Request::Reconnect) => {
                             let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
-                            return Ok(());
+                            return Ok(if matches!(request, Some(Request::Reconnect)) {
+                                SocketExit::Reconnect
+                            } else {
+                                SocketExit::Logout
+                            });
                         }
                         Some(Request::Game(id)) => *game = id,
-                        Some(Request::Send { generation: target, frame }) if target == generation => send(&mut socket, frame).await?,
+                        Some(Request::Send { generation: target, frame }) if target == generation => {
+                            heartbeat.check(Stamp::now())?;
+                            send(&mut socket, frame).await?;
+                        }
                         // Never queue a frame for retransmission on another socket.
                         Some(Request::Send { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
                     }
                 }
                 incoming = next(&mut socket) => {
-                    let Some(frame) = incoming? else { return Ok(()) };
+                    let Some(frame) = incoming? else { return Ok(SocketExit::Reconnect) };
                     let now = Stamp::now();
                     heartbeat.check(now)?;
                     if frame[0] == "net/pong" {
@@ -215,8 +227,7 @@ pub async fn serve(
     generation: u64,
     rx: &mut Receiver<Request>,
     tx: &Sender<Event>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<SocketExit> {
     let connection = Connection::open(socket, jwt, expected_id).await?;
-    connection.pump(generation, rx, tx, &mut None).await?;
-    Ok(())
+    Ok(connection.pump(generation, rx, tx, &mut None).await?)
 }

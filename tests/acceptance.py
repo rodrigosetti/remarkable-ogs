@@ -464,7 +464,8 @@ async def play(clients, engine, record, directory, settings, saved, preference):
         await c.ui("lobby", selected=preference)
     if switched:
         await open_by_id(clients[7], fixture, preference)
-    for c in clients.values():
+    for player, c in clients.items():
+        await c.ui("home", remote=player == 9)
         await c.ui("quit")
     await engine.gtp("quit")
     return dict(moves=len(history), captures=captures, result=result,

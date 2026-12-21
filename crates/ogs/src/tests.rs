@@ -97,10 +97,30 @@ async fn authenticates_before_delivery_and_never_replays_stale_generations() {
     };
     timeout(Duration::from_secs(3), async {
         let (result, ()) = tokio::join!(client, server);
-        result.unwrap();
+        assert_eq!(result.unwrap(), SocketExit::Reconnect);
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn logout_closes_socket_without_requesting_reconnect() {
+    let (socket, mut peer) = pair().await;
+    let (commands, mut rx) = mpsc::channel(1);
+    let (tx, mut events) = mpsc::channel(1);
+    let client = serve(socket, "test", 23, 1, &mut rx, &tx);
+    let server = async {
+        read(&mut peer).await;
+        push(&mut peer, json!([1,{"id":23,"username":"Player"}])).await;
+        assert_eq!(read(&mut peer).await[0], "net/ping");
+        assert!(matches!(events.recv().await, Some(Event::Connected { .. })));
+        commands.send(Request::Logout).await.unwrap();
+        assert!(matches!(peer.next().await, Some(Ok(Message::Close(_)))));
+    };
+    let (exit, ()) = timeout(Duration::from_secs(3), async { tokio::join!(client, server) })
+        .await
+        .unwrap();
+    assert_eq!(exit.unwrap(), SocketExit::Logout);
 }
 
 #[tokio::test]

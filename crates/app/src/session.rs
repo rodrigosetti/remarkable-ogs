@@ -62,6 +62,7 @@ pub enum Intent {
     },
     Reject,
     Lobby,
+    Home,
     Practice,
     Offline,
     StartOffline {
@@ -143,6 +144,7 @@ pub struct Session {
     generation: u64,
     login: bool,
     signing_in: bool,
+    leaving: bool,
     phone: bool,
     saved: bool,
     pairing: Option<Value>,
@@ -182,6 +184,7 @@ impl Session {
             generation: 0,
             login: !local,
             signing_in: false,
+            leaving: false,
             phone,
             saved,
             pairing: None,
@@ -301,6 +304,8 @@ impl Session {
             }
         } else if !self.online && !self.login {
             "Connection lost. The server clock may still be running."
+        } else if self.leaving && offline.is_none() {
+            "Disconnecting from OGS…"
         } else if self.signing_in {
             if self.phone {
                 "Connecting to OGS…"
@@ -356,8 +361,9 @@ impl Session {
             "host":settings.map_or_else(String::new, |s|s.address.ip().to_string()),
             "port":settings.map_or(19190, |s|s.address.port()),
             "options":(screen == "remote").then(|| settings.map(|s|s.options).unwrap_or_default()),
-            "phone":self.phone,"saved":self.saved,"pairing":self.pairing,
-            "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join)),"user":self.name,
+            "phone":self.phone,"saved":self.saved,"pairing":self.pairing,"leaving":self.leaving,
+            "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join))
+                || (screen == "lobby" && self.id.is_some()),"user":self.name,
             "active":self.active.map_or(0, |(id, _)| id),"activeSize":self.active.map(|(_, size)| size.side()),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
             "handicapLeft":game.map_or(0,|g|g.board.handicap_left()),
@@ -454,7 +460,7 @@ impl Session {
                         &self.settings,
                     ));
                 }
-                Login if !self.signing_in => {
+                Login if !self.signing_in && !self.leaving => {
                     self.signing_in = true;
                     self.requests.push(Request::Login);
                 }
@@ -462,7 +468,7 @@ impl Session {
                     self.pairing = None;
                     self.requests.push(Request::CancelLogin);
                 }
-                Forget if self.saved && !self.signing_in => {
+                Forget if self.saved && !self.signing_in && !self.leaving => {
                     self.signing_in = true;
                     self.requests.push(Request::Forget);
                 }
@@ -477,6 +483,21 @@ impl Session {
                 .is_some_and(|g| g.phase == Phase::Finished)
         {
             self.leave();
+            return Ok(());
+        }
+        if matches!(intent, Home)
+            && !self.local
+            && self.id.is_none()
+            && self.search.is_none()
+            && self.pending.is_none()
+        {
+            self.lost();
+            self.login = true;
+            self.leaving = true;
+            self.active = None;
+            self.user = 0;
+            self.name.clear();
+            self.requests.push(Request::Logout);
             return Ok(());
         }
         if !self.online {
@@ -699,6 +720,18 @@ impl Session {
         }
     }
     pub fn event(&mut self, event: Event, now: u64) {
+        // A reconnect may already be in flight. Only the worker's return to
+        // idle can enable another login; local play need not wait for it.
+        if self.leaving {
+            if matches!(event, Event::LoginRequired(_)) {
+                self.leaving = false;
+                (self.phone, self.saved) = goban_ogs::login_options();
+                if self.offline.is_none() {
+                    self.status();
+                }
+            }
+            return;
+        }
         if self.offline.is_some() {
             return;
         }

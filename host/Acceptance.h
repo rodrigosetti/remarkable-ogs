@@ -235,6 +235,20 @@ class Acceptance {
             screen("lobby");
             control("Find rated game", "label");
             selectedSize(cmd["selected"].toInt());
+        } else if (action == "home") {
+            button("Back to main lobby");
+            screen("signin");
+            control("Sign in with OGS", "label");
+            control("Offline game", "label");
+            control("Remote engine", "label");
+            save(view.grabWindow(), "home");
+            const bool remote = cmd["remote"].toBool();
+            button(remote ? "Remote engine" : "Offline game");
+            screen(remote ? "remote" : "offline");
+            view.grabWindow();
+            button("Back");
+            screen("signin");
+            view.grabWindow();
         } else if (action == "find") {
             button(cmd["choice"].toString());
             auto *terms = control("matchTerms", "objectName");
