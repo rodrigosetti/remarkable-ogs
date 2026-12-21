@@ -24,21 +24,45 @@ def check(ok, message):
         raise RuntimeError(message)
 
 
-def point(vertex):
+def point(vertex, size=19):
     vertex = vertex.upper()
     if vertex == "PASS":
         return -1
-    row = 19 - int(vertex[1:])
-    check(0 <= row < 19, f"invalid GTP vertex: {vertex}")
-    return 19 * row + LETTERS.index(vertex[0])
+    check(len(vertex) >= 2 and vertex[0] in LETTERS[:size] and vertex[1:].isascii()
+          and vertex[1:].isdigit(), f"invalid GTP vertex: {vertex}")
+    return from_xy(LETTERS.index(vertex[0]), size - int(vertex[1:]), size)
 
 
-def xy(index):
-    return [-1, -1] if index == -1 else [index % 19, index // 19]
+def from_xy(x, y, size=19):
+    if x == y == -1:
+        return -1
+    check(0 <= x < size and 0 <= y < size, f"coordinate ({x}, {y}) outside {size}×{size} board")
+    return y * size + x
 
 
-def encode(index):
-    return ".." if index == -1 else "".join(chr(97 + n) for n in xy(index))
+def xy(index, size=19):
+    if index == -1:
+        return [-1, -1]
+    check(0 <= index < size * size, f"intersection {index} outside {size}×{size} board")
+    return [index % size, index // size]
+
+
+def gtp_vertex(index, size=19):
+    x, y = xy(index, size)
+    return "PASS" if index == -1 else f"{LETTERS[x]}{size - y}"
+
+
+def encode(index, size=19):
+    return ".." if index == -1 else "".join(chr(97 + n) for n in xy(index, size))
+
+
+def decode(move, size=19):
+    if move == "..":
+        return -1
+    check(len(move) == 2 and move.isascii() and move.islower() and move.isalpha(),
+          f"invalid OGS coordinate: {move}")
+    x, y = (ord(c) - ord("a") for c in move)
+    return from_xy(x, y, size)
 
 
 async def beta_record():
@@ -88,8 +112,15 @@ async def process(*args, **env):
 
 
 class Referee:
-    def __init__(self, child):
+    def __init__(self, child, size=19):
+        check(size in (9, 13, 19), f"unsupported board size: {size}")
         self.child = child
+        self.size = size
+
+    async def setup(self):
+        await self.gtp(f"boardsize {self.size}")
+        await self.gtp("clear_board")
+        await self.gtp("komi 7.5")
 
     async def gtp(self, command):
         self.child.stdin.write((command + "\n").encode())
@@ -98,36 +129,40 @@ class Referee:
         return reply[1:].strip()
 
     async def stones(self):
-        cells = ["0"] * 361
+        cells = ["0"] * (self.size * self.size)
         for n, color in enumerate(("black", "white"), 1):
-            for vertex in (await self.gtp(f"list_stones {color}")).split():
-                cells[point(vertex)] = str(n)
+            for move in (await self.gtp(f"list_stones {color}")).split():
+                cells[point(move, self.size)] = str(n)
         return "".join(cells)
 
     async def final_count(self, cells, dead):
         # GNU Go settles open borders internally for final_score. Its GTP
         # territory lists contain only points empty on the original board.
-        removed = {point(v) for v in dead}
+        check(len(cells) == self.size * self.size, "wrong referee board length")
+        removed = {point(v, self.size) for v in dead}
         rows = {}
         for color, side, komi in [("1", "black", 0), ("2", "white", 7.5)]:
             vertices = await self.gtp(f"final_status_list {side}_territory")
             occupied = {i for i, stone in enumerate(cells) if stone == color}
-            territory = {point(v) for v in vertices.split()} | (removed - occupied)
+            territory = {point(v, self.size) for v in vertices.split()} | (removed - occupied)
             living = occupied - removed
             area = living | territory
             rows[side] = dict(territory=len(territory), stones=len(living), komi=komi,
-                              total=len(area) + komi, scoring_positions="".join(map(encode, sorted(area))))
+                              total=len(area) + komi,
+                              scoring_positions="".join(encode(i, self.size) for i in sorted(area)))
         return rows
 
 
 class Client:
-    def __init__(self, child):
+    def __init__(self, child, size=19):
+        check(size in (9, 13, 19), f"unsupported board size: {size}")
         self.child = child
+        self.size = size
         self.commands = asyncio.Queue()
         self.ws = None
 
     async def ui(self, action, **fields):
-        self.child.stdin.write((json.dumps(dict(action=action, **fields)) + "\n").encode())
+        self.child.stdin.write((json.dumps(dict(action=action, size=self.size, **fields)) + "\n").encode())
         if action != "quit":
             reply = await asyncio.wait_for(self.child.stdout.readline(), 9)
             check(reply == b"ok\n", f"Qt failed {action}: {reply!r}")
@@ -212,8 +247,7 @@ async def play(clients, engine, record, directory):
                 await client.emit("clock", clock)
         return await engine.stones()
 
-    await engine.gtp("boardsize 19")
-    await engine.gtp("komi 7.5")
+    await engine.setup()
     await both(*(c.ui("join") for c in clients.values()))
     await both(*(sync(c) for c in clients.values()))
     last, passes, captures = -1, 0, 0
@@ -234,7 +268,7 @@ async def play(clients, engine, record, directory):
             color = "black" if who == 7 else "white"
             if record:
                 x, y = record["moves"][ply][:2]
-                vertex = "PASS" if x == y == -1 else f"{LETTERS[x]}{19-y}"
+                vertex = gtp_vertex(from_xy(x, y))
             else:
                 vertex = await engine.gtp(f"reg_genmove {color}")
             index = point(vertex)

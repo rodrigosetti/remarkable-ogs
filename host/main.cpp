@@ -193,6 +193,14 @@ int main(int argc, char **argv) {
     if (verify)
         qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
+    if (mode == "board-acceptance") {
+        QQuickView view;
+        view.setInitialProperties({{"size", qEnvironmentVariableIntValue("GOBAN_TEST_SIZE")}});
+        view.setSource(QUrl::fromLocalFile(appDir));
+        require(view.rootObject(), "board acceptance fixture");
+        view.show();
+        return Acceptance(view).run(false);
+    }
     QFile manifest(appDir + "/manifest.json");
     require(manifest.open(QFile::ReadOnly), "manifest");
     auto config = QJsonDocument::fromJson(manifest.readAll()).object();

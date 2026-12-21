@@ -55,50 +55,83 @@ class Acceptance {
         auto *item = control(value, key);
         tap(item->mapToScene(item->boundingRect().center()).toPoint());
     }
-    static QPoint point(int i) { return {54 + 72 * (i % 19), 288 + 72 * (i / 19)}; }
     static bool dark(const QImage &image, QPoint p) { return qGray(image.pixel(p)) < 128; }
-    static int stone(const QImage &image, int i) {
-        const auto p = point(i);
-        // Radius 23 is solid; radius 32 crosses the white stone's black rim.
-        // Both samples miss grid lines, star points and last-move markers.
-        return dark(image, p + QPoint(20, 12)) ? 1 : dark(image, p + QPoint(24, 21)) ? 2 : 0;
-    }
-    static int territory(const QImage &image, int i) {
-        // Sample inside the square corners, off the grid and beyond star points.
-        const auto p = point(i);
-        if (!dark(image, p + QPoint(12, 7)) || !dark(image, p - QPoint(7, 12)))
-            return 0;
-        return dark(image, p) ? 1 : 2;
-    }
-    static void checkCross(const QImage &image, int i, int stoneColor) {
-        // The diagonals extend beyond the 14 px half-width of a territory
-        // square. Both pixels are clear on empty points, including stars.
-        for (int dx : {-15, 15}) {
-            if (dark(image, point(i) + QPoint(dx, 15)) != (stoneColor == 2))
-                throw std::runtime_error(stoneColor ? "missing dead-stone cross" : "cross on empty point");
+    struct Geometry {
+        QQuickItem *item;
+        int size;
+        qreal inset, pitch;
+
+        int count() const { return size * size; }
+        QPoint point(int i, qreal dx = 0, qreal dy = 0) const {
+            if (i < 0 || i >= count())
+                throw std::runtime_error("intersection outside board");
+            // Offsets use the same 72 px reference pitch as Stone.qml.
+            return item->mapToScene({inset + pitch * (i % size + dx / 72),
+                                     inset + pitch * (i / size + dy / 72)}).toPoint();
         }
+        int stone(const QImage &image, int i) const {
+            // Radius 23 is solid; radius 32 crosses the white stone's black rim.
+            // Both samples miss grid lines, stars, last-move dots and crosses.
+            return dark(image, point(i, 20, 12)) ? 1 : dark(image, point(i, 24, 21)) ? 2 : 0;
+        }
+        int territory(const QImage &image, int i) const {
+            // Sample inside the square corners, off the grid and beyond stars.
+            if (!dark(image, point(i, 12, 7)) || !dark(image, point(i, -7, -12)))
+                return 0;
+            return dark(image, point(i)) ? 1 : 2;
+        }
+        void checkCross(const QImage &image, int i, int color, bool dead) const {
+            // Beyond the territory square, inside either stone, on both diagonals.
+            const bool ink = color == 1 ? !dead : color == 2 && dead;
+            for (int dx : {-15, 15}) {
+                if (dark(image, point(i, dx, 15)) != ink)
+                    throw std::runtime_error(dead ? "missing dead-stone cross" : "unexpected dead-stone cross");
+            }
+        }
+        QSet<int> indices(const QString &text) const {
+            QSet<int> result;
+            if (text.size() % 2)
+                throw std::runtime_error("incomplete OGS coordinate");
+            for (int i = 0; i < text.size(); i += 2) {
+                const int x = text[i].unicode() - 'a', y = text[i + 1].unicode() - 'a';
+                if (x < 0 || x >= size || y < 0 || y >= size)
+                    throw std::runtime_error("OGS coordinate outside board");
+                result.insert(y * size + x);
+            }
+            return result;
+        }
+        void checkDimensions(const QImage &image, const QString &cells) const {
+            if (cells.size() != count() || image.size() != QSize(1404, 1872))
+                throw std::runtime_error("board or screenshot dimensions");
+        }
+    };
+    Geometry geometry(int size = 19) const {
+        auto *item = root->findChild<QQuickItem *>("board");
+        if ((size != 9 && size != 13 && size != 19) || !item || item->property("size").toInt() != size)
+            throw std::runtime_error("unexpected rendered board size");
+        return {item, size, item->property("inset").toReal(), item->property("pitch").toReal()};
+    }
+    static int expectedSize(const QJsonObject &cmd) {
+        return cmd.contains("size") ? cmd["size"].toInt() : 19;
     }
     void scoreBoard(const QImage &image, const QJsonObject &cmd) {
+        const auto grid = geometry(expectedSize(cmd));
         const auto cells = cmd["board"].toString();
-        auto indices = [](const QString &text) {
-            QSet<int> result;
-            for (int i = 0; i < text.size(); i += 2)
-                result.insert(text[i].unicode() - 'a' + 19 * (text[i + 1].unicode() - 'a'));
-            return result;
-        };
-        const auto marked = indices(cmd["stones"].toString());
-        const auto black = indices(cmd["black"].toString());
-        const auto white = indices(cmd["white"].toString());
+        grid.checkDimensions(image, cells);
+        const auto marked = grid.indices(cmd["stones"].toString());
+        const auto black = grid.indices(cmd["black"].toString());
+        const auto white = grid.indices(cmd["white"].toString());
         int counts[3] = {};
-        for (int i = 0; i < 361; ++i) {
-            if (stone(image, i) != cells[i].digitValue())
+        for (int i = 0; i < grid.count(); ++i) {
+            const int color = grid.stone(image, i);
+            if (color != cells[i].digitValue())
                 throw std::runtime_error("scoring stones disagree with GNU Go");
-            if (cells[i] != '0') {
-                if (marked.contains(i))
-                    checkCross(image, i, cells[i].digitValue());
-            } else {
-                checkCross(image, i, 0);
-                const int owner = territory(image, i);
+            const bool dead = marked.contains(i);
+            if (dead && !color)
+                throw std::runtime_error("dead-stone proposal marks an empty intersection");
+            grid.checkCross(image, i, color, dead);
+            if (!color) {
+                const int owner = grid.territory(image, i);
                 ++counts[owner];
                 if (cmd.contains("black") && owner != (black.contains(i) ? 1 : white.contains(i) ? 2 : 0))
                     throw std::runtime_error("territory disagrees with expected scoring positions");
@@ -127,16 +160,19 @@ class Acceptance {
                    field("disconnected").toBool() == disconnected && field("busy").toBool() == pending &&
                    field("canPlay").toBool() == mine;
         }, "move count, pending state or playable side");
+        const auto grid = geometry(expectedSize(cmd));
         const auto expected = cmd["stones"].toString();
         const auto image = view.grabWindow();
-        if (expected.size() != 361 || image.size() != QSize(1404, 1872))
-            throw std::runtime_error("board or screenshot dimensions");
-        for (int i = 0; i < 361; ++i) {
-            const int color = stone(image, i);
+        grid.checkDimensions(image, expected);
+        const int last = cmd["last"].toInt(-1);
+        if (last < -1 || last >= grid.count() || (last >= 0 && expected[last] == '0'))
+            throw std::runtime_error("last move is not on a stone");
+        for (int i = 0; i < grid.count(); ++i) {
+            const int color = grid.stone(image, i);
             if (expected[i].digitValue() != color ||
-                (color && dark(image, point(i)) != ((color == 1) != (i == cmd["last"].toInt())))) {
-                qWarning("intersection (%d,%d): expected %d, rendered %d, last=%d", i % 19, i / 19,
-                         expected[i].digitValue(), color, cmd["last"].toInt());
+                (color && dark(image, grid.point(i)) != ((color == 1) != (i == last)))) {
+                qWarning("intersection (%d,%d): expected %d, rendered %d, last=%d", i % grid.size, i / grid.size,
+                         expected[i].digitValue(), color, last);
                 throw std::runtime_error("board pixels or last-move marker disagree with GNU Go");
             }
         }
@@ -202,7 +238,7 @@ class Acceptance {
                 button("Pass");
                 return;
             }
-            tap(point(index));
+            tap(geometry(expectedSize(cmd)).point(index));
             if (root->property("preview").toInt() != index)
                 throw std::runtime_error("preview did not land on target");
             button("Play");

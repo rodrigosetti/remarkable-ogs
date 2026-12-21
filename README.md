@@ -125,6 +125,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | Command | What it runs |
 | --- | --- |
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
+| `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen and board as both colors. Checks rendered stones, undo, scoring, results and remembered strength after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo, then check openings for every HumanSL style. Checks setup choices, engine settings, board pixels, undo, recovery, scoring and resignation. Screenshots: `dist/acceptance-remote/`. |
 | `make acceptance` | Play an entire 19×19 game between two offscreen Qt clients with GNU Go choosing both sides. No OGS traffic. |

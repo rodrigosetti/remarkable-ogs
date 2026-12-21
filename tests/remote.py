@@ -220,8 +220,7 @@ async def main(host, app):
                                    "--chinese-rules", "-r", "23") as child:
             engine = Referee(child)
             check(await engine.gtp("version") == "3.8", "GNU Go 3.8 required")
-            await engine.gtp("boardsize 19")
-            await engine.gtp("komi 7.5")
+            await engine.setup()
             cases = [
                 ("black", "KataGo", ["No"], ["KataGo", "Black", "Normal", "No"],
                  None, (None, 0.5, 0.1, "false")),

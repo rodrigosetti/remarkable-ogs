@@ -58,7 +58,8 @@ void Acceptance::remoteSetup(const QJsonObject &cmd) {
     control(name, "text");
     control("You", "text");
     if (mine == 1 && cmd["openingOnly"].toBool()) {
-        tap(point(288)); // D4, so either random color gets a real engine reply.
+        const auto grid = geometry(expectedSize(cmd));
+        tap(grid.point((grid.size - 4) * grid.size + 3)); // D4
         button("Play");
     }
 }

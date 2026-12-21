@@ -76,13 +76,14 @@ void Acceptance::offline() {
     };
     auto position = [&](const QString &name, int lastColor) {
         const auto image = photo(name);
-        check(dark(image, point(0) + QPoint(36, 0)), "missing board grid");
-        QByteArray cells(361, '0');
-        for (int i = 0; i < 361; ++i) {
-            const int color = stone(image, i);
+        const auto grid = geometry();
+        check(dark(image, grid.point(0, 36, 0)), "missing board grid");
+        QByteArray cells(grid.count(), '0');
+        for (int i = 0; i < grid.count(); ++i) {
+            const int color = grid.stone(image, i);
             cells[i] += color;
             if (lastColor && color)
-                check(dark(image, point(i)) == ((color == 1) != (color == lastColor)),
+                check(dark(image, grid.point(i)) == ((color == 1) != (color == lastColor)),
                       "wrong last-move marker");
         }
         return cells;
@@ -136,14 +137,15 @@ void Acceptance::offline() {
         visibleText(counted, total);
         visibleText(counted, control("blackTotal", "objectName"));
         const int group = cells.indexOf('2');
+        const auto grid = geometry();
         int empty = 0;
-        while (empty < 361 && (cells[empty] != '0' || territory(counted, empty) != 2))
+        while (empty < grid.count() && (cells[empty] != '0' || grid.territory(counted, empty) != 2))
             ++empty;
-        check(group >= 0 && empty < 361 && cells.count('2') == ply / 2 - 1,
+        check(group >= 0 && empty < grid.count() && cells.count('2') == ply / 2 - 1,
               "expected consecutive passes after GNU Go replies");
         auto toggle = [&](int i) {
             const auto before = field("proposal").toString();
-            tap(point(i));
+            tap(grid.point(i));
             until([&] { return field("proposal").toString() != before; }, "scoring mark not toggled");
         };
         const auto proposal = field("proposal").toString();
@@ -151,9 +153,9 @@ void Acceptance::offline() {
         check(points() == before - 1, "excluding territory did not reduce White's total");
         toggle(group);
         const auto marked = photo("marked");
-        checkCross(marked, group, 2);
-        checkCross(marked, empty, 0);
-        check(!territory(marked, empty), "excluded intersection still shows territory");
+        grid.checkCross(marked, group, 2, true);
+        grid.checkCross(marked, empty, 0, false);
+        check(!grid.territory(marked, empty), "excluded intersection still shows territory");
         toggle(empty);
         toggle(group);
         check(field("proposal").toString() == proposal, "original score proposal not restored");
@@ -164,7 +166,7 @@ void Acceptance::offline() {
         check(field("canPlay").toBool() && field("proposal").toString().isEmpty() &&
                   position("resumed", 0) == cells,
               "resuming changed the position or retained scoring marks");
-        check(!territory(view.grabWindow(), empty) && !find(root, "objectName", "whiteTotal"),
+        check(!grid.territory(view.grabWindow(), empty) && !find(root, "objectName", "whiteTotal"),
               "resuming retained territory or score");
         passToScoring();
         button("Accept score");

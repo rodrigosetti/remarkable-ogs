@@ -7,6 +7,12 @@ if [[ $1 = verify ]]; then build=.work/verify; fi
 mkdir -p "$build"
 (cd "$build"; "$qmake" ../../host/host.pro "${flags[@]}"; make -j4) >"$build/build.log" 2>&1 || { tail -40 "$build/build.log"; exit 1; }
 if [[ $1 = verify ]]; then exec "$build/goban-host" verify "$2"; fi
+if [[ $1 = board-acceptance ]]; then
+    export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1
+    export GOBAN_TEST_DIR=dist/acceptance-board
+    mkdir -p "$GOBAN_TEST_DIR"
+    exec python3 -B tests/acceptance_board.py "$build/goban-host"
+fi
 if [[ $1 = acceptance || $1 = acceptance-beta || $1 = offline-acceptance || $1 = remote-acceptance ]]; then
     export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1
     unset OGS_CLIENT_ID
