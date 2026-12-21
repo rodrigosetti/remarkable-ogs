@@ -1,5 +1,5 @@
 use crate::{
-    game::{FIXTURE, Phase},
+    game::{FIXTURE, Game, Phase, Speed},
     offline::Settings,
     session::{Intent, Session},
 };
@@ -263,6 +263,9 @@ fn discovery_and_join_reject_ineligible_games() {
         json!({"players":{"black":{"id":7},"white":{"id":9,"bot":true}}}),
         json!({"players":{"black":{"id":8},"white":{"id":9}}}),
         json!({"time_control":{"speed":"rapid"}}),
+        json!({"time_control":{"speed":"blitz","system":"fischer"}}),
+        json!({"time_control":{"speed":"correspondence","system":"none"}}),
+        json!({"time_control":{"speed":"live","system":"none"}}),
         json!({"time_control":{"speed":"live","system":"canadian"}}),
         json!({"time_control":{"speed":"live","system":"absolute","total_time":600}}),
         json!({"rules":"nz"}),
@@ -275,9 +278,15 @@ fn discovery_and_join_reject_ineligible_games() {
         d.as_object_mut()
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
-        if ["width", "bot_game", "rengo", "time_per_move"]
-            .iter()
-            .any(|key| patch.get(key).is_some())
+        if [
+            "width",
+            "bot_game",
+            "rengo",
+            "time_per_move",
+            "time_control",
+        ]
+        .iter()
+        .any(|key| patch.get(key).is_some())
         {
             s.event(event(1, json!(["active_game", d])), 0);
             assert_eq!(s.ui.last().unwrap()["active"], 0, "{patch}");
@@ -288,6 +297,36 @@ fn discovery_and_join_reject_ineligible_games() {
         assert!(s.game.is_none());
     }
 }
+
+#[test]
+fn automatch_cannot_open_non_live_positions() {
+    for speed in ["blitz", "rapid", "correspondence", "unknown"] {
+        let mut s = Session::with_settings(false, Settings::default());
+        s.event(connected(1), 0);
+        s.requests.clear();
+        s.intent(
+            Intent::Find {
+                rated: true,
+                size: BoardSize::Nine,
+            },
+            0,
+        );
+        let find = outbound(&mut s);
+        let start = json!({"uuid":find[1]["uuid"],"game_id":42});
+        s.event(event(1, json!(["automatch/start", start])), 0);
+        assert_eq!(outbound(&mut s)[0], "game/connect");
+        let mut d = data();
+        d["time_control"]["speed"] = json!(speed);
+        sync(&mut s, 1, d);
+        let status = s.ui.last().unwrap();
+        assert_eq!(status["screen"], "lobby");
+        assert_eq!(status["canPlay"], false);
+        assert_eq!(status["size"], 9);
+        assert!(!s.ui.iter().any(|m| m["kind"] == "board"));
+    }
+}
+
+mod correspondence;
 
 #[test]
 fn resume_chinese_fischer_with_five_free_placements() {
@@ -848,7 +887,7 @@ fn zero_territory_does_not_paint_excluded_points_in_a_legacy_score_map() {
         "black":{"total":0,"territory":0,"scoring_positions":"aass"},
         "white":{"total":6.5,"territory":0,"scoring_positions":""}
     });
-    let game = crate::game::Game::new(&d, 7, 0, 0).unwrap();
+    let game = Game::new(&d, 7, Speed::Live, 0, 0).unwrap();
     let score = json!(game.score);
     assert_eq!(score["markers"][0], 0);
     assert_eq!(score["markers"][360], 0);
@@ -865,7 +904,7 @@ fn area_scoring_includes_komi_and_handicap_compensation() {
         d["handicap"] = json!(3);
         d["free_handicap_placement"] = json!(false);
         d["komi"] = json!(0.5);
-        let game = crate::game::Game::new(&d, 7, 0, 0).unwrap();
+        let game = Game::new(&d, 7, Speed::Live, 0, 0).unwrap();
         let score = json!(game.score);
         assert_eq!(score["rows"][0]["total"], 3.0);
         assert_eq!(score["rows"][1]["total"], 1.5 + adjustment as f64);

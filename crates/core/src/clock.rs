@@ -245,14 +245,16 @@ struct Pause {
 }
 
 impl Pause {
-    fn from_wire(clock: &Value, server_ms: i64) -> Result<Option<Self>, String> {
+    fn from_wire(clock: &Value, game: &Value, server_ms: i64) -> Result<Option<Self>, String> {
         let update = &clock["pause"];
         let paused = update["paused"]
             .as_bool()
-            .or_else(|| clock["paused"].as_bool());
+            .or_else(|| clock["paused"].as_bool())
+            .or_else(|| game["paused"].as_bool());
         let control = update
             .get("pause_control")
-            .unwrap_or(&clock["pause_control"]);
+            .or_else(|| clock.get("pause_control"))
+            .unwrap_or(&game["pause_control"]);
         let mut reasons = Vec::new();
         if paused != Some(false) && !control.is_null() {
             for (key, value) in control.as_object().ok_or("Invalid pause control")? {
@@ -280,6 +282,7 @@ impl Pause {
         let since = update["paused_since"]
             .as_i64()
             .or_else(|| clock["paused_since"].as_i64())
+            .or_else(|| game["paused_since"].as_i64())
             .filter(|&t| t > 0);
         if reasons.is_empty() {
             // Explicit resume wins over stale timestamps and old controls.
@@ -315,6 +318,27 @@ impl Clock {
     pub fn from_wire(
         clock: &Value,
         tc: &Value,
+        server_ms: i64,
+        mono_ms: u64,
+    ) -> Result<Self, String> {
+        Self::parse(clock, tc, &Value::Null, server_ms, mono_ms)
+    }
+
+    /// Full gamedata may carry pause control alongside the clock, even when untimed.
+    pub fn from_game(game: &Value, server_ms: i64, mono_ms: u64) -> Result<Self, String> {
+        Self::parse(
+            &game["clock"],
+            &game["time_control"],
+            game,
+            server_ms,
+            mono_ms,
+        )
+    }
+
+    fn parse(
+        clock: &Value,
+        tc: &Value,
+        game: &Value,
         server_ms: i64,
         mono_ms: u64,
     ) -> Result<Self, String> {
@@ -355,7 +379,7 @@ impl Clock {
             current,
             timing,
             compact,
-            pause: Pause::from_wire(clock, server_ms)?,
+            pause: Pause::from_wire(clock, game, server_ms)?,
             start: clock["start_mode"] == true,
             expiration: clock["expiration"].as_i64(),
             last_move,

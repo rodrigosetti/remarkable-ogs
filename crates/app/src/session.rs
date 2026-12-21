@@ -1,4 +1,4 @@
-use crate::game::{FIXTURE, Game, Phase};
+use crate::game::{FIXTURE, Game, Phase, Speed};
 use crate::offline::{Offline, Opponent, Settings};
 use goban_core::BoardSize;
 use goban_ogs::{Event, Request};
@@ -208,7 +208,7 @@ impl Session {
     fn practice(&mut self, now: u64) {
         self.id = Some(42);
         let data = serde_json::from_str(FIXTURE).expect("bundled game");
-        self.load(&data, now).expect("valid fixture");
+        self.load(&data, Speed::Live, now).expect("valid fixture");
     }
     fn server_ms(&self, now: u64) -> i64 {
         if self.local {
@@ -290,6 +290,9 @@ impl Session {
         } else {
             "Connected".to_string()
         };
+        let playing = game.filter(|g| g.phase == Phase::Play);
+        let awaiting_turn = playing.is_some_and(Game::awaiting_turn);
+        let system = game.and_then(Game::system);
         let note = if thinking {
             if offline.is_some_and(|o| o.recovering) {
                 "Reconnecting and restoring moves…"
@@ -303,7 +306,11 @@ impl Session {
                 "GNU Go is thinking…"
             }
         } else if !self.online && !self.login {
-            "Connection lost. The server clock may still be running."
+            if system == Some("none") {
+                "Connection lost. Waiting for OGS to confirm the position."
+            } else {
+                "Connection lost. The server clock may still be running."
+            }
         } else if self.leaving && offline.is_none() {
             "Disconnecting from OGS…"
         } else if self.signing_in {
@@ -332,8 +339,10 @@ impl Session {
                     "Tap stones to mark dead groups. Tap empty points to exclude or restore territory."
                 }
                 Phase::Scoring => "Tap stones to mark dead groups. Accept only if you agree.",
-                Phase::Play if g.paused => "Clock paused on OGS",
-                Phase::Play if g.start => "Waiting for the opening move · start countdown",
+                Phase::Play if awaiting_turn => "Waiting for the matching move or clock from OGS.",
+                Phase::Play if g.clock.as_ref().is_some_and(|c| c.starting()) => {
+                    "Waiting for the opening move · start countdown"
+                }
                 _ => "",
             }
         } else {
@@ -355,9 +364,9 @@ impl Session {
         } else {
             self.quick_match_size.side()
         };
-        self.ui.push(json!({"kind":"status","screen":screen,"local":local,"online":self.online,"connection":connection,"note":note,
+        let mut status = json!({"kind":"status","screen":screen,"local":local,"online":self.online,"connection":connection,"note":note,
             "size":size,"searchSizes":self.search.as_ref().map(|s| &s.sizes),
-            "untimed":offline.is_some(),"level":level,"remote":remote,"disconnected":disconnected,
+            "untimed":offline.is_some() || system == Some("none"),"level":level,"remote":remote,"disconnected":disconnected,
             "host":settings.map_or_else(String::new, |s|s.address.ip().to_string()),
             "port":settings.map_or(19190, |s|s.address.port()),
             "options":(screen == "remote").then(|| settings.map(|s|s.options).unwrap_or_default()),
@@ -373,7 +382,19 @@ impl Session {
             "black":game.map_or("",|g|g.names[0].as_str()),"white":game.map_or("",|g|g.names[1].as_str()),
             "canPlay":self.can_play(),"canAct":self.can_act(),"accepted":game.is_some_and(|g|g.accepted[mine as usize-1]),
             "score":game.and_then(|g|g.score.as_ref()),
-            "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())}));
+            "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())});
+        if let Some(g) = game.filter(|g| g.clock.is_some()) {
+            status["clockSystem"] = json!(system);
+            status["increment"] = json!(g.increment());
+            status["correspondence"] = json!(g.speed == Some(Speed::Correspondence));
+            status["clockUncertain"] =
+                json!(!self.online || self.op() == Some(Operation::Join) || awaiting_turn);
+            if let Some((reason, locked)) = playing.and_then(Game::pause) {
+                status["pause"] = json!(reason);
+                status["playLocked"] = json!(locked);
+            }
+        }
+        self.ui.push(status);
     }
     fn send(&mut self, frame: Value) {
         self.requests.push(Request::Send {
@@ -676,8 +697,8 @@ impl Session {
         Ok(())
     }
 
-    fn load(&mut self, data: &Value, now: u64) -> Result<(), String> {
-        let mut game = Game::new(data, self.user, self.server_ms(now), now)?;
+    pub(super) fn load(&mut self, data: &Value, speed: Speed, now: u64) -> Result<(), String> {
+        let mut game = Game::new(data, self.user, speed, self.server_ms(now), now)?;
         if self.op() != Some(Operation::Join)
             && let Some(old) = &self.game
             && old.board.history().len() > game.board.history().len()
@@ -839,9 +860,15 @@ impl Session {
                 else {
                     return Ok(false);
                 };
+                let tc = &data["time_control"];
                 if data["height"] != size.side()
                     || data["bot_game"] == true
                     || data["rengo"] == true
+                    || data.get("speed").is_some_and(|speed| speed != "live")
+                    || tc.get("speed").is_some_and(|speed| speed != "live")
+                    || tc
+                        .get("system")
+                        .is_some_and(|s| s != "byoyomi" && s != "fischer")
                     || data["time_per_move"].as_f64().is_some_and(|t| t >= 3600.)
                 {
                     return Ok(false);
@@ -891,7 +918,14 @@ impl Session {
                     return Ok(true);
                 }
                 if kind == "gamedata" {
-                    if let Err(error) = self.load(data, now) {
+                    // Manual and automatch joins are live-only. A replacement must
+                    // retain the original mode, including after undo or reconnect.
+                    let speed = self
+                        .game
+                        .as_ref()
+                        .and_then(|g| g.speed)
+                        .unwrap_or(Speed::Live);
+                    if let Err(error) = self.load(data, speed, now) {
                         self.leave();
                         self.note = format!("Game #{id}: {error}. Check the game on OGS.");
                     }

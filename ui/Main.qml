@@ -62,7 +62,8 @@ Rectangle {
                 font.pixelSize: 32; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
                 font.bold: true; color: 'white'; textFormat: Text.PlainText; elide: Text.ElideRight
                 text: session.connection + '   /   ' + (screen === 'scoring' ? 'SCORING' : screen === 'result' ? 'RESULT' :
-                      (session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) +
+                      (session.playLocked ? 'PLAY LOCKED' : session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) +
+                      (session.pause ? '   /   Paused: ' + session.pause : '') +
                       (screen === 'play' && session.opponentPassed ? '   /   OPPONENT PASSED' : '') + '   /   ' +
                       (session.handicapLeft ? 'Handicap stones left: ' + session.handicapLeft :
                        session.moveNo === 1 ? '1 move' : session.moveNo + ' moves') +
@@ -72,9 +73,10 @@ Rectangle {
                 id: topClock; x: 48; y: 66
                 side: 3 - session.mine; player: side === 1 ? session.black : session.white
                 clock: side === 1 ? root.black : root.white
-                untimed: !!session.untimed
+                hideClock: !!session.untimed && !!session.local
+                system: session.clockSystem || ''; increment: session.increment || ''
                 score: session.score
-                turn: session.turn === side && screen === 'play'; uncertain: !session.online && screen !== 'result'
+                turn: session.turn === side && screen === 'play'; uncertain: !!session.clockUncertain && screen !== 'result'
             }
             Text {
                 x: 48; y: 183; width: 1308; height: 48
@@ -101,9 +103,10 @@ Rectangle {
                 id: bottomClock; x: 48; y: 1638
                 side: session.mine; player: side === 1 ? session.black : session.white
                 clock: side === 1 ? root.black : root.white
-                untimed: !!session.untimed
+                hideClock: !!session.untimed && !!session.local
+                system: session.clockSystem || ''; increment: session.increment || ''
                 score: session.score
-                turn: session.turn === side && screen === 'play'; uncertain: !session.online && screen !== 'result'
+                turn: session.turn === side && screen === 'play'; uncertain: !!session.clockUncertain && screen !== 'result'
             }
             Row {
                 id: recovery

@@ -1,5 +1,5 @@
 use crate::score::{Score, Scoring};
-use goban_core::{Board, BoardSize, Clock, Display, duration};
+use goban_core::{Board, BoardSize, Clock, Display, PauseReason, duration};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -10,6 +10,32 @@ pub enum Phase {
     Play,
     Scoring,
     Finished,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Speed {
+    Live,
+    Correspondence,
+}
+
+impl Speed {
+    fn parse(tc: &Value) -> Result<Self, String> {
+        match tc["speed"].as_str() {
+            Some("live") if matches!(tc["system"].as_str(), Some("fischer" | "byoyomi")) => {
+                Ok(Self::Live)
+            }
+            Some("live") => Err("Choose live byo-yomi or Fischer".into()),
+            Some("correspondence") => Ok(Self::Correspondence),
+            _ => Err("Unsupported game speed".into()),
+        }
+    }
+}
+
+fn check_clock_players(wire: &Value, ids: [u64; 2]) -> Result<(), String> {
+    if !wire.is_null() && (wire["black_player_id"] != ids[0] || wire["white_player_id"] != ids[1]) {
+        return Err("Clock players do not match this game".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -26,8 +52,7 @@ pub struct Game {
     pub terms: String,
     pub result: String,
     pub clock: Option<Clock>,
-    pub start: bool,
-    pub paused: bool,
+    pub speed: Option<Speed>,
     pub accepted: [bool; 2],
     pub proposal: String,
     removed: BTreeSet<usize>,
@@ -37,7 +62,7 @@ pub struct Game {
     pub undo: Option<UndoRequest>,
     loaded_moves: usize,
     tc: Value,
-    last_stamp: i64,
+    last_stamp: Option<i64>,
     shown: [Option<Display>; 2],
 }
 
@@ -60,8 +85,7 @@ impl Game {
             terms: format!("{rules}  /  Untimed  /  Komi {}", crate::gtp::KOMI),
             result: String::new(),
             clock: None,
-            start: false,
-            paused: false,
+            speed: None,
             accepted: [false; 2],
             proposal: String::new(),
             removed: BTreeSet::new(),
@@ -75,32 +99,73 @@ impl Game {
             undo: None,
             loaded_moves: usize::from(mine == 2),
             tc: Value::Null,
-            last_stamp: 0,
+            last_stamp: None,
             shown: [None, None],
         }
     }
 
-    pub fn my_turn(&self) -> bool {
-        self.phase == Phase::Play
-            && !self.paused
-            && self.undo.is_none()
-            && self.board.turn() == self.mine
+    pub fn system(&self) -> Option<&str> {
+        self.tc["system"].as_str()
     }
 
-    pub fn new(data: &Value, user: u64, server: i64, now: u64) -> Result<Self, String> {
+    pub fn increment(&self) -> Option<String> {
+        self.tc["time_increment"].as_u64().map(duration)
+    }
+
+    // A blocking reason takes precedence over any number of ordinary pauses.
+    pub fn pause(&self) -> Option<(&'static str, bool)> {
+        use PauseReason::*;
+        let mut ordinary = None;
+        for reason in self.clock.as_ref()?.pause_reasons() {
+            ordinary = Some(match reason {
+                Weekend => "Weekend",
+                Vacation(_) => "Vacation",
+                Player(_) => "Player",
+                Moderator(_) => return Some(("Moderator", true)),
+                Server | System => return Some(("System", true)),
+                StoneRemoval => return Some(("Stone removal", true)),
+                Unknown => return Some(("Unknown", true)),
+            });
+        }
+        ordinary.map(|label| (label, self.speed != Some(Speed::Correspondence)))
+    }
+
+    pub fn awaiting_turn(&self) -> bool {
+        // A clock can precede its move broadcast. Never play on the old board.
+        self.clock
+            .as_ref()
+            .is_some_and(|c| c.turn() != 0 && c.turn() != self.board.turn())
+    }
+
+    pub fn my_turn(&self) -> bool {
+        self.phase == Phase::Play
+            && self.undo.is_none()
+            && self.board.turn() == self.mine
+            && !self.awaiting_turn()
+            && !self.pause().is_some_and(|(_, locked)| locked)
+    }
+
+    pub fn new(
+        data: &Value,
+        user: u64,
+        expected: Speed,
+        server: i64,
+        now: u64,
+    ) -> Result<Self, String> {
+        let tc = &data["time_control"];
+        let speed = Speed::parse(tc)?;
+        if speed != expected {
+            return Err("Game speed does not match the selected mode".into());
+        }
         let board = Board::from_data(data)?;
         let players = &data["players"];
-        let tc = &data["time_control"];
-        if tc["speed"] != "live" {
-            return Err(format!(
-                "Only live games are supported, not {}",
-                tc["speed"].as_str().unwrap_or("unspecified speed")
-            ));
-        }
         let ids = ["black", "white"].map(|k| players[k]["id"].as_u64().unwrap_or(0));
+        if ids.contains(&0) || ids[0] == ids[1] {
+            return Err("Expected two distinct players".into());
+        }
         let mine = ids
             .iter()
-            .position(|&id| id == user && user != 0)
+            .position(|&id| id == user)
             .ok_or("You are not a player in this game")? as u8
             + 1;
         if ["black", "white"]
@@ -118,33 +183,42 @@ impl Game {
             None => return Err("Missing rating status".into()),
         };
         let wire = &data["clock"];
-        let clock = Clock::from_wire(wire, tc, server, now)?;
+        check_clock_players(wire, ids)?;
+        let clock = Clock::from_game(data, server, now)?;
         let rules = match data["rules"].as_str() {
             Some("aga") => "AGA",
             Some("chinese") => "Chinese",
             _ => "Japanese",
         };
-        let timing = if tc["system"] == "fischer" {
-            let term = |key: &str| duration(tc[key].as_u64().expect("validated Fischer duration"));
-            format!(
+        let term = |key: &str| duration(tc[key].as_u64().expect("validated clock duration"));
+        let timing = match tc["system"].as_str() {
+            Some("fischer") => format!(
                 "Fischer {} + {} (max {})",
                 term("initial_time"),
                 term("time_increment"),
                 term("max_time")
-            )
-        } else if tc["system"] == "byoyomi" {
-            format!(
-                "{}s + {} × {}s",
-                tc["main_time"], tc["periods"], tc["period_time"]
-            )
-        } else {
-            return Err("Choose live byo-yomi or Fischer".into());
+            ),
+            Some("byoyomi") => format!(
+                "{} + {} × {}",
+                term("main_time"),
+                tc["periods"],
+                term("period_time")
+            ),
+            Some("simple") => format!("{} per move", term("per_move")),
+            Some("absolute") => format!("Absolute {}", term("total_time")),
+            Some("canadian") => format!(
+                "Canadian {} + {} stones / {}",
+                term("main_time"),
+                tc["stones_per_period"],
+                term("period_time")
+            ),
+            Some("none") => "Untimed".into(),
+            _ => return Err("Unsupported clock".into()),
         };
         let terms = format!(
             "{rating}  /  {rules}  /  {timing}  /  H{}  /  Komi {}",
             data["handicap"], data["komi"]
         );
-        let start = clock.starting();
         let phase = match data["phase"].as_str() {
             Some("play") => Phase::Play,
             Some("stone removal") => Phase::Scoring,
@@ -166,10 +240,9 @@ impl Game {
             phase,
             ids,
             tc: tc.clone(),
-            start,
-            paused: !clock.pause_reasons().is_empty(),
+            speed: Some(speed),
             clock: Some(clock),
-            last_stamp: wire["last_move"].as_i64().unwrap_or_default(),
+            last_stamp: wire["last_move"].as_i64(),
             shown: [None, None],
             accepted,
             proposal,
@@ -361,15 +434,13 @@ impl Game {
     }
 
     pub fn update_clock(&mut self, wire: &Value, server: i64, now: u64) -> Result<(), String> {
-        let stamp = wire["last_move"].as_i64().ok_or("Missing last move")?;
-        if stamp < self.last_stamp {
+        let stamp = wire["last_move"].as_i64();
+        if stamp.is_some() && stamp < self.last_stamp {
             return Ok(());
         }
-        let clock = Clock::from_wire(wire, &self.tc, server, now)?;
-        self.last_stamp = stamp;
-        self.start = clock.starting();
-        self.paused = !clock.pause_reasons().is_empty();
-        self.clock = Some(clock);
+        check_clock_players(wire, self.ids)?;
+        self.clock = Some(Clock::from_wire(wire, &self.tc, server, now)?);
+        self.last_stamp = stamp.or(self.last_stamp);
         Ok(())
     }
 
@@ -384,12 +455,11 @@ impl Game {
     }
 
     pub fn tick(&mut self, now: u64, ui: &mut Vec<Value>) {
-        if self.start {
-            self.emit_clock(self.board.turn(), now, ui);
-        } else if let Some(clock) = &self.clock
-            && clock.active() != 0
+        if let Some(clock) = &self.clock
+            && clock.turn() != 0
+            && (clock.starting() || clock.active() != 0)
         {
-            self.emit_clock(clock.active(), now, ui);
+            self.emit_clock(clock.turn(), now, ui);
         }
     }
 
@@ -432,7 +502,6 @@ impl Game {
         {
             clock.played(self.board.turn(), now);
         }
-        self.start = false;
         self.sync_clocks(now, ui);
         Ok(())
     }

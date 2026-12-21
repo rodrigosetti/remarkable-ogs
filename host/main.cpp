@@ -195,14 +195,17 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
                     header->property("text").toString().contains("YOUR TURN   /   OPPONENT PASSED"),
                 "unclipped opponent pass notice");
     };
+    auto receive = [root](const QVariantMap &msg) {
+        require(QMetaObject::invokeMethod(root, "receive", Q_ARG(QVariant, QVariant(msg))),
+                "deliver local status or clock fixture");
+    };
     for (const auto *connection : {"Offline", "Remote engine", "Connected · #18446744073709551615"}) {
         const QVariantMap status{{"kind", "status"}, {"screen", "play"}, {"connection", connection},
                                  {"mine", 1}, {"turn", 1}, {"moveNo", 218}, {"opponentPassed", true},
                                  {"canPlay", true}, {"canAct", true}, {"online", true},
                                  {"black", "You"}, {"white", "Opponent"}, {"terms", ""},
                                  {"local", false}, {"result", ""}};
-        require(QMetaObject::invokeMethod(root, "receive", Q_ARG(QVariant, QVariant(status))),
-                "deliver local opponent pass fixture");
+        receive(status);
         settle(60);
         notice();
     }
@@ -214,6 +217,55 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     click(825, 1800);
     require(read("preview") == -1, "cancel after opponent pass");
     notice();
+    QVariantMap status{{"kind", "status"}, {"screen", "play"}, {"connection", "Connected · #42"},
+                       {"result", ""}, {"correspondence", true},
+                       {"mine", 2}, {"turn", 2}, {"moveNo", 40}, {"local", false}, {"online", true},
+                       {"canPlay", true}, {"canAct", true}, {"clockSystem", "fischer"},
+                       {"increment", "1d"}, {"white", "An exceptionally long player name"},
+                       {"black", "Opponent"},
+                       {"terms", "Rated  /  AGA  /  Fischer 3d + 1d (max 7d)  /  H0  /  Komi 7.5"}};
+    auto clocks = [&](QString name, QString text, QString detail) {
+        const bool canadian = status["clockSystem"] == "canadian";
+        const QVariantMap face{{"text", text}, {"overtime", canadian}, {"moves_left", 12}};
+        for (int color : {1, 2})
+            receive({{"kind", "clock"}, {"color", color}, {"value", face}});
+        receive(status);
+        settle(60);
+        require(!header->property("truncated").toBool() &&
+                    header->property("text").toString().contains(status.value("pause").toString()),
+                "visible pause reason");
+        auto check = [root](QString object, QString expected) {
+            const auto labels = root->findChildren<QQuickItem *>(object);
+            require(labels.size() == 2, "both player panels");
+            for (auto *label : labels)
+                require(label->isVisible() && label->property("text").toString() == expected &&
+                            label->property("paintedWidth").toReal() <= label->width() &&
+                            label->property("paintedHeight").toReal() <= label->height(),
+                        "unclipped clock label");
+        };
+        check("clockDetail", detail);
+        check("clockDigits", (status.value("clockUncertain").toBool() ? "? " : "") + text);
+        photo(name);
+    };
+    clocks("daily", "2d 14h", "FISCHER\n+1d");
+    status["pause"] = "Vacation";
+    clocks("paused", "2d 14h", "FISCHER\n+1d");
+    status.remove("pause");
+    status["clockSystem"] = "canadian";
+    status["terms"] = "Unrated  /  Chinese  /  Canadian 3d + 12 stones / 180d  /  H0  /  Komi 7.5";
+    status["online"] = status["canPlay"] = status["canAct"] = false;
+    status["connection"] = "Reconnecting";
+    status["clockUncertain"] = true;
+    status["note"] = "Connection lost. The server clock may still be running.";
+    clocks("daily-reconnect", "123d 14h", "CANADIAN\n12 stones");
+    status["clockSystem"] = "none";
+    status["untimed"] = true;
+    status["terms"] = "Unrated  /  Japanese  /  Untimed  /  H0  /  Komi 6.5";
+    status["online"] = status["canPlay"] = status["canAct"] = true;
+    status["connection"] = "Connected · #42";
+    status["clockUncertain"] = false;
+    status.remove("note");
+    clocks("untimed", "Untimed", "");
     qInfo("UI passed: corners at 1:1 and 1:2, drag, capture, undo, overtime, reconnect, scoring, result, "
           "lobby, unclipped opponent pass notice through preview and cancellation");
 }
@@ -260,7 +312,9 @@ int main(int argc, char **argv) {
         QObject::connect(endpoint, &Endpoint::messageReceived, &view, [&view, &assertion] {
             const auto session = view.rootObject()->property("session").value<QJSValue>();
             const auto screen = session.property("screen").toString();
-            assertion.set(!session.property("local").toBool() && (screen == "play" || screen == "scoring"));
+            assertion.set(!session.property("local").toBool() &&
+                      !session.property("correspondence").toBool() &&
+                      (screen == "play" || screen == "scoring"));
         });
     }
 #endif
