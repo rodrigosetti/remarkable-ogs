@@ -89,37 +89,55 @@ Item {
             compare(requests.signalArguments[2][0].size, 19)
         }
 
-        function test_ratingRequiresTwoDifferentControls() {
-            lobby.session = {screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',note:'',busy:false,
-                             active:42,activeSize:9,size:13}
+        function test_findRated_data() {
+            return [
+                {tag:'9×9', size:9, initial:3, cap:30, main:5},
+                {tag:'13×13', size:13, initial:5, cap:30, main:10},
+                {tag:'19×19', size:19, initial:10, cap:60, main:20}
+            ]
+        }
+
+        function test_findRated(row) {
+            const saved = {screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',note:'',busy:false,
+                           active:42,activeSize:9,size:13}
+            lobby.session = Object.assign({}, saved, {screen:'signin'})
+            lobby.session = saved
             waitForRendering(lobby)
-            const select = findChild(lobby, 'selectRated')
-            const confirm = findChild(lobby, 'confirmRated')
+            const find = findChild(lobby, 'findRated')
             const selector = findChild(lobby, 'matchBoardSize')
             compare(selector.selected, 13)
-            const terms = findChild(lobby, 'matchTerms')
-            verify(terms.text.includes('5 min + 10 s per move (30 min cap)'))
-            verify(terms.text.includes('10 min + 5 × 30 s'))
-            const bottom = confirm.mapToItem(lobby, confirm.width, confirm.height)
-            verify(bottom.x <= lobby.width && bottom.y <= lobby.height)
-            mouseClick(confirm)
-            mouseClick(select)
-            mouseClick(select)
-            compare(requests.count,0)
-            mouseClick(select)
+            compare(requests.count, 0)
             mouseClick(selector.children.filter(item => item.label === '19×19')[0])
-            verify(!confirm.enabled)
-            verify(terms.text.includes('10 min + 10 s per move (60 min cap)'))
-            verify(terms.text.includes('20 min + 5 × 30 s'))
-            mouseClick(selector.children.filter(item => item.label === '9×9')[0])
-            verify(terms.text.includes('3 min + 10 s per move (30 min cap)'))
-            verify(terms.text.includes('5 min + 5 × 30 s'))
-            mouseClick(select)
-            compare(confirm.label, 'Confirm rated 9×9')
-            mouseClick(confirm)
-            compare(requests.count,1)
-            compare(requests.signalArguments[0][0], {action:'find',rated:true,size:9})
-            verify(!confirm.enabled)
+            mouseClick(selector.children.filter(item => item.label === row.tag)[0])
+            compare(selector.selected, row.size)
+            compare(requests.count, 0)
+            const terms = findChild(lobby, 'matchTerms')
+            verify(terms.text.includes(row.initial + ' min + 10 s per move (' + row.cap + ' min cap)'))
+            verify(terms.text.includes(row.main + ' min + 5 × 30 s'))
+            compare(find.label, 'Find rated game')
+            const bottom = find.mapToItem(lobby, find.width, find.height)
+            verify(bottom.x <= lobby.width && bottom.y <= lobby.height)
+
+            lobby.session = Object.assign({}, saved, {online:false})
+            verify(!find.enabled)
+            mouseClick(find)
+            lobby.session = Object.assign({}, saved, {busy:true})
+            verify(!find.enabled)
+            mouseClick(find)
+            compare(requests.count, 0)
+
+            lobby.session = saved
+            mouseClick(find)
+            compare(requests.count, 1)
+            compare(requests.signalArguments[0][0], {action:'find',rated:true,size:row.size})
+
+            lobby.session = Object.assign({}, saved, {screen:'queue', searchSizes:[row.size]})
+            verify(!find.visible)
+            const cancel = findChild(lobby, 'cancelSearch')
+            verify(waitForPolish(cancel.parent))
+            mouseClick(cancel)
+            compare(requests.count, 2)
+            compare(requests.signalArguments[1][0], {action:'cancel'})
         }
     }
 }

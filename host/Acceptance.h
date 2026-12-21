@@ -233,16 +233,15 @@ class Acceptance {
             offlineSwitch(cmd);
         } else if (action == "lobby") {
             screen("lobby");
-            control("Select rated play", "label");
+            control("Find rated game", "label");
             selectedSize(cmd["selected"].toInt());
         } else if (action == "find") {
             button(cmd["choice"].toString());
-            button("Select rated play");
             auto *terms = control("matchTerms", "objectName");
             if (terms->property("text").toString() != cmd["terms"].toString())
                 throw std::runtime_error("wrong live Quick Match terms");
             save(view.grabWindow(), "rated");
-            button("Confirm rated " + cmd["choice"].toString());
+            button("Find rated game");
         } else if (action == "queue") {
             screen("queue");
             control("Rated search   ·   " + cmd["choice"].toString(), "text");
@@ -315,7 +314,7 @@ class Acceptance {
                 control("remoteGame", "objectName");
             } else {
                 screen("lobby");
-                if (!find(root, "label", "Select rated play"))
+                if (!find(root, "label", "Find rated game"))
                     throw std::runtime_error("lobby did not restore controls");
             }
             save(view.grabWindow(), "lobby");

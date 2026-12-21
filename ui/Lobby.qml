@@ -4,13 +4,10 @@ Item {
     id: lobby
     property var session
     signal action(var intent)
-    property bool rated: false
     property int matchSize: 19
     readonly property string matchLabel: matchSize + '×' + matchSize
     // OGS Play/SPEED_OPTIONS.ts, live presets (minutes).
     readonly property var preset: ({9: [3, 30, 5], 13: [5, 30, 10], 19: [10, 60, 20]})[matchSize]
-    onVisibleChanged: rated = false
-    onSessionChanged: if (!session.online || session.busy || session.screen !== 'lobby') rated = false
     Loader {
         active: !!lobby.session.pairing
         anchors.centerIn: parent
@@ -133,7 +130,7 @@ Item {
                 objectName: 'matchBoardSize'
                 selected: lobby.matchSize
                 enabled: session.online && !session.busy
-                onChoose: size => { lobby.rated = false; lobby.matchSize = size }
+                onChoose: size => lobby.matchSize = size
             }
             Text {
                 objectName: 'matchTerms'
@@ -143,20 +140,11 @@ Item {
                     + 'Fischer preferred: ' + lobby.preset[0] + ' min + 10 s per move (' + lobby.preset[1] + ' min cap)\n'
                     + 'Also accepted: ' + lobby.preset[2] + ' min + 5 × 30 s byo-yomi'
             }
-            Row {
-                spacing: 24
-                Action {
-                    objectName: 'selectRated'
-                    width: 500; height: 116; enabled: session.online && !session.busy
-                    label: lobby.rated ? 'Cancel' : 'Select rated play'
-                    onClicked: lobby.rated = !lobby.rated
-                }
-                Action {
-                    objectName: 'confirmRated'
-                    width: 592; height: 116; enabled: lobby.rated && session.online && !session.busy; primary: true
-                    label: 'Confirm rated ' + lobby.matchLabel
-                    onClicked: { lobby.rated = false; lobby.action({action:'find', rated:true, size:lobby.matchSize}) }
-                }
+            Action {
+                objectName: 'findRated'
+                width: parent.width; height: 116; enabled: session.online && !session.busy; primary: true
+                label: 'Find rated game'
+                onClicked: lobby.action({action:'find', rated:true, size:lobby.matchSize})
             }
         }
         Text {
@@ -165,6 +153,7 @@ Item {
             text: 'Rated search   ·   ' + (session.searchSizes || []).map(n => n + '×' + n).join(', ')
         }
         Action {
+            objectName: 'cancelSearch'
             visible: session.screen === 'queue'; label: 'Cancel search'; width: parent.width; enabled: session.online && !session.busy
             onClicked: lobby.action({action:'cancel'})
         }

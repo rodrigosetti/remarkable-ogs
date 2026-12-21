@@ -54,7 +54,7 @@ If the tablet times out, look for `Connected:` in the terminal. If it never appe
 
 ## Board controls
 
-Choose **9×9**, **13×13** or **19×19** before starting an offline or remote game or confirming rated Quick Match. Each mode remembers its own selection; previous installs without a saved size start at 19×19. A smaller grid still fills the board's width, with more space between intersections.
+Choose **9×9**, **13×13** or **19×19** before starting an offline or remote game or searching for a rated Quick Match. Each mode remembers its own selection; previous installs without a saved size start at 19×19. A smaller grid still fills the board's width, with more space between intersections.
 
 In a live game **your clock is always below**; the board does not rotate. Press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview.
 
@@ -73,7 +73,7 @@ Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accep
 3. Check the account name in the lobby. Nothing is queued on launch or login.
 4. For an **unrated** test, arrange and accept a private challenge on OGS with another human. Choose a square 9×9, 13×13 or 19×19 board, Japanese, Chinese or AGA rules, and **live** byo-yomi or Fischer (not rapid, blitz or correspondence). Open the game by numeric ID (from `/game/ID`) or use **Resume**. Goban uses the dimensions reported by OGS, not the Quick Match selection, and opening a game does not change that preference. For free handicap placement Black places the indicated stones before White plays. Check the rating, terms, sides and both clocks before playing. Continue unsupported games, including other board dimensions, on OGS.
 5. Play legal moves, check a turn switch and a capture, and verify resumption by ID. When safe, check reconnection and that no move repeats. Finish by mutual passes and scoring, or check an authoritative resignation/timeout result. Verify the result against OGS and return to the lobby.
-6. **Only if you want a rated game**, choose one board size under **Rated Quick Match**, then tap **Select rated play → Confirm rated [size]**. The human Quick Match API has no unranked flag. One [flexible search](https://github.com/online-go/online-go.com/blob/main/src/views/Play/QuickMatch.tsx) requests the selected size only, no handicap, ±3 ranks and preferably AGA (Japanese also accepted). Check the actual clock, rules, komi and `Rated` label in the game.
+6. **Only if you want a rated game**, choose one board size under **Rated Quick Match**, then tap **Find rated game** to start searching immediately. Changing the size does not start a search. Tap **Cancel search** while waiting to stop it. The human Quick Match API has no unranked flag. One [flexible search](https://github.com/online-go/online-go.com/blob/main/src/views/Play/QuickMatch.tsx) requests the selected size only, no handicap, ±3 ranks and preferably AGA (Japanese also accepted). Check the actual clock, rules, komi and `Rated` label in the game.
 
 | Quick Match size | Preferred live Fischer | Also accepts live byo-yomi |
 | --- | --- | --- |
