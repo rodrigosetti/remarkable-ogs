@@ -1,18 +1,58 @@
 use serde::Serialize;
 use serde_json::Value;
 
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
+
+/// Exact, compact time-control terms (wire durations are in seconds).
+pub fn duration(seconds: u64) -> String {
+    for (unit, suffix) in [(DAY, 'd'), (HOUR, 'h'), (MINUTE, 'm')] {
+        if seconds != 0 && seconds.is_multiple_of(unit) {
+            return format!("{}{suffix}", seconds / unit);
+        }
+    }
+    format!("{seconds}s")
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Serialize)]
 pub struct Display {
     pub text: String,
     pub periods: u32,
     pub overtime: bool,
     pub increment: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moves_left: Option<u32>,
+}
+
+/// Exact projection, separate from Display so sub-digit changes don't repaint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Projection {
+    /// Current main bank, period, block or first-move countdown. None is untimed.
+    pub left_ms: Option<u64>,
+    /// Time to exhaust all remaining periods or the current Canadian block,
+    /// including main time. Sort by this, not the rounded digits.
+    pub total_ms: Option<u64>,
+    pub periods: u32,
+    pub moves_left: Option<u32>,
+    pub overtime: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Timing {
     Byoyomi { period_ms: u64 },
     Fischer { increment_ms: u64, max_ms: u64 },
+    Simple { per_move_ms: u64 },
+    Absolute,
+    Canadian { block_ms: u64, stones: u32 },
+    Untimed,
+}
+
+fn count(value: &Value, key: &str) -> Result<u32, String> {
+    value[key]
+        .as_u64()
+        .and_then(|n| n.try_into().ok())
+        .ok_or_else(|| format!("Invalid clock field: {key}"))
 }
 
 impl Timing {
@@ -21,13 +61,19 @@ impl Timing {
             tc[key]
                 .as_u64()
                 .and_then(|s| s.checked_mul(1000))
-                .filter(|&ms| ms > 0)
+                .filter(|&ms| ms > 0 || key == "main_time")
                 .ok_or_else(|| format!("Invalid clock field: {key}"))
         };
         match tc["system"].as_str() {
-            Some("byoyomi") => Ok(Self::Byoyomi {
-                period_ms: millis("period_time")?,
-            }),
+            Some("byoyomi") => {
+                millis("main_time")?;
+                if count(tc, "periods")? == 0 {
+                    return Err("Invalid period count".into());
+                }
+                Ok(Self::Byoyomi {
+                    period_ms: millis("period_time")?,
+                })
+            }
             Some("fischer") => {
                 let max_ms = millis("max_time")?;
                 if millis("initial_time")? > max_ms {
@@ -38,80 +84,216 @@ impl Timing {
                     max_ms,
                 })
             }
+            Some("simple") => Ok(Self::Simple {
+                per_move_ms: millis("per_move")?,
+            }),
+            Some("absolute") => {
+                millis("total_time")?;
+                Ok(Self::Absolute)
+            }
+            Some("canadian") => {
+                millis("main_time")?;
+                let stones = count(tc, "stones_per_period")?;
+                if stones == 0 {
+                    return Err("Empty Canadian block".into());
+                }
+                Ok(Self::Canadian {
+                    block_ms: millis("period_time")?,
+                    stones,
+                })
+            }
+            Some("none") => Ok(Self::Untimed),
             other => Err(format!(
-                "Unsupported clock: {}. Choose byo-yomi or Fischer",
+                "Unsupported clock: {}",
                 other.unwrap_or("unspecified")
             )),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Bank {
     main_ms: u64,
     periods: u32,
     skip_bonus: bool,
+    block_ms: u64,
+    moves_left: Option<u32>,
+}
+
+fn bank_ms(value: &Value, scale: f64) -> Result<u64, String> {
+    let ms = value.as_f64().ok_or("Missing clock duration")? * scale;
+    if !(0.0..u64::MAX as f64).contains(&ms) {
+        return Err("Invalid clock duration".into());
+    }
+    Ok(ms.round() as u64)
 }
 
 impl Bank {
     fn from_wire(time: &Value, timing: Timing) -> Result<Self, String> {
-        let seconds = time["thinking_time"].as_f64().ok_or("Missing main time")?;
-        let periods = match timing {
-            Timing::Fischer { .. } => 0,
-            Timing::Byoyomi { .. } => time["periods"]
-                .as_u64()
-                .and_then(|n| n.try_into().ok())
-                .ok_or("Invalid period count")?,
-        };
-        Ok(Self {
-            main_ms: (seconds * 1000.0).round() as u64,
-            periods,
-            skip_bonus: time["skip_bonus"] == true,
-        })
+        let mut bank = Self::default();
+        match timing {
+            Timing::Untimed => return Ok(bank),
+            Timing::Simple { .. } if time.is_number() => {
+                // Bare simple banks are milliseconds, unlike thinking_time.
+                bank.main_ms = bank_ms(time, 1.0)?;
+                return Ok(bank);
+            }
+            Timing::Byoyomi { .. } => bank.periods = count(time, "periods")?,
+            Timing::Canadian { stones, .. } => {
+                let moves = count(time, "moves_left")?;
+                if !(1..=stones).contains(&moves) {
+                    return Err("Invalid moves left in Canadian block".into());
+                }
+                bank.moves_left = Some(moves);
+                bank.block_ms = bank_ms(&time["block_time"], 1000.0)?;
+            }
+            Timing::Fischer { .. } => {
+                if let Some(skip) = time.get("skip_bonus") {
+                    bank.skip_bonus = skip.as_bool().ok_or("Invalid skip_bonus")?;
+                }
+            }
+            _ => {}
+        }
+        bank.main_ms = bank_ms(&time["thinking_time"], 1000.0)?;
+        Ok(bank)
     }
 
-    fn after(self, elapsed_ms: u64, timing: Timing) -> Face {
-        let Timing::Byoyomi { period_ms } = timing else {
-            return Face {
-                left_ms: self.main_ms.saturating_sub(elapsed_ms),
-                periods: 0,
-                overtime: false,
-            };
+    fn after(self, elapsed: u64, timing: Timing) -> Projection {
+        if matches!(timing, Timing::Untimed) {
+            return Projection::default();
+        }
+        let main = self.main_ms.saturating_sub(elapsed);
+        let used = elapsed.saturating_sub(self.main_ms);
+        let mut left = main;
+        let mut periods = self.periods;
+        let extra = match timing {
+            Timing::Byoyomi { period_ms } => {
+                // The period in progress counts, even exactly at its start.
+                periods = u64::from(periods).saturating_sub(used / period_ms) as u32;
+                let partial = used % period_ms;
+                if main == 0 && periods != 0 {
+                    left = period_ms - partial;
+                }
+                period_ms
+                    .saturating_mul(periods.into())
+                    .saturating_sub(partial)
+            }
+            Timing::Canadian { .. } => {
+                let block = self.block_ms.saturating_sub(used);
+                if main == 0 {
+                    left = block;
+                }
+                block
+            }
+            _ => 0,
         };
-        if elapsed_ms < self.main_ms {
-            return Face {
-                left_ms: self.main_ms - elapsed_ms,
-                periods: self.periods,
-                overtime: false,
-            };
-        }
-        // The period in progress counts toward the number remaining. A whole
-        // elapsed period consumes one, even exactly at a period boundary.
-        let used = elapsed_ms - self.main_ms;
-        let periods = u64::from(self.periods).saturating_sub(used / period_ms) as u32;
-        Face {
-            left_ms: if periods == 0 {
-                0
-            } else {
-                period_ms - used % period_ms
-            },
+        Projection {
+            left_ms: Some(left),
+            total_ms: Some(main.saturating_add(extra)),
             periods,
-            overtime: true,
+            moves_left: self.moves_left,
+            overtime: main == 0
+                && matches!(timing, Timing::Byoyomi { .. } | Timing::Canadian { .. }),
         }
+    }
+
+    fn played(&mut self, elapsed: u64, timing: Timing) {
+        let face = self.after(elapsed, timing);
+        let Some(left) = face.left_ms else { return };
+        self.main_ms = if face.overtime { 0 } else { left };
+        match timing {
+            Timing::Simple { per_move_ms } => self.main_ms = per_move_ms,
+            Timing::Fischer {
+                increment_ms,
+                max_ms,
+            } if !self.skip_bonus && left > 0 => {
+                self.main_ms = left.saturating_add(increment_ms).min(max_ms);
+            }
+            Timing::Byoyomi { .. } => self.periods = face.periods,
+            Timing::Canadian { block_ms, stones } if face.overtime => {
+                let moves = self.moves_left.expect("Canadian bank");
+                if moves == 1 {
+                    self.block_ms = block_ms;
+                    self.moves_left = Some(stones);
+                } else {
+                    self.block_ms = left;
+                    self.moves_left = Some(moves - 1);
+                }
+            }
+            _ => {}
+        }
+        self.skip_bonus = false;
     }
 }
 
-struct Face {
-    left_ms: u64,
-    periods: u32,
-    overtime: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseReason {
+    Weekend,
+    Vacation(u64),
+    Player(Option<u64>),
+    Moderator(Option<u64>),
+    System,
+    Server,
+    StoneRemoval,
+    Unknown,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Mode {
-    Running,
-    Paused(i64),
-    Start(Option<i64>),
+#[derive(Clone, Debug)]
+struct Pause {
+    since: i64,
+    reasons: Vec<PauseReason>,
+}
+
+impl Pause {
+    fn from_wire(clock: &Value, server_ms: i64) -> Result<Option<Self>, String> {
+        let update = &clock["pause"];
+        let paused = update["paused"]
+            .as_bool()
+            .or_else(|| clock["paused"].as_bool());
+        let control = update
+            .get("pause_control")
+            .unwrap_or(&clock["pause_control"]);
+        let mut reasons = Vec::new();
+        if paused != Some(false) && !control.is_null() {
+            for (key, value) in control.as_object().ok_or("Invalid pause control")? {
+                if value == false || value.is_null() {
+                    continue;
+                }
+                reasons.push(match key.as_str() {
+                    "weekend" => PauseReason::Weekend,
+                    "paused" => PauseReason::Player(value["pausing_player_id"].as_u64()),
+                    "moderator_paused" => PauseReason::Moderator(value["moderator_id"].as_u64()),
+                    "server" => PauseReason::Server,
+                    "system" => PauseReason::System,
+                    "stone-removal" => PauseReason::StoneRemoval,
+                    _ => key
+                        .strip_prefix("vacation-")
+                        .and_then(|id| id.parse().ok())
+                        .map(PauseReason::Vacation)
+                        .unwrap_or(PauseReason::Unknown),
+                });
+            }
+        }
+        if clock["stone_removal_mode"] == true && !reasons.contains(&PauseReason::StoneRemoval) {
+            reasons.push(PauseReason::StoneRemoval);
+        }
+        let since = update["paused_since"]
+            .as_i64()
+            .or_else(|| clock["paused_since"].as_i64())
+            .filter(|&t| t > 0);
+        if reasons.is_empty() {
+            // Explicit resume wins over stale timestamps and old controls.
+            if !paused.unwrap_or(control.is_null() && since.is_some()) {
+                return Ok(None);
+            }
+            reasons.push(PauseReason::Unknown);
+        }
+        let mut since = since.filter(|_| paused != Some(false)).unwrap_or(server_ms);
+        if server_ms >= 1_000_000_000_000 && (1_000_000_000..10_000_000_000).contains(&since) {
+            since *= 1000; // legacy Unix seconds
+        }
+        Ok(Some(Self { since, reasons }))
+    }
 }
 
 /// Player banks are the OGS snapshot at `last_move`, not at receipt.
@@ -120,7 +302,10 @@ pub struct Clock {
     banks: [Bank; 2],
     current: u8,
     timing: Timing,
-    mode: Mode,
+    compact: bool,
+    pause: Option<Pause>,
+    start: bool,
+    expiration: Option<i64>,
     last_move: i64,
     server_ms: i64,
     mono_ms: u64,
@@ -134,47 +319,45 @@ impl Clock {
         mono_ms: u64,
     ) -> Result<Self, String> {
         let timing = Timing::from_wire(tc)?;
-        let black = clock["black_player_id"]
-            .as_u64()
-            .ok_or("Missing black player")?;
-        let white = clock["white_player_id"]
-            .as_u64()
-            .ok_or("Missing white player")?;
-        let current = match clock["current_player"].as_u64() {
-            Some(id) if id == black && id != white => 1,
-            Some(id) if id == white && id != black => 2,
-            _ => return Err("Unknown player on clock".into()),
-        };
-        let last_move = clock["last_move"]
-            .as_i64()
-            .ok_or("Missing clock timestamp")?;
-        let pause = &clock["pause"];
-        let since = pause["paused_since"]
-            .as_i64()
-            .or_else(|| clock["paused_since"].as_i64());
-        let paused = pause["paused"]
-            .as_bool()
-            .unwrap_or_else(|| since.is_some_and(|t| t > 0));
-        let mode = if paused || clock["stone_removal_mode"] == true {
-            let mut time = since.unwrap_or(server_ms);
-            // Legacy pause timestamps can be Unix seconds instead of ms.
-            if last_move > 1_000_000_000_000 && (1_000_000_000..2_000_000_000).contains(&time) {
-                time *= 1000;
-            }
-            Mode::Paused(time)
-        } else if clock["start_mode"] == true {
-            Mode::Start(clock["expiration"].as_i64())
+        let untimed = matches!(timing, Timing::Untimed);
+        let current = if untimed && clock.is_null() {
+            0
         } else {
-            Mode::Running
+            let black = clock["black_player_id"]
+                .as_u64()
+                .ok_or("Missing black player")?;
+            let white = clock["white_player_id"]
+                .as_u64()
+                .ok_or("Missing white player")?;
+            match clock["current_player"].as_u64() {
+                Some(id) if id == black && id != white => 1,
+                Some(id) if id == white && id != black => 2,
+                _ => return Err("Unknown player on clock".into()),
+            }
         };
+        let last_move = match clock.get("last_move") {
+            None if untimed => server_ms,
+            _ => clock["last_move"]
+                .as_i64()
+                .ok_or("Missing clock timestamp")?,
+        };
+        let banks = [
+            Bank::from_wire(&clock["black_time"], timing)?,
+            Bank::from_wire(&clock["white_time"], timing)?,
+        ];
+        let compact = tc["speed"] == "correspondence"
+            || (tc["speed"].is_null()
+                && banks
+                    .iter()
+                    .any(|b| b.main_ms.max(b.block_ms) >= DAY * 1000));
         Ok(Self {
-            banks: [
-                Bank::from_wire(&clock["black_time"], timing)?,
-                Bank::from_wire(&clock["white_time"], timing)?,
-            ],
+            banks,
             current,
             timing,
-            mode,
+            compact,
+            pause: Pause::from_wire(clock, server_ms)?,
+            start: clock["start_mode"] == true,
+            expiration: clock["expiration"].as_i64(),
             last_move,
             server_ms,
             mono_ms,
@@ -191,104 +374,162 @@ impl Clock {
             .saturating_add_unsigned(mono_ms.saturating_sub(self.mono_ms))
     }
 
+    fn elapsed(&self, now: i64) -> u64 {
+        self.pause
+            .as_ref()
+            .map_or(now, |p| p.since)
+            .saturating_sub(self.last_move)
+            .max(0) as u64
+    }
+
+    /// Side to move, including during pauses. Zero only for an absent untimed clock.
+    pub fn turn(&self) -> u8 {
+        self.current
+    }
+
+    pub fn pause_reasons(&self) -> &[PauseReason] {
+        self.pause.as_ref().map_or(&[], |p| &p.reasons)
+    }
+
+    pub fn starting(&self) -> bool {
+        self.start
+    }
+
+    /// Side whose thinking time is running, not permission to play.
     pub fn active(&self) -> u8 {
-        if matches!(self.mode, Mode::Running) {
-            self.current
-        } else {
+        if self.pause.is_some() || self.start || matches!(self.timing, Timing::Untimed) {
             0
+        } else {
+            self.current
         }
     }
 
-    fn face(&self, color: u8, now: i64) -> Face {
+    pub fn project(&self, color: u8, mono_ms: u64) -> Projection {
+        if self.current == 0 {
+            return Projection::default();
+        }
         let bank = self.banks[usize::from(color - 1)];
-        let elapsed = if color != self.current {
-            0
-        } else {
-            let end = match self.mode {
-                Mode::Running => now,
-                Mode::Paused(time) => time,
-                // During start mode the reference UI shows a separate first-move
-                // deadline in place of the moving player's uncharged bank.
-                Mode::Start(Some(deadline)) => {
-                    return Face {
-                        left_ms: deadline.saturating_sub(now).max(0) as u64,
-                        periods: bank.periods,
-                        overtime: false,
-                    };
-                }
-                Mode::Start(None) => self.last_move,
-            };
-            end.saturating_sub(self.last_move).max(0) as u64
-        };
-        bank.after(elapsed, self.timing)
+        if color != self.current {
+            return bank.after(0, self.timing);
+        }
+        let now = self.now(mono_ms);
+        if self.start {
+            if let Some(deadline) = self.expiration {
+                let end = self.pause.as_ref().map_or(now, |p| p.since);
+                let left = deadline.saturating_sub(end).max(0) as u64;
+                return Projection {
+                    left_ms: Some(left),
+                    total_ms: Some(left),
+                    periods: bank.periods,
+                    moves_left: bank.moves_left,
+                    overtime: false,
+                };
+            }
+            return bank.after(0, self.timing);
+        }
+        bank.after(self.elapsed(now), self.timing)
     }
 
     /// Project a turn switch until the next authoritative clock snapshot.
     pub fn played(&mut self, next_color: u8, mono_ms: u64) {
         let now = self.now(mono_ms);
-        if !matches!(self.mode, Mode::Start(_)) {
-            let face = self.face(self.current, now);
-            let bank = &mut self.banks[usize::from(self.current - 1)];
-            bank.main_ms = if face.overtime { 0 } else { face.left_ms };
-            bank.periods = face.periods;
-            if let Timing::Fischer {
-                increment_ms,
-                max_ms,
-            } = self.timing
-                && !bank.skip_bonus
-                && bank.main_ms > 0
-            {
-                bank.main_ms = bank.main_ms.saturating_add(increment_ms).min(max_ms);
-            }
-            bank.skip_bonus = false;
+        if !self.start && self.current != 0 {
+            let elapsed = self.elapsed(now);
+            self.banks[usize::from(self.current - 1)].played(elapsed, self.timing);
         }
         self.current = next_color;
         self.last_move = now;
-        if !matches!(self.mode, Mode::Paused(_)) {
-            self.mode = Mode::Running;
-        }
+        self.start = false;
     }
 
     pub fn display(&self, color: u8, mono_ms: u64) -> Display {
-        let face = self.face(color, self.now(mono_ms));
-        // OGS Clock.prettyTime uses ceil((ms - 1) / 1000).
-        let seconds = face.left_ms.saturating_sub(1).div_ceil(1000);
-        let text = if seconds >= 3600 {
-            format!(
-                "{:02}:{:02}:{:02}",
-                seconds / 3600,
-                seconds / 60 % 60,
-                seconds % 60
-            )
-        } else {
-            format!("{:02}:{:02}", seconds / 60, seconds % 60)
-        };
+        let face = self.project(color, mono_ms);
         Display {
-            text,
+            text: match face.left_ms {
+                Some(ms) => Digits::new(ms, self.compact).text(),
+                None => "Untimed".into(),
+            },
             periods: face.periods,
+            moves_left: face.moves_left,
             overtime: face.overtime,
             increment: match self.timing {
                 Timing::Fischer { increment_ms, .. } => Some(increment_ms / 1000),
-                Timing::Byoyomi { .. } => None,
+                _ => None,
             },
         }
     }
 
     /// Delay to the next change of digits, overtime state, or period count.
     pub fn next_ms(&self, mono_ms: u64) -> Option<u64> {
-        let now = self.now(mono_ms);
-        let lead = match self.mode {
-            Mode::Paused(_) | Mode::Start(None) => return None,
-            Mode::Start(Some(_)) => 0,
-            Mode::Running => self.last_move.saturating_sub(now).max(0) as u64,
-        };
-        let face = self.face(self.current, now);
-        let delay = match face.left_ms {
+        if self.pause.is_some() || (self.start && self.expiration.is_none()) || self.current == 0 {
+            return None;
+        }
+        let face = self.project(self.current, mono_ms);
+        let ms = face.left_ms?;
+        let delay = match ms {
             0 => return None,
-            1 if matches!(self.mode, Mode::Start(_)) => return None,
-            1 => 1, // digits are zero but the bank/period changes at zero ms
-            ms => (ms - 2) % 1000 + 1,
+            // OGS rounds the last millisecond to zero before changing periods.
+            1 if !self.start
+                && (face.periods > 0
+                    || (!face.overtime
+                        && matches!(
+                            self.timing,
+                            Timing::Byoyomi { .. } | Timing::Canadian { .. }
+                        ))) =>
+            {
+                1
+            }
+            1 => return None,
+            _ => ms - Digits::new(ms, self.compact).next_seconds() * 1000 - 1,
         };
-        Some(lead + delay)
+        let lead = if self.start {
+            0
+        } else {
+            self.last_move.saturating_sub(self.now(mono_ms)).max(0) as u64
+        };
+        Some(lead.saturating_add(delay))
+    }
+}
+
+// Formatting and the timer must use the same buckets. At exactly one day
+// switch to minute ticks next; at one hour switch to seconds next.
+enum Digits {
+    Days(u64),  // rounded hours
+    Hours(u64), // rounded minutes
+    Seconds(u64),
+}
+
+impl Digits {
+    fn new(ms: u64, compact: bool) -> Self {
+        // OGS Clock.prettyTime uses ceil((ms - 1) / 1000).
+        let seconds = ms.saturating_sub(1).div_ceil(1000);
+        if compact && seconds > DAY - MINUTE {
+            Self::Days(seconds.div_ceil(HOUR))
+        } else if compact && seconds >= HOUR {
+            Self::Hours(seconds.div_ceil(MINUTE))
+        } else {
+            Self::Seconds(seconds)
+        }
+    }
+
+    fn text(&self) -> String {
+        match *self {
+            Self::Days(h) => format!("{}d {:02}h", h / 24, h % 24),
+            Self::Hours(m) => format!("{}h {:02}m", m / 60, m % 60),
+            Self::Seconds(s) if s >= HOUR => {
+                format!("{:02}:{:02}:{:02}", s / HOUR, s / MINUTE % 60, s % 60)
+            }
+            Self::Seconds(s) => format!("{:02}:{:02}", s / MINUTE, s % 60),
+        }
+    }
+
+    fn next_seconds(&self) -> u64 {
+        match *self {
+            Self::Days(24) => DAY - MINUTE,
+            Self::Days(h) => (h - 1) * HOUR,
+            Self::Hours(60) => HOUR - 1,
+            Self::Hours(m) => (m - 1) * MINUTE,
+            Self::Seconds(s) => s - 1,
+        }
     }
 }

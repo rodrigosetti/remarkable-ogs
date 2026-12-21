@@ -264,6 +264,7 @@ fn discovery_and_join_reject_ineligible_games() {
         json!({"players":{"black":{"id":8},"white":{"id":9}}}),
         json!({"time_control":{"speed":"rapid"}}),
         json!({"time_control":{"speed":"live","system":"canadian"}}),
+        json!({"time_control":{"speed":"live","system":"absolute","total_time":600}}),
         json!({"rules":"nz"}),
     ] {
         let mut d = data();

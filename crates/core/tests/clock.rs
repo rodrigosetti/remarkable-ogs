@@ -1,4 +1,4 @@
-use goban_core::{Clock, Display};
+use goban_core::{Clock, Display, PauseReason, duration};
 use serde_json::{Value, json};
 
 const SERVER: i64 = 1_700_000_000_000;
@@ -23,6 +23,7 @@ fn face(text: &str, periods: u32, overtime: bool) -> Display {
         periods,
         overtime,
         increment: None,
+        moves_left: None,
     }
 }
 
@@ -128,14 +129,297 @@ fn fischer_uses_snapshot_banks_and_caps_each_increment_without_overtime() {
 
 #[test]
 fn malformed_clocks_cannot_select_an_arbitrary_player_or_period() {
-    let tc = json!({"system":"byoyomi", "period_time":5});
+    let tc = json!({"system":"byoyomi", "main_time":3661, "period_time":5, "periods":3});
     let mut wire = snapshot();
     wire["current_player"] = json!(88);
     assert!(Clock::from_wire(&wire, &tc, SERVER, 0).is_err());
     for bad in [
         json!({"system":"fischer"}),
-        json!({"system":"byoyomi", "period_time":0}),
+        json!({"system":"byoyomi", "main_time":30, "period_time":0, "periods":2}),
     ] {
         assert!(Clock::from_wire(&snapshot(), &bad, SERVER, 0).is_err());
+    }
+}
+
+const DAY: u64 = 86_400_000;
+
+fn banks(black: Value, white: Value) -> Value {
+    let mut wire = snapshot();
+    wire["black_time"] = black;
+    wire["white_time"] = white;
+    wire
+}
+
+fn daily() -> Value {
+    json!({"speed":"correspondence","system":"fischer",
+           "initial_time":259200,"time_increment":86400,"max_time":604800})
+}
+
+#[test]
+fn daily_fischer_increments_caps_skips_once_and_reanchors_after_sleep() {
+    let wire = banks(
+        json!({"thinking_time":259200}),
+        json!({"thinking_time":604800,"skip_bonus":true}),
+    );
+    let mut c = Clock::from_wire(&wire, &daily(), SERVER, 0).unwrap();
+    assert_eq!(c.display(1, 0).increment, Some(86400));
+    c.played(2, DAY / 2);
+    assert_eq!(c.project(1, DAY).total_ms, Some(3 * DAY + DAY / 2));
+    c.played(1, DAY);
+    assert_eq!(c.project(2, DAY).total_ms, Some(6 * DAY + DAY / 2));
+    c.played(2, DAY + 1000);
+    c.played(1, DAY + 2000);
+    assert_eq!(c.project(2, DAY + 2000).total_ms, Some(7 * DAY));
+
+    // A new snapshot supersedes the speculative bonus and turn.
+    let mut wire = wire;
+    wire["current_player"] = json!(34);
+    wire["white_time"] = json!({"thinking_time":259200});
+    let mut fresh = Clock::from_wire(&wire, &daily(), SERVER, 500).unwrap();
+    assert_eq!(fresh.project(2, 10 * DAY).left_ms, Some(0));
+    fresh.correct(SERVER + DAY as i64, 10 * DAY);
+    assert_eq!(fresh.turn(), 2);
+    assert_eq!(fresh.display(2, 10 * DAY).text, "2d 00h");
+    assert_eq!(fresh.next_ms(10 * DAY), Some(3_599_999));
+}
+
+#[test]
+fn simple_uses_millisecond_or_structured_banks_then_resets_per_move() {
+    let tc = json!({"system":"simple","per_move":30});
+    let wire = banks(json!(12500), json!({"thinking_time":30}));
+    let mut c = Clock::from_wire(&wire, &tc, SERVER + 500, 0).unwrap();
+    assert_eq!(c.project(1, 0).left_ms, Some(12_000));
+    assert_eq!(c.display(1, 0).text, "00:12");
+    c.played(2, 9000);
+    assert_eq!(c.project(1, 10_000).left_ms, Some(30_000));
+    assert_eq!(c.project(2, 10_000).left_ms, Some(29_000));
+    c.played(1, 11_000);
+    assert_eq!(c.project(1, 11_500).left_ms, Some(29_500));
+}
+
+#[test]
+fn absolute_depletion_never_changes_the_turn_or_adds_time() {
+    let tc = json!({"system":"absolute","total_time":300});
+    let wire = banks(json!({"thinking_time":2.25}), json!({"thinking_time":100}));
+    let mut c = Clock::from_wire(&wire, &tc, SERVER, 0).unwrap();
+    assert_eq!(c.next_ms(0), Some(249));
+    assert_eq!(c.next_ms(2249), None);
+    assert_eq!(c.project(1, DAY).total_ms, Some(0));
+    assert_eq!(c.turn(), 1);
+    assert!(!c.display(1, DAY).overtime);
+    c.played(2, 1500);
+    assert_eq!(c.project(1, 5000).left_ms, Some(750));
+    assert_eq!(c.project(2, 5000).left_ms, Some(96_500));
+}
+
+fn canadian() -> Value {
+    json!({"system":"canadian","main_time":20,"period_time":60,"stones_per_period":5})
+}
+
+#[test]
+fn canadian_carries_a_partial_block_across_turns_then_replenishes_it() {
+    let wire = banks(
+        json!({"thinking_time":2,"moves_left":2,"block_time":12.5}),
+        json!({"thinking_time":20,"moves_left":5,"block_time":60}),
+    );
+    let mut c = Clock::from_wire(&wire, &canadian(), SERVER, 0).unwrap();
+    assert_eq!(c.project(1, 0).total_ms, Some(14_500));
+    assert_eq!(c.next_ms(1999), Some(1));
+    assert!(c.display(1, 2000).overtime);
+    assert_eq!(c.display(1, 2000).moves_left, Some(2));
+    assert_eq!(c.project(1, 2000).left_ms, Some(12_500));
+    c.played(2, 4500);
+    assert_eq!(c.display(1, 6500).moves_left, Some(1));
+    assert_eq!(c.project(1, 6500).total_ms, Some(10_000));
+    c.played(1, 6500);
+    assert_eq!(c.project(2, 9000).moves_left, Some(5));
+    assert_eq!(c.project(2, 9000).left_ms, Some(18_000));
+    assert_eq!(c.project(1, 16_500).total_ms, Some(0));
+    assert_eq!(c.next_ms(16_500), None);
+    c.played(2, 9000);
+    assert_eq!(c.display(1, 9000).moves_left, Some(5));
+    assert_eq!(c.display(1, 9000).text, "01:00");
+    assert_eq!(c.project(1, 9000).total_ms, Some(60_000));
+}
+
+#[test]
+fn sorting_includes_all_byoyomi_periods_not_just_the_current_digits() {
+    let c = clock(&snapshot(), SERVER, 0);
+    for now in [0, 1002, 6001, 6002, 15_500, 16_002, DAY] {
+        assert_eq!(
+            c.project(1, now).total_ms,
+            Some(16_002_u64.saturating_sub(now))
+        );
+    }
+}
+
+#[test]
+fn untimed_needs_neither_banks_nor_timestamp_and_has_no_deadline() {
+    let tc = json!({"system":"none","speed":"correspondence"});
+    let wire = json!({"black_player_id":17,"white_player_id":34,"current_player":34});
+    let mut c = Clock::from_wire(&wire, &tc, SERVER, 0).unwrap();
+    assert_eq!((c.turn(), c.active()), (2, 0));
+    assert!(c.pause_reasons().is_empty());
+    assert_eq!(c.project(2, DAY).total_ms, None);
+    assert_eq!(c.display(2, DAY).text, "Untimed");
+    c.played(1, DAY);
+    assert_eq!(c.turn(), 1);
+    assert_eq!(c.next_ms(DAY), None);
+    let absent = Clock::from_wire(&Value::Null, &tc, SERVER, 0).unwrap();
+    assert_eq!(absent.project(1, 0).left_ms, None);
+    assert_eq!(absent.next_ms(0), None);
+}
+
+#[test]
+fn full_and_incremental_pauses_preserve_combined_reasons_until_resume() {
+    use PauseReason::*;
+    let mut wire = snapshot();
+    wire["pause_control"] = json!({
+        "weekend":true, "vacation-17":true, "vacation-34":true,
+        "paused":{"pausing_player_id":34,"pauses_left":1},
+        "moderator_paused":{"moderator_id":42}, "system":true, "server":true
+    });
+    wire["paused_since"] = json!(SERVER / 1000 + 2);
+    let mut c = clock(&wire, SERVER + 10_000, 0);
+    assert_eq!((c.turn(), c.active()), (1, 0));
+    for reason in [
+        Weekend,
+        Vacation(17),
+        Vacation(34),
+        Player(Some(34)),
+        Moderator(Some(42)),
+        System,
+        Server,
+    ] {
+        assert!(c.pause_reasons().contains(&reason));
+    }
+    c.correct(SERVER + DAY as i64, DAY);
+    assert_eq!(c.project(1, DAY).left_ms, Some(4002));
+    assert_eq!(c.next_ms(DAY), None);
+
+    wire["pause"] = json!({"paused":true, "paused_since":SERVER+3002,
+                            "pause_control":{"weekend":true,"vacation-17":true}});
+    let update = clock(&wire, SERVER + 60_000, 0);
+    assert_eq!(update.pause_reasons().len(), 2);
+    assert!(update.pause_reasons().contains(&Vacation(17)));
+    assert!(update.pause_reasons().contains(&Weekend));
+    assert_eq!(update.project(1, DAY).left_ms, Some(3000));
+    wire["pause"]["paused"] = json!(false);
+    wire["last_move"] = json!(SERVER + 60_000 - 3002);
+    let resumed = clock(&wire, SERVER + 60_000, 0);
+    assert!(resumed.pause_reasons().is_empty());
+    assert_eq!(resumed.active(), 1);
+    assert_eq!(resumed.project(1, 1000).left_ms, Some(2000));
+}
+
+#[test]
+fn scoring_freezes_banks_but_a_start_deadline_never_consumes_them() {
+    let mut wire = snapshot();
+    wire["stone_removal_mode"] = json!(true);
+    wire["stone_removal_expiration"] = json!(SERVER + 30_000);
+    let c = clock(&wire, SERVER + 3002, 0);
+    assert_eq!(c.pause_reasons(), &[PauseReason::StoneRemoval]);
+    assert_eq!(c.project(1, DAY).left_ms, Some(3000));
+    assert_eq!(c.next_ms(0), None);
+    wire["stone_removal_mode"] = json!(false);
+    wire["pause_control"] = json!({"stone-removal":true,"system":true});
+    wire["paused_since"] = json!(SERVER + 1002);
+    let c = clock(&wire, SERVER + 60_000, 0);
+    assert!(c.pause_reasons().contains(&PauseReason::StoneRemoval));
+    assert!(c.pause_reasons().contains(&PauseReason::System));
+    assert_eq!(c.project(1, DAY).left_ms, Some(5000));
+    wire["pause_control"] = json!({});
+    wire["start_mode"] = json!(true);
+    let mut c = clock(&wire, SERVER, 0);
+    assert!(c.starting());
+    assert_eq!(c.project(1, 1).total_ms, Some(16_001));
+    assert_eq!(c.next_ms(16_001), None);
+    c.played(2, 5000);
+    assert!(!c.starting());
+    assert_eq!(c.project(1, 6000).left_ms, Some(1002));
+}
+
+#[test]
+fn correspondence_wakes_exactly_when_the_visible_bucket_changes() {
+    let wire = banks(
+        json!({"thinking_time":259200}),
+        json!({"thinking_time":259200}),
+    );
+    let c = Clock::from_wire(&wire, &daily(), SERVER, 0).unwrap();
+    for (left, text, delay, next) in [
+        (3 * DAY, "3d 00h", 3_599_999, "2d 23h"),
+        (DAY + 2, "1d 01h", 1, "1d 00h"),
+        (DAY, "1d 00h", 59_999, "23h 59m"),
+        (DAY - 60_000, "23h 59m", 59_999, "23h 58m"),
+        (3_600_002, "1h 01m", 1, "1h 00m"),
+        (3_600_000, "1h 00m", 999, "59:59"),
+        (60_000, "01:00", 999, "00:59"),
+        (1002, "00:02", 1, "00:01"),
+        (1000, "00:01", 999, "00:00"),
+    ] {
+        let now = 3 * DAY - left;
+        assert_eq!(c.display(1, now).text, text);
+        assert_eq!(c.next_ms(now), Some(delay));
+        assert_eq!(c.display(1, now + delay - 1).text, text);
+        assert_eq!(c.display(1, now + delay).text, next);
+    }
+    assert_eq!(c.next_ms(3 * DAY), None);
+    for (s, label) in [
+        (0, "0s"),
+        (15, "15s"),
+        (90, "90s"),
+        (2400, "40m"),
+        (3600, "1h"),
+        (86400, "1d"),
+        (604800, "7d"),
+    ] {
+        assert_eq!(duration(s), label);
+    }
+}
+
+#[test]
+fn malformed_controls_banks_and_untimed_players_are_rejected() {
+    let mut bad = snapshot();
+    bad["black_time"]["thinking_time"] = json!(-1);
+    let mut unknown = snapshot();
+    unknown["current_player"] = json!(999);
+    let simple = json!({"system":"simple","per_move":30});
+    let absolute = json!({"system":"absolute","total_time":60});
+    let byo = json!({"system":"byoyomi","main_time":0,"period_time":30,"periods":5});
+    for (tc, wire) in [
+        (daily(), bad),
+        (
+            daily(),
+            banks(
+                json!({"thinking_time":1,"skip_bonus":"no"}),
+                json!({"thinking_time":1}),
+            ),
+        ),
+        (
+            byo,
+            banks(
+                json!({"thinking_time":0,"periods":1.5}),
+                snapshot()["white_time"].clone(),
+            ),
+        ),
+        (simple, banks(json!(-1000), json!(30000))),
+        (json!({"system":"simple","per_move":0}), snapshot()),
+        (absolute, banks(json!(30000), json!(30000))),
+        (
+            json!({"system":"absolute","total_time":u64::MAX}),
+            snapshot(),
+        ),
+        (canadian(), snapshot()),
+        (json!({"system":"none"}), unknown),
+        (json!({"system":"other"}), snapshot()),
+    ] {
+        assert!(
+            Clock::from_wire(&wire, &tc, SERVER, 0).is_err(),
+            "{tc} {wire}"
+        );
+    }
+    for (moves, block) in [(0, 30), (6, 30), (1, -1)] {
+        let bank = json!({"thinking_time":0,"moves_left":moves,"block_time":block});
+        assert!(Clock::from_wire(&banks(bank.clone(), bank), &canadian(), SERVER, 0).is_err());
     }
 }

@@ -1,5 +1,5 @@
 use crate::score::{Score, Scoring};
-use goban_core::{Board, BoardSize, Clock, Display};
+use goban_core::{Board, BoardSize, Clock, Display, duration};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -39,14 +39,6 @@ pub struct Game {
     tc: Value,
     last_stamp: i64,
     shown: [Option<Display>; 2],
-}
-
-fn duration(seconds: &Value) -> String {
-    match seconds.as_u64() {
-        Some(s) if s > 0 && s % 3600 == 0 => format!("{}h", s / 3600),
-        Some(s) if s > 0 && s % 60 == 0 => format!("{}m", s / 60),
-        _ => format!("{seconds}s"),
-    }
 }
 
 impl Game {
@@ -133,23 +125,26 @@ impl Game {
             _ => "Japanese",
         };
         let timing = if tc["system"] == "fischer" {
+            let term = |key: &str| duration(tc[key].as_u64().expect("validated Fischer duration"));
             format!(
-                "Fischer {} + {}s (max {})",
-                duration(&tc["initial_time"]),
-                tc["time_increment"],
-                duration(&tc["max_time"])
+                "Fischer {} + {} (max {})",
+                term("initial_time"),
+                term("time_increment"),
+                term("max_time")
             )
-        } else {
+        } else if tc["system"] == "byoyomi" {
             format!(
                 "{}s + {} × {}s",
                 tc["main_time"], tc["periods"], tc["period_time"]
             )
+        } else {
+            return Err("Choose live byo-yomi or Fischer".into());
         };
         let terms = format!(
             "{rating}  /  {rules}  /  {timing}  /  H{}  /  Komi {}",
             data["handicap"], data["komi"]
         );
-        let start = wire["start_mode"] == true;
+        let start = clock.starting();
         let phase = match data["phase"].as_str() {
             Some("play") => Phase::Play,
             Some("stone removal") => Phase::Scoring,
@@ -172,7 +167,7 @@ impl Game {
             ids,
             tc: tc.clone(),
             start,
-            paused: !start && clock.active() == 0,
+            paused: !clock.pause_reasons().is_empty(),
             clock: Some(clock),
             last_stamp: wire["last_move"].as_i64().unwrap_or_default(),
             shown: [None, None],
@@ -372,8 +367,8 @@ impl Game {
         }
         let clock = Clock::from_wire(wire, &self.tc, server, now)?;
         self.last_stamp = stamp;
-        self.start = wire["start_mode"] == true;
-        self.paused = !self.start && clock.active() == 0;
+        self.start = clock.starting();
+        self.paused = !clock.pause_reasons().is_empty();
         self.clock = Some(clock);
         Ok(())
     }
@@ -433,7 +428,7 @@ impl Game {
     fn apply(&mut self, point: Option<usize>, now: u64, ui: &mut Vec<Value>) -> Result<(), String> {
         self.place(point, ui)?;
         if let Some(clock) = &mut self.clock
-            && clock.active() != self.board.turn()
+            && (clock.starting() || clock.turn() != self.board.turn())
         {
             clock.played(self.board.turn(), now);
         }
