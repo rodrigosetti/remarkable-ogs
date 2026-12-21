@@ -7,13 +7,14 @@ use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use serde::Deserialize;
 
 use crate::{
-    Event, Failure, Request, browser,
+    Event, Failure, OverviewError, Request, browser,
     store::{self, STORAGE_ERROR, Store},
 };
 use tokio::sync::mpsc::{Receiver, Sender};
 
 const TOKEN: &str = "https://online-go.com/oauth2/token/";
 const CONFIG: &str = "https://online-go.com/api/v1/ui/config";
+const OVERVIEW: &str = "https://online-go.com/api/v1/ui/overview";
 const BAD_TOKEN: &str =
     "OGS did not return valid credentials. Check the public client registration.";
 const EXPIRED: &str = "OGS authorization expired. Please sign in again.";
@@ -77,7 +78,7 @@ pub(super) struct Session {
     store: Option<Store>,
 }
 
-fn checked(result: reqwest::Result<Response>) -> Result<Response, Failure> {
+pub(super) fn checked(result: reqwest::Result<Response>) -> Result<Response, Failure> {
     let response = result.map_err(|_| Failure::Network)?;
     match response.status() {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Unauthorized),
@@ -215,6 +216,15 @@ impl Session {
         Ok(())
     }
 
+    // The pump is scoped to until_renewal(). Only play() renews credentials;
+    // an overview denial must not tear down a working game socket.
+    pub fn overview(&self) -> Result<reqwest::RequestBuilder, OverviewError> {
+        if self.until_renewal().is_zero() {
+            return Err(OverviewError::Unauthorized);
+        }
+        Ok(self.http.get(OVERVIEW).bearer_auth(&self.tokens.access))
+    }
+
     // A JWT is only for the current socket. Always fetch a new one after loss,
     // and do not switch players in the middle of a session, even on renewal.
     pub async fn identity(&mut self) -> Result<(u64, String), Failure> {
@@ -248,6 +258,33 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_uses_current_bearer_only_until_renewal() {
+        let mut session = Session {
+            client_id: "test".into(),
+            http: Client::builder().https_only(true).build().unwrap(),
+            tokens: MemoryTokens {
+                access: "synthetic-access".into(),
+                refresh: Some("synthetic-refresh".into()),
+                renew_at: SystemTime::now() + Duration::from_secs(60),
+            },
+            player: Some(23),
+            store: None,
+        };
+        let request = session.overview().unwrap().build().unwrap();
+        assert_eq!(request.method(), reqwest::Method::GET);
+        assert_eq!(
+            request.url().as_str(),
+            "https://online-go.com/api/v1/ui/overview"
+        );
+        assert!(request.headers()["authorization"] == "Bearer synthetic-access");
+        session.tokens.renew_at = SystemTime::UNIX_EPOCH;
+        assert!(matches!(
+            session.overview(),
+            Err(OverviewError::Unauthorized)
+        ));
+    }
 
     #[test]
     fn renewal_rotates_refresh_token_and_honors_short_lifetimes() {

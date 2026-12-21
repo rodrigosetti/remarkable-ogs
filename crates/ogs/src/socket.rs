@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{
+    FutureExt, SinkExt, StreamExt,
+    future::{Fuse, FusedFuture},
+};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::{
@@ -14,8 +17,9 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    Event, Failure, Request,
+    Event, Failure, OverviewError, Request,
     heartbeat::{Heartbeat, Stamp},
+    overview,
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -150,6 +154,7 @@ impl Connection {
         rx: &mut Receiver<Request>,
         tx: &Sender<Event>,
         game: &mut Option<u64>,
+        overview_request: impl Fn() -> Result<reqwest::RequestBuilder, OverviewError>,
     ) -> Result<SocketExit, Failure> {
         let Self {
             mut socket,
@@ -171,9 +176,15 @@ impl Connection {
                 .await
                 .map_err(|_| Failure::Network)?;
         }
+        // One in-flight GET, owned by this authenticated generation. Dropping
+        // the pump cancels HTTP and leaves no sender behind on a parse task.
+        let mut pending = Fuse::terminated();
         loop {
             tokio::select! {
                 _ = tx.closed() => return Ok(SocketExit::Logout),
+                event = &mut pending, if !pending.is_terminated() => {
+                    tx.send(event).await.map_err(|_| Failure::Network)?;
+                }
                 _ = sleep_until(heartbeat.deadline(game.is_some())) => {
                     let now = Stamp::now();
                     heartbeat.check(now)?;
@@ -190,12 +201,31 @@ impl Connection {
                             });
                         }
                         Some(Request::Game(id)) => *game = id,
+                        Some(Request::Overview { generation: target, request_id }) if target == generation => {
+                            let request = if pending.is_terminated() {
+                                overview_request()
+                            } else {
+                                Err(OverviewError::Busy)
+                            };
+                            match request {
+                                Ok(request) => {
+                                    pending = async move {
+                                        let result = overview::fetch(request).await;
+                                        Event::Overview { generation, request_id, result }
+                                    }.boxed().fuse();
+                                }
+                                Err(error) => {
+                                    tx.send(Event::Overview { generation, request_id, result: Err(error) })
+                                        .await.map_err(|_| Failure::Network)?;
+                                }
+                            }
+                        }
                         Some(Request::Send { generation: target, frame }) if target == generation => {
                             heartbeat.check(Stamp::now())?;
                             send(&mut socket, frame).await?;
                         }
                         // Never queue a frame for retransmission on another socket.
-                        Some(Request::Send { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
+                        Some(Request::Send { .. } | Request::Overview { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
                     }
                 }
                 incoming = next(&mut socket) => {
@@ -218,16 +248,35 @@ impl Connection {
     }
 }
 
-/// Drive a single already-open socket, including OGS authentication. The
-/// caller owns reconnect policy and reports disconnection when this returns.
+/// Drive one test socket. Overview fixtures use a separate loopback port,
+/// never the OAuth client, environment proxies, redirects or a supplied URL.
 pub async fn serve(
     socket: Socket,
     jwt: &str,
     expected_id: u64,
     generation: u64,
+    overview_port: Option<u16>,
     rx: &mut Receiver<Request>,
     tx: &Sender<Event>,
 ) -> anyhow::Result<SocketExit> {
     let connection = Connection::open(socket, jwt, expected_id).await?;
-    Ok(connection.pump(generation, rx, tx, &mut None).await?)
+    let fixture = overview_port.and_then(|port| {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(TIMEOUT)
+            .build()
+            .ok()?;
+        Some((
+            client,
+            format!("http://127.0.0.1:{port}/api/v1/ui/overview"),
+        ))
+    });
+    let request = || {
+        let (client, url) = fixture.as_ref().ok_or(OverviewError::Unavailable)?;
+        Ok(client.get(url).header("X-Goban-Test-Player", expected_id))
+    };
+    Ok(connection
+        .pump(generation, rx, tx, &mut None, request)
+        .await?)
 }

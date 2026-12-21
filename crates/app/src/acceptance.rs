@@ -7,17 +7,32 @@ use tokio_tungstenite::connect_async;
 
 pub async fn run(mut requests: Receiver<Request>, events: Sender<Event>) -> Result<()> {
     let port: u16 = env::var("GOBAN_TEST_PORT")?.parse()?;
+    let overview_port = env::var("GOBAN_TEST_OVERVIEW_PORT")
+        .ok()
+        .map(|port| port.parse::<u16>())
+        .transpose()?;
     let id: u64 = env::var("GOBAN_TEST_PLAYER")?.parse()?;
     ensure!(matches!(id, 7 | 9));
     let mut generation = 0;
     while let Some(request) = requests.recv().await {
+        if matches!(request, Request::Overview { .. }) {
+            continue;
+        }
         ensure!(matches!(request, Request::Login));
         // Permit one deliberate lost-ack disconnect per sign-in.
         for attempt in 0..=1 {
             generation += 1;
             let (socket, _) = connect_async(format!("ws://127.0.0.1:{port}/{id}")).await?;
-            let exit =
-                goban_ogs::serve(socket, "loopback", id, generation, &mut requests, &events).await?;
+            let exit = goban_ogs::serve(
+                socket,
+                "loopback",
+                id,
+                generation,
+                overview_port,
+                &mut requests,
+                &events,
+            )
+            .await?;
             if requests.is_closed() {
                 return Ok(());
             }

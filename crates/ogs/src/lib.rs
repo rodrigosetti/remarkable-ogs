@@ -1,5 +1,6 @@
 mod browser;
 mod heartbeat;
+mod overview;
 mod session;
 mod socket;
 mod store;
@@ -14,6 +15,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
+pub use overview::{ActiveGame, Overview, OverviewError, Player};
 pub use socket::{SocketExit, serve};
 
 #[derive(Debug)]
@@ -23,6 +25,7 @@ pub enum Request {
     CancelLogin,
     Forget,
     Send { generation: u64, frame: Value },
+    Overview { generation: u64, request_id: u64 },
     Game(Option<u64>),
     Reconnect,
 }
@@ -42,6 +45,11 @@ pub enum Event {
     Frame {
         generation: u64,
         frame: Value,
+    },
+    Overview {
+        generation: u64,
+        request_id: u64,
+        result: Result<Overview, OverviewError>,
     },
     /// Estimated server epoch in milliseconds at receipt of a matched pong.
     Time {
@@ -106,7 +114,7 @@ async fn play(
             let started = Instant::now();
             let result = timeout(
                 session.until_renewal(),
-                connection.pump(*generation, rx, tx, &mut game),
+                connection.pump(*generation, rx, tx, &mut game, || session.overview()),
             )
             .await;
             // A server repeatedly accepting then dropping sockets must still
@@ -145,7 +153,7 @@ async fn play(
                     None | Some(Request::Logout) => return Ok(()),
                     Some(Request::Reconnect) => break,
                     Some(Request::Game(id)) => game = id,
-                    Some(Request::Send { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
+                    Some(Request::Send { .. } | Request::Overview { .. } | Request::Login | Request::CancelLogin | Request::Forget) => {}
                 }
             }
         }

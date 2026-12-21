@@ -930,7 +930,7 @@ async fn websocket_match_to_score_and_lobby() {
         });
         let (socket,_)=connect_async(format!("ws://{addr}")).await.unwrap();
         let (out,mut rx)=mpsc::channel(16);let (tx,mut incoming)=mpsc::channel(16);
-        let client=tokio::spawn(async move{goban_ogs::serve(socket,"fixture",7,1,&mut rx,&tx).await.unwrap()});
+        let client=tokio::spawn(async move{goban_ogs::serve(socket,"fixture",7,1,None,&mut rx,&tx).await.unwrap()});
         let mut s=Session::with_settings(false, Settings::default());
         let mut step=0;
         while let Some(e)=incoming.recv().await {
