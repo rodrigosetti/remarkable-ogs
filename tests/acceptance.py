@@ -181,7 +181,7 @@ class Client:
 async def search(client, saved, size, reconnect):
     choice = f"{size}×{size}"
     initial, cap, main = {9: (3, 30, 5), 13: (5, 30, 10), 19: (10, 60, 20)}[size]
-    await client.ui("lobby", selected=f"{saved}×{saved}")
+    await client.ui("lobby", selected=saved)
     await client.ui("find", choice=choice, terms=(
         f"{choice}    /    No handicap    /    ±3 ranks\n"
         "AGA preferred. Japanese rules also accepted.\n"
@@ -206,7 +206,7 @@ async def search(client, saved, size, reconnect):
     cancel = {"uuid": entry["uuid"]}
     await client.expect("automatch/cancel", cancel)
     await client.ws.send(json.dumps(["automatch/cancel", cancel]))
-    await client.ui("lobby", selected=choice)
+    await client.ui("lobby", selected=size)
 
 
 async def open_by_id(client, fixture, preference):
@@ -215,12 +215,13 @@ async def open_by_id(client, fixture, preference):
     for game_id, width, height in [(41, 11, 11), (40, 9, 13), (43, size, size)]:
         await client.ui("join", id=str(game_id))
         await client.expect("game/connect", {"game_id": game_id, "chat": False})
-        game = dict(fixture, game_id=game_id, width=width, height=height, handicap=2,
-                    free_handicap_placement=True, komi=0.5, clock=dict(fixture["clock"], game_id=game_id))
+        game = dict(fixture, game_id=game_id, width=width, height=height, handicap=2, moves=[],
+                    free_handicap_placement=True, komi=0.5, clock=dict(
+                        fixture["clock"], game_id=game_id, current_player=7, last_move=time.time_ns() // 1_000_000))
         await client.ws.send(json.dumps([f"game/{game_id}/gamedata", game]))
         if game_id != 43:
             await client.expect("game/disconnect", {"game_id": game_id}, ack=False)
-            await client.ui("lobby", selected=f"{preference}×{preference}")
+            await client.ui("lobby", selected=preference)
     cells = ["0"] * (size * size)
     last = -1
     for ply, index in enumerate((size * size - 1, 0)):
@@ -235,10 +236,59 @@ async def open_by_id(client, fixture, preference):
                                      {"phase": "finished", "winner": 7, "outcome": "Resignation"}]))
     await client.ui("finish", result="Black wins · Resignation")
     await client.expect("game/disconnect", {"game_id": 43}, ack=False)
-    await client.ui("lobby", selected=f"{preference}×{preference}")
+    await client.ui("lobby", selected=preference)
 
 
-async def play(clients, engine, record, directory, saved, preference):
+async def cross_mode(client, settings):
+    # A strict plain GTP peer makes the remote game end with territory, rather
+    # than relying on an engine's play or score estimate to reach that state.
+    commands = [
+        ("name", "Loopback GTP"),
+        ("list_commands", "genmove\nplay\nundo\nfinal_status_list"),
+        ("boardsize 13", ""), ("clear_board", ""), ("komi 7.5", ""),
+        ("play b N1", ""), ("genmove w", "pass"), ("play b pass", ""),
+        ("final_status_list dead", ""),
+    ]
+
+    async def peer(reader, writer):
+        try:
+            for expected, response in commands:
+                line = (await reader.readline()).decode().strip()
+                check(line == expected, f"expected remote {expected!r}, got {line!r}")
+                writer.write(f"= {response}\n\n".encode())
+                await writer.drain()
+            check(not await reader.readline(), "unexpected remote command after scoring")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with asyncio.TaskGroup() as tasks:
+        async with await asyncio.start_server(lambda r, w: tasks.create_task(peer(r, w)), "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            # Old settings had a level and an address, but no dimensions.
+            settings.mkdir(exist_ok=True)
+            (settings / "gnugo-level").write_text("0\n")
+            (settings / "remote.json").write_text(json.dumps({"address": f"127.0.0.1:{port}"}))
+            client.size = 9
+            await client.ui("offline-switch", saved=19, photo="offline-9")
+            client.size = 13
+            await client.ui("remote", port=str(port), name="Loopback GTP", color=1, tap=["13×13"],
+                            remembered=["KataGo", "Black", "Normal", "Yes", "19×19"], selected=["13×13"])
+            await client.ui("board", ply=0, mine=True, stones="0" * 169, photo="remote-13")
+            await client.ui("move", point=168)
+            cells = "0" * 168 + "1"
+            await client.ui("board", ply=2, mine=True, last=-1, stones=cells)
+            await client.ui("move", point=-1)
+            score = dict(board=cells, stones="", black="".join(encode(i, 13) for i in range(168)),
+                         white="", blackTotal="169", whiteTotal="7.5")
+            await client.ui("accept", **score)
+            await client.ui("finish", remote=True, result="Black wins · 161.5 points", **score)
+            client.size = 9
+            await client.ui("offline-switch", saved=9, photo="offline-9-restored")
+    client.size = 19
+
+
+async def play(clients, engine, record, directory, settings, saved, preference):
     size = engine.size
     async def both(*tasks):
         return await asyncio.gather(*tasks)
@@ -312,12 +362,15 @@ async def play(clients, engine, record, directory, saved, preference):
         return await engine.stones()
 
     await engine.setup()
+    switched = not record and size == 19
+    if switched:
+        await cross_mode(clients[7], settings / "7")
     for player, client in clients.items():
         await client.ui("button", label="Sign in with OGS")
         await client.expect("automatch/list", {}, ack=False)
         if not record:
             await search(client, saved, preference, reconnect=player == 9)
-    if not record:
+    if not record and not switched:
         await open_by_id(clients[7], fixture, preference)
     for c in clients.values():
         await c.ws.send(json.dumps(["active_game", {"id": 42, "width": size, "height": size, "phase": "play"}]))
@@ -331,6 +384,10 @@ async def play(clients, engine, record, directory, saved, preference):
             who = PLAYERS[ply % 2]
             photo = {0: "opening", 5: "recovered", 30: "play"}.get(ply)
             await board(ply, last, stones, photo)
+            if not ply and switched:
+                for file, expected in [("gnugo-size", 9), ("remote-size", 13), ("quick-match-size", preference)]:
+                    check((settings / "7" / file).read_text().strip() == str(expected), f"{file} changed across modes")
+                print("PASS same-process offline 9×9 → remote GTP 13×13 → offline 9×9 → OGS resume 19×19")
             if ply == 2:
                 await undo(9, "Withdraw request")
                 await board(ply, last, stones)
@@ -404,11 +461,15 @@ async def play(clients, engine, record, directory, saved, preference):
     for c in clients.values():
         await c.ui("finish", result=result, board=stones, stones=removed, both=not record, **expected)
         await c.expect("game/disconnect", {"game_id": 42}, ack=False)
-        await c.ui("lobby", selected=f"{preference}×{preference}")
+        await c.ui("lobby", selected=preference)
+    if switched:
+        await open_by_id(clients[7], fixture, preference)
+    for c in clients.values():
         await c.ui("quit")
     await engine.gtp("quit")
     return dict(moves=len(history), captures=captures, result=result,
-                positions_checked=positions, undone_and_replayed=undone)
+                positions_checked=positions, undone_and_replayed=undone,
+                cross_mode_switches_checked=switched)
 
 
 async def scenario(directory, size, record, settings, saved, preference):
@@ -444,7 +505,7 @@ async def scenario(directory, size, record, settings, saved, preference):
                 GOBAN_OFFLINE_DIR=str(settings / str(player)),
                 GOBAN_TEST_PORT=str(server.sockets[0].getsockname()[1]))), size)
         async with asyncio.timeout(120):
-            result = await play(clients, engine, record, directory, saved, preference)
+            result = await play(clients, engine, record, directory, settings, saved, preference)
     expected = [7, 7, 9] if record else [7, 7, 9, 9]
     check(sorted(closed) == expected, f"incomplete WebSocket handshakes: {closed}")
     for c in clients.values():

@@ -56,6 +56,14 @@ class Acceptance {
         tap(item->mapToScene(item->boundingRect().center()).toPoint());
     }
     static bool dark(const QImage &image, QPoint p) { return qGray(image.pixel(p)) < 128; }
+    void selectedSize(int size) {
+        const auto image = view.grabWindow();
+        for (int n : {9, 13, 19}) {
+            auto *choice = control(QString("%1×%1").arg(n), "label");
+            if (dark(image, choice->mapToScene(QPointF(16, 16)).toPoint()) != (n == size))
+                throw std::runtime_error("wrong remembered board size");
+        }
+    }
     struct Geometry {
         QQuickItem *item;
         int size;
@@ -109,7 +117,12 @@ class Acceptance {
         auto *item = root->findChild<QQuickItem *>("board");
         if ((size != 9 && size != 13 && size != 19) || !item || item->property("size").toInt() != size)
             throw std::runtime_error("unexpected rendered board size");
-        return {item, size, item->property("inset").toReal(), item->property("pitch").toReal()};
+        const auto bounds = item->mapRectToScene(item->boundingRect());
+        if (bounds != QRectF(0, 234, 1404, 1404) || bounds.bottom() > view.height())
+            throw std::runtime_error("board is not full-width within the tablet viewport");
+        // Derive the expected grid from the viewport and requested size, not from QML's hit mapping.
+        const auto pitch = bounds.width() / (size + 0.5);
+        return {item, size, 0.75 * pitch, pitch};
     }
     static int expectedSize(const QJsonObject &cmd) {
         return cmd.contains("size") ? cmd["size"].toInt() : 19;
@@ -162,11 +175,17 @@ class Acceptance {
         }, "move count, pending state or playable side");
         const auto grid = geometry(expectedSize(cmd));
         const auto expected = cmd["stones"].toString();
+        until([&] { return grid.item->property("paints").toInt() > 0; }, "board never painted");
         const auto image = view.grabWindow();
         grid.checkDimensions(image, expected);
+        if (!dark(image, grid.point(0, 36, 0)) ||
+            !dark(image, grid.point(grid.count() - 1, 0, -36)))
+            throw std::runtime_error("missing board grid at viewport corners");
         const int last = cmd["last"].toInt(-1);
         if (last < -1 || last >= grid.count() || (last >= 0 && expected[last] == '0'))
             throw std::runtime_error("last move is not on a stone");
+        if (root->property("preview").toInt() != -1 || grid.item->property("last").toInt() != last)
+            throw std::runtime_error("stale preview or last move");
         for (int i = 0; i < grid.count(); ++i) {
             const int color = grid.stone(image, i);
             if (expected[i].digitValue() != color ||
@@ -175,8 +194,11 @@ class Acceptance {
                          expected[i].digitValue(), color, last);
                 throw std::runtime_error("board pixels or last-move marker disagree with GNU Go");
             }
+            if (!color && grid.territory(image, i))
+                throw std::runtime_error("territory shown during play");
+            grid.checkCross(image, i, color, false);
         }
-        if (!ply && !field("remote").toBool()) {
+        if (!ply && !field("local").toBool() && !field("remote").toBool()) {
             for (const char *key : {"black", "white"}) {
                 auto digits = root->property(key).value<QJSValue>().property("text").toString();
                 if (digits == "--:--" || !find(root, "text", digits))
@@ -189,6 +211,7 @@ class Acceptance {
             save(image, cmd["photo"].toString());
     }
     void offline();
+    void offlineSwitch(const QJsonObject &cmd);
     void remoteSetup(const QJsonObject &cmd);
     // Controllers supply independent GTP observations, never UI state to install.
     void dispatch(const QJsonObject &cmd) {
@@ -206,13 +229,12 @@ class Acceptance {
             button("Reconnect");
         } else if (action == "remote") {
             remoteSetup(cmd);
+        } else if (action == "offline-switch") {
+            offlineSwitch(cmd);
         } else if (action == "lobby") {
             screen("lobby");
             control("Select rated play", "label");
-            const auto image = view.grabWindow();
-            auto *choice = control(cmd["selected"].toString(), "label");
-            if (!dark(image, choice->mapToScene(QPointF(16, 16)).toPoint()))
-                throw std::runtime_error("wrong remembered Quick Match size");
+            selectedSize(cmd["selected"].toInt());
         } else if (action == "find") {
             button(cmd["choice"].toString());
             button("Select rated play");

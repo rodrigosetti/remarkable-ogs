@@ -220,3 +220,49 @@ void Acceptance::offline() {
     photo("lobby");
     qInfo() << side << "ply" << ply << result;
 }
+
+void Acceptance::offlineSwitch(const QJsonObject &cmd) {
+    const int size = expectedSize(cmd);
+    const auto name = cmd["photo"].toString();
+    const auto sizeLabel = QString("%1×%1").arg(size);
+    screen("signin");
+    button("offlineGame", "objectName");
+    screen("offline");
+    check(control("offlineLevel", "objectName")->property("text").toString() == "0",
+          "legacy GNU Go level lost");
+    selectedSize(cmd["saved"].toInt());
+    button(sizeLabel);
+    button("startOffline", "objectName");
+    screen("play");
+    control("GNU Go · Level 0", "text");
+    control("Chinese  /  Untimed  /  Komi 7.5", "text");
+
+    const int corner = size * size - 1;
+    QString cells(size * size, '0');
+    board({{"size", size}, {"ply", 0}, {"mine", true}, {"stones", cells}, {"photo", name}});
+    dispatch({{"action", "move"}, {"size", size}, {"point", corner}});
+    until([&] { return field("moveNo").toInt() == 2 && field("canPlay").toBool(); },
+          "missing GNU Go reply after the corner tap");
+    const auto grid = geometry(size);
+    const auto image = view.grabWindow();
+    int reply = -1;
+    for (int i = 0; i < grid.count(); ++i) {
+        if (grid.stone(image, i) == 2) {
+            check(reply == -1, "extra white stone after the mode switch");
+            reply = i;
+        }
+    }
+    check(reply >= 0 && reply != corner, "missing white stone after the mode switch");
+    cells[corner] = '1';
+    cells[reply] = '2';
+    board({{"size", size}, {"ply", 2}, {"mine", true}, {"stones", cells}, {"last", reply}});
+    const int preview = reply == 0 ? 1 : 0;
+    tap(grid.point(preview));
+    check(root->property("preview").toInt() == preview, "wrong preview after switching to GNU Go");
+    button("Resign");
+    button("Confirm resignation");
+    screen("result");
+    control("White wins · Resignation", "text");
+    button("Lobby");
+    screen("signin");
+}

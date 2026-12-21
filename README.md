@@ -10,7 +10,7 @@ Play Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/asivery/
 | [Remote engine](#play-against-a-remote-engine) | A trusted Go Text Protocol (GTP) server over TCP. |
 | [Online Go Server (OGS)](#play-on-ogs) | An OGS account, a build with a public OAuth client ID and a phone for pairing. Human play only. |
 
-**Tablet status:** Offline launch and GNU Go’s opening move are verified on firmware 3.29.1.0 with AppLoad 0.6.0. Remote engine play over Wi-Fi, phone pairing and a complete live OGS game still need device testing.
+**Tablet status:** An earlier build launched offline and played GNU Go’s opening move on firmware 3.29.1.0 with AppLoad 0.6.0. Board-size switching and viewport fit are checked on the Mac host, not on the physical tablet. Wi-Fi continuity, phone pairing and live OGS play still need device testing.
 
 [Build for reMarkable 2](#build-for-remarkable-2) · [Board controls](#board-controls) · [Tests](#reproduce-the-checks) · [License](#license)
 
@@ -54,6 +54,8 @@ If the tablet times out, look for `Connected:` in the terminal. If it never appe
 
 ## Board controls
 
+Choose **9×9**, **13×13** or **19×19** before starting an offline or remote game or confirming rated Quick Match. Each mode remembers its own selection; previous installs without a saved size start at 19×19. A smaller grid still fills the board's width, with more space between intersections.
+
 In a live game **your clock is always below**; the board does not rotate. Press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview.
 
 For an online undo, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
@@ -67,11 +69,17 @@ Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accep
 1. [Build Goban with an OGS client ID](#build-for-remarkable-2) and install it on the tablet.
 2. [Pair with your phone](#sign-in-on-remarkable-without-a-computer).
 3. Check the account name in the lobby. Nothing is queued on launch or login.
-4. For an **unrated** test, arrange and accept a private challenge on OGS with another human. Open the game by numeric ID (from `/game/ID`) or use **Resume**. Choose 19×19, Japanese, Chinese or AGA rules and **live** byo-yomi or Fischer, not rapid, blitz or correspondence. For free handicap placement Black places the indicated number of stones before White plays. Check the rating, terms, sides and both clocks before playing. Continue unsupported games on OGS.
+4. For an **unrated** test, arrange and accept a private challenge on OGS with another human. Choose a square 9×9, 13×13 or 19×19 board, Japanese, Chinese or AGA rules, and **live** byo-yomi or Fischer (not rapid, blitz or correspondence). Open the game by numeric ID (from `/game/ID`) or use **Resume**. Goban uses the dimensions reported by OGS, not the Quick Match selection, and opening a game does not change that preference. For free handicap placement Black places the indicated stones before White plays. Check the rating, terms, sides and both clocks before playing. Continue unsupported games, including other board dimensions, on OGS.
 5. Play legal moves, check a turn switch and a capture, and verify resumption by ID. When safe, check reconnection and that no move repeats. Finish by mutual passes and scoring, or check an authoritative resignation/timeout result. Verify the result against OGS and return to the lobby.
-6. **Only if you want a rated game**, separately use **Select rated play → Confirm rated search**. The human Quick Match API has no unranked flag. Treat this as rated: 19×19, no handicap, ±3 ranks. Goban prefers AGA but accepts Japanese rules. One [flexible search](https://github.com/online-go/online-go.com/blob/main/src/views/Play/QuickMatch.tsx) lists live Fischer first (10 min + 10 s per move, 1 h cap) and also accepts live byo-yomi (20 min + 5 × 30 s). Check the actual clock, rules, komi and `Rated` label in the game.
+6. **Only if you want a rated game**, choose one board size under **Rated Quick Match**, then tap **Select rated play → Confirm rated [size]**. The human Quick Match API has no unranked flag. One [flexible search](https://github.com/online-go/online-go.com/blob/main/src/views/Play/QuickMatch.tsx) requests the selected size only, no handicap, ±3 ranks and preferably AGA (Japanese also accepted). Check the actual clock, rules, komi and `Rated` label in the game.
 
-For **40 minutes + 10 seconds per move**, arrange a custom live 19×19 Fischer game on OGS and open it by ID or use **Resume**. Quick Match only offers [preset clocks](https://github.com/online-go/online-go.com/blob/main/src/views/Play/SPEED_OPTIONS.ts), not custom starting times.
+| Quick Match size | Preferred live Fischer | Also accepts live byo-yomi |
+| --- | --- | --- |
+| 9×9 | 3 min + 10 s per move, 30 min cap | 5 min + 5 × 30 s |
+| 13×13 | 5 min + 10 s per move, 30 min cap | 10 min + 5 × 30 s |
+| 19×19 | 10 min + 10 s per move, 60 min cap | 20 min + 5 × 30 s |
+
+For **40 minutes + 10 seconds per move**, arrange a custom live Fischer game on a supported board size on OGS and open it by ID or use **Resume**. Quick Match only offers [preset clocks](https://github.com/online-go/online-go.com/blob/main/src/views/Play/SPEED_OPTIONS.ts), not custom starting times.
 
 Online games remain human-only. Team games, correspondence, chat, hints and analysis are not supported. Japanese games use simple ko, Chinese games use positional superko and AGA games use situational superko (same stones and same player to move). None allows self-capture. Fischer clocks show the per-move increment; the game terms include the bank cap. Live games use server time and results, not a local timeout decision.
 
@@ -128,7 +136,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |
-| `make acceptance` | Play an entire 19×19 game between two offscreen Qt clients with GNU Go choosing both sides. No OGS traffic. |
+| `make acceptance` | Play full 9×9, 13×13 and 19×19 games between two offscreen Qt clients with GNU Go choosing both sides. Before the 19×19 resume, switch one client from offline 9×9 to remote GTP 13×13 and back to offline 9×9 without restarting. No traffic to OGS. |
 | `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
 | `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `scoring.png`. |
 | `make profile` | Same 120-second simulation, then a five-second real-time offline sample with a running clock. |
@@ -145,7 +153,7 @@ For `make acceptance-remote`, install Homebrew KataGo and Python 3.11+. The firs
 
 `make acceptance` and `make acceptance-beta` each launch two native Qt windows offscreen, each with its own Rust process. The driver clicks sign-in, Resume, board intersections, Play, Pass, Accept score and Lobby. A local WebSocket peer checks the outgoing OGS commands and drops the fifth move's reply and broadcast to the sender. The clients withdraw one undo request, decline a two-move request and accept another request. GNU Go rolls back the move (a capture in self-play), then the driver checks both restored boards before replaying it.
 
-Before every turn the test checks the rendered pixels of all 361 intersections and the last-move marker against GNU Go. It checks the visible result and both clients' clean exit. See `dist/acceptance/` or `dist/acceptance-beta/` for screenshots, `moves.jsonl` and the success-only `result.json`.
+Before every turn the test checks all intersections (361 on 19×19) and the last-move marker against GNU Go. The same-process sequence starts with old settings that have no engine sizes, checks the remembered sizes independently, and leaves a preview or scored territory before switching. It verifies that the new board fits the 1404×1872 viewport, renders only the new game, and maps taps to the new grid. Both clients must show the visible result and exit cleanly. See `dist/acceptance/{9,13,19}/` or `dist/acceptance-beta/` for screenshots and `moves.jsonl`; the top-level `result.json` is written only on success.
 
 The [beta game](https://beta.online-go.com/game/10399) is a completed Chinese-rules blitz game. Replay uses its moves, removal proposal and outcome with local identities and a supported live clock. This is **not** a new game on OGS. Neither test verifies real OAuth, matchmaking, physical tablet input or E Ink. [OGS requires separate moderator-approved bot accounts even on beta](https://github.com/online-go/gtp2ogs#connecting-to-the-beta-server); never connect this driver to a human account.
 
