@@ -3,30 +3,124 @@ import QtTest
 import '../../ui'
 
 Item {
-    width: 702; height: 702
-    Board { id: board; transformOrigin: Item.TopLeft; scale: 0.5; playable: true }
+    width: 702; height: 758
+    Item {
+        id: surface
+        width: 702; height: 702
+        Board { id: board; transformOrigin: Item.TopLeft; scale: 0.5 }
+    }
+    PlayerClock {
+        id: clock
+        y: 702; scale: 0.5; transformOrigin: Item.TopLeft
+        side: 1; clock: ({text:'10:00',periods:0,overtime:false})
+    }
+    SignalSpy { id: marks; target: board; signalName: 'mark' }
     TestCase {
         name: 'Board'
         when: windowShown
-        function test_corners() {
-            for (const p of [0,18,342,360]) {
-                mouseClick(board.parent, 27 + (p%19)*36, 27 + Math.floor(p/19)*36)
-                compare(board.preview, p)
+
+        // Physical coordinates on the half-scale surface, independent of Board.hit().
+        function pitch(size) { return ({9: 73.894737, 13: 52, 19: 36})[size] }
+        function pixel(size, n) { return Math.round(pitch(size) * (0.75 + n)) }
+        function red(image, size, col, row, dx = 0, dy = 0) {
+            return image.red(pixel(size, col) + dx, pixel(size, row) + dy)
+        }
+        function empty(size) { return Array(size * size).fill(0) }
+        function points(size) {
+            const end = size - 1, mid = end / 2
+            return [[0,0], [end,0], [0,end], [end,end], [mid,0], [end,mid], [mid,end], [0,mid], [mid,mid]]
+        }
+        function reset(size) {
+            board.playable = true
+            board.scoring = false
+            board.showScore(null)
+            board.sync(empty(size), -1, size)
+            marks.clear()
+        }
+        function test_gestures_data() {
+            return [9, 13, 19].map(size => ({tag: String(size), size: size}))
+        }
+        function test_gestures(data) {
+            const size = data.size
+            reset(size)
+            const end = size - 1, mid = end / 2
+            for (const [col, row] of points(size)) {
+                // Aim away from the exact intersection, but inside its target.
+                const dx = col === end ? -0.2 : 0.2, dy = row === end ? -0.2 : 0.2
+                mouseClick(surface, pixel(size, col + dx), pixel(size, row + dy))
+                compare(board.preview, row * size + col)
+            }
+            const offset = Math.round(pitch(size) * 0.13)
+            compare(red(grabImage(surface), size, mid, mid, offset, offset), 0)
+            mousePress(surface, pixel(size, 0), pixel(size, 0))
+            mouseMove(surface, pixel(size, end), pixel(size, mid))
+            compare(board.preview, mid * size + end)
+            mouseRelease(surface, 1, pixel(size, mid))
+            compare(board.preview, -1)
+            compare(red(grabImage(surface), size, mid, mid, offset, offset), 255)
+
+            const occupied = mid * size + end
+            board.delta([[occupied, 2]], occupied)
+            mouseClick(surface, pixel(size, end), pixel(size, mid))
+            compare(board.preview, -1)
+            compare(marks.count, 0)
+            board.playable = false
+            board.scoring = true
+            for (const [col, row] of points(size)) {
+                mouseClick(surface, pixel(size, col), pixel(size, row))
+                compare(marks.signalArguments[marks.count - 1][0], row * size + col)
+                compare(board.preview, -1)
+            }
+            mouseClick(surface, 1, pixel(size, mid))
+            compare(marks.count, 9)
+        }
+        function test_resizeAndMarks() {
+            reset(19)
+            for (const size of [19, 9, 13, 19]) {
+                const end = size - 1, mid = end / 2, star = size === 9 ? 2 : 3
+                const dx = Math.round(pitch(size) * 0.17)
+                const dot = Math.round(pitch(size) * 0.06)
+                const cells = empty(size)
+                for (const [col, row] of points(size)) cells[row * size + col] = 1
+                cells[end * size + end] = 2
+                if (size === 19) board.sync(cells, 0) // Legacy Main.qml caller.
+                else board.sync(cells, 0, size)
+                compare(board.preview, -1)
+                const image = grabImage(surface)
+                for (const [col, row] of points(size))
+                    compare(red(image, size, col, row, dx, dx), col === end && row === end ? 255 : 0)
+                compare(red(image, size, 0, 0), 255) // Last move on black.
+                verify(red(image, size, end, end, Math.round(pitch(size) * 0.44), 0) < 128) // White outline.
+                compare(red(image, size, star, star, dot, dot), 0)
+                compare(red(image, size, mid, star, dot, dot), size === 19 ? 0 : 255)
+                compare(red(image, size, star, end, dx, dx), 255) // No previous score marks.
+                compare(red(image, size, star, 0, dx, -dx), 255)
+
+                const markers = empty(size)
+                markers[0] = 3
+                markers[end * size + star] = 1
+                markers[star] = 2
+                board.showScore({markers: markers})
+                const scored = grabImage(surface)
+                compare(red(scored, size, 0, 0, dx, dx), 255) // Dead cross.
+                compare(red(scored, size, star, end, dot, dot), 0) // Black territory.
+                compare(red(scored, size, star, 0), 255) // White territory interior.
+                verify(red(scored, size, star, 0, dx, -dx) < 128) // White territory outline.
+                mouseClick(surface, pixel(size, star), pixel(size, star))
+                compare(board.preview, star * size + star)
             }
         }
-        function test_occupied() {
-            board.put(20,2)
-            mouseClick(board,126,126)
-            compare(board.preview,-1)
-            compare(board.at(20),2)
-        }
-        function test_drag() {
-            mousePress(board,54,54)
-            mouseMove(board,270,270)
-            compare(board.preview,60)
-            mouseRelease(board,-20,270)
-            compare(board.preview,-1)
-            compare(board.at(60),0)
+        function test_clockTicks() {
+            reset(19)
+            tryVerify(() => board.paints > 0)
+            grabImage(surface)
+            const paints = board.paints, changes = clock.changes
+            for (const text of ['09:59', '09:58', '09:57']) {
+                clock.clock = {text: text, periods: 0, overtime: false}
+                grabImage(surface)
+            }
+            compare(clock.changes, changes + 3)
+            compare(board.paints, paints)
         }
     }
 }

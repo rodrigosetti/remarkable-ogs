@@ -2,6 +2,7 @@
   <qresource prefix="/ui">
     <file>Main.qml</file>
     <file>Board.qml</file>
+    <file>BoardSizeSelector.qml</file>
     <file>Stone.qml</file>
     <file>PlayerClock.qml</file>
     <file>ScoreLine.qml</file>

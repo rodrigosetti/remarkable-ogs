@@ -11,7 +11,11 @@ Item {
     property bool scoring: false
     property int last: -1
     property bool counted: false
+    property int size: 19
+    readonly property real pitch: width / (size + 0.5)
+    readonly property real inset: 0.75 * pitch
     signal mark(int point)
+    onSizeChanged: grid.requestPaint()
     onPlayableChanged: if (!playable) preview = -1
 
     function at(index) { return stones.itemAt(index).side }
@@ -19,9 +23,13 @@ Item {
         const item = stones.itemAt(index)
         if (item.side !== color) { item.side = color; changes++ }
     }
-    function sync(cells, point) {
+    function sync(cells, point, size = 19) {
         preview = -1
-        for (let i = 0; i < 361; i++) put(i, cells[i])
+        if (board.size !== size) {
+            counted = false
+            board.size = size
+        }
+        for (let i = 0; i < stones.count; i++) put(i, cells[i])
         last = point
     }
     function delta(items, point) {
@@ -32,51 +40,67 @@ Item {
     function showScore(score) {
         if (!score && !counted) return
         counted = !!score
-        for (let i = 0; i < 361; i++) {
+        for (let i = 0; i < stones.count; i++) {
             const item = stones.itemAt(i)
             const mark = score ? score.markers[i] : 0
             if (item.mark !== mark) item.mark = mark
         }
     }
+    function intersection(n) { return inset + pitch * n }
     function hit(px, py) {
-        const col = Math.round((px - 54) / 72), row = Math.round((py - 54) / 72)
-        if (col < 0 || row < 0 || col > 18 || row > 18) return -1
-        return col + 19 * row
+        const col = Math.round((px - inset) / pitch), row = Math.round((py - inset) / pitch)
+        if (col < 0 || row < 0 || col >= size || row >= size) return -1
+        return col + size * row
     }
     Canvas {
+        id: grid
         anchors.fill: parent
         onPaint: {
             board.paints++
             const g = getContext('2d')
             g.fillStyle = 'white'; g.fillRect(0, 0, width, height)
             g.fillStyle = 'black'
-            for (let n = 0; n < 19; n++) {
-                const edge = n === 0 || n === 18
-                const line = edge ? 6 : 3
-                const p = 54 + 72 * n - Math.floor(line / 2)
-                g.fillRect(p, 51, line, 1302)
-                g.fillRect(51, p, 1302, line)
+            const last = board.size - 1
+            const start = board.inset - 3
+            const length = last * board.pitch + 6
+            for (let n = 0; n <= last; n++) {
+                const line = n === 0 || n === last ? 6 : 3
+                const p = board.intersection(n) - Math.floor(line / 2)
+                g.fillRect(p, start, line, length)
+                g.fillRect(start, p, length, line)
             }
-            for (let y = 3; y <= 15; y += 6) {
-                for (let x = 3; x <= 15; x += 6) {
-                    g.beginPath(); g.arc(54 + x * 72, 54 + y * 72, 10, 0, Math.PI * 2); g.fill()
+            const near = board.size === 9 ? 2 : 3
+            const middle = last / 2
+            const far = last - near
+            for (const y of [near, middle, far]) {
+                for (const x of [near, middle, far]) {
+                    if (board.size !== 19 && (x === middle) !== (y === middle)) continue
+                    g.beginPath()
+                    g.arc(board.intersection(x), board.intersection(y), 10 * board.pitch / 72, 0, Math.PI * 2)
+                    g.fill()
                 }
             }
         }
     }
+    component PositionedStone: Stone {
+        required property int point
+        x: board.intersection(point % board.size) - width / 2
+        y: board.intersection(Math.floor(point / board.size)) - height / 2
+        scale: board.pitch / 72
+    }
     Repeater {
         id: stones
-        model: 361
-        Stone {
+        model: board.size * board.size
+        PositionedStone {
             required property int index
-            x: 20 + index % 19 * 72; y: 20 + Math.floor(index / 19) * 72
+            point: index
             last: !board.counted && index === board.last
         }
     }
-    Stone {
+    PositionedStone {
+        point: board.preview
         tentative: true
-        side: board.preview < 0 ? 0 : board.side
-        x: 20 + board.preview % 19 * 72; y: 20 + Math.floor(board.preview / 19) * 72
+        side: point < 0 ? 0 : board.side
     }
     MouseArea {
         anchors.fill: parent
