@@ -47,6 +47,7 @@ class Wire:
         self.port = port
         self.replies = asyncio.Queue()
         self.plays = []
+        self.refuse_size = False
 
     async def settings(self, engine, writer, initial=False):
         async def query(command):
@@ -77,18 +78,28 @@ class Wire:
     async def relay(self, reader, client):
         engine, writer = await asyncio.open_connection(LOOPBACK, self.port)
         self.plays = []
+        size = None
         try:
             while line := await reader.readline():
+                command = line.decode().strip().lower()
+                if command.startswith("boardsize "):
+                    size = int(command.split()[1])
+                    check(size == self.size, f"sent boardsize {size}, expected {self.size}")
+                    if self.refuse_size:
+                        client.write(b"? unsupported board size\n\n")
+                        await client.drain()
+                        check(not await reader.readline(), "sent another command after boardsize refusal")
+                        return
                 writer.write(line)
                 response = await engine.readuntil(b"\n\n")
-                command = line.decode().strip().lower()
                 check(response.startswith(b"="), f"KataGo rejected {command}: {response!r}")
                 if command == "name":
                     await self.settings(engine, writer, initial=True)
                 if command.startswith("komi "):
+                    check(size == self.size, "missing boardsize before komi")
                     await self.settings(engine, writer)
                 if command.startswith("play "):
-                    self.plays.append(point(command.split()[2]))
+                    self.plays.append(point(command.split()[2], size))
                 if command.startswith(("genmove ", "final_status_list ")):
                     forward = asyncio.get_running_loop().create_future()
                     self.replies.put_nowait((command, response[1:].decode().strip(), forward))
@@ -108,22 +119,22 @@ class Wire:
         return reply
 
 
-def count(cells, dead):
+def count(cells, dead, size):
     # Count AGA area independently from the rendered score, using KataGo's
     # dead stones (GNU Go's own final_score can settle open borders differently).
-    removed = [point(v) for v in dead.split()]
+    removed = [point(v, size) for v in dead.split()]
     alive = list(cells)
     for i in removed:
         check(alive[i] != "0", "KataGo marked an empty point dead")
         alive[i] = "0"
     area = {c: {i for i, stone in enumerate(alive) if stone == c} for c in "12"}
-    empty = set(range(361)) - area["1"] - area["2"]
+    empty = set(range(size * size)) - area["1"] - area["2"]
     while empty:
         region = [empty.pop()]
         borders = set()
         for i in region:
-            for j in (i - 19, i + 19, i - 1, i + 1):
-                if not 0 <= j < 361 or abs(i % 19 - j % 19) > 1:
+            for j in (i - size, i + size, i - 1, i + 1):
+                if not 0 <= j < size * size or abs(i % size - j % size) > 1:
                     continue
                 if j in empty:
                     region.append(j)
@@ -134,15 +145,20 @@ def count(cells, dead):
             area[borders.pop()].update(region)
     black, white = len(area["1"]), len(area["2"]) + 7.5
     winner = "Black" if black > white else "White"
-    return dict(board=cells, stones="".join(map(encode, removed)),
-                black="".join(map(encode, area["1"])), white="".join(map(encode, area["2"])),
+
+    def coordinates(indices):
+        return "".join(encode(i, size) for i in indices)
+
+    return dict(board=cells, stones=coordinates(removed),
+                black=coordinates(area["1"]), white=coordinates(area["2"]),
                 blackTotal=str(black), whiteTotal=str(white),
                 result=f"{winner} wins · {abs(black - white):g} points")
 
 
 async def play(ui, wire, engine, log):
+    size = engine.size
     history = []
-    cells = "0" * 361
+    cells = "0" * (size * size)
     captures = positions = 0
 
     async def board(photo=None, pending=False):
@@ -153,7 +169,7 @@ async def play(ui, wire, engine, log):
 
     async def record(color, vertex):
         nonlocal cells, captures
-        index = point(vertex)
+        index = point(vertex, size)
         await engine.gtp(f"play {color} {vertex}")
         after = await engine.stones()
         taken = after.count("0") - cells.count("0") + int(index >= 0)
@@ -167,7 +183,7 @@ async def play(ui, wire, engine, log):
     undone = False
     while len(history) < 600:
         move = await engine.gtp("reg_genmove black")
-        await ui("move", point=point(move))
+        await ui("move", point=point(move, size))
         taken = await record("black", move)
         await board("capture" if taken and taken == captures else None, pending=True)
         if history[-2:] == [-1, -1]:
@@ -197,12 +213,12 @@ async def play(ui, wire, engine, log):
                 await engine.gtp("undo")
             history.clear()
             cells = await engine.stones()
-            check(cells == "0" * 361, "GNU Go undo failed")
+            check(cells == "0" * (size * size), "GNU Go undo failed")
             await board("restored")
             log.write('{"undo":2}\n')
             undone = True
     check(history[-2:] == [-1, -1] and captures and undone, "missing double pass, capture or undo")
-    score = count(cells, await wire.receive("final_status_list dead"))
+    score = count(cells, await wire.receive("final_status_list dead"), size)
     await ui("accept", **score)
     await ui("finish", remote=True, **score)
     return dict(moves=len(history), captures=captures, positions_checked=positions, result=score["result"])
@@ -218,49 +234,79 @@ async def main(host, app):
         address = str(server.sockets[0].getsockname()[1])
         async with server, process("gnugo", "--mode", "gtp", "--level", "0", "--never-resign",
                                    "--chinese-rules", "-r", "23") as child:
-            engine = Referee(child)
-            check(await engine.gtp("version") == "3.8", "GNU Go 3.8 required")
-            await engine.setup()
+            check(await Referee(child).gtp("version") == "3.8", "GNU Go 3.8 required")
+            base = ["KataGo", "Black", "Normal", "No"]
+            modern = ["Modern human", "White", "Low", "Yes"]
+            classical = ["Classical human", "Black", "High", "Yes"]
+            historical = ["Historical pro", "Random", "Normal", "No"]
+            recent = ["Historical pro", "White", "Normal", "No"]
+            ordinary = (None, 0.5, 0.1, "false")
+            rank_20k = ("rank_20k", 0.5, 0.3, "true")
+            preaz_9d = ("preaz_9d", 1.2, 1.0, "true")
+            pro_1800 = ("proyear_1800", 0.85, 0.7, "false")
+            pro_2023 = ("proyear_2023", 0.85, 0.7, "false")
             cases = [
-                ("black", "KataGo", ["No"], ["KataGo", "Black", "Normal", "No"],
-                 None, (None, 0.5, 0.1, "false")),
-                ("white", "KataGo · Modern 20k", ["Modern human"] + ["−"] * 15 + ["White", "Low", "Yes"],
-                 ["Modern human", "White", "Low", "Yes"], "20k", ("rank_20k", 0.5, 0.3, "true")),
-                ("classical", "KataGo · Classical 9d", ["Classical human"] + ["+"] * 28 + ["Black", "High"],
-                 ["Classical human", "Black", "High", "Yes"], "9d", ("preaz_9d", 1.2, 1.0, "true")),
-                ("historical", "KataGo · Pro 1800", ["Historical pro"] + ["−10"] * 17 + ["Random", "Normal", "No"],
-                 ["Historical pro", "Random", "Normal", "No"], "1800", ("proyear_1800", 0.85, 0.7, "false")),
-                ("recent", "KataGo · Pro 2023", ["+10"] * 23 + ["−", "+", "White"],
-                 ["Historical pro", "White", "Normal", "No"], "2023", ("proyear_2023", 0.85, 0.7, "false")),
+                (9, "game", "KataGo", ["No"], base, None, ordinary),
+                (13, "game", "KataGo", [], base, None, ordinary),
+                (19, "game", "KataGo", [], base, None, ordinary),
+                (9, "modern", "KataGo · Modern 20k", ["Modern human"] + ["−"] * 15 + ["White", "Low", "Yes"],
+                 modern, "20k", rank_20k),
+                (13, "modern", "KataGo · Modern 20k", [], modern, "20k", rank_20k),
+                (19, "modern", "KataGo · Modern 20k", [], modern, "20k", rank_20k),
+                (9, "classical", "KataGo · Classical 9d", ["Classical human"] + ["+"] * 28 + ["Black", "High"],
+                 classical, "9d", preaz_9d),
+                (13, "classical", "KataGo · Classical 9d", [], classical, "9d", preaz_9d),
+                (19, "classical", "KataGo · Classical 9d", [], classical, "9d", preaz_9d),
+                (9, "historical", "KataGo · Pro 1800", ["Historical pro"] + ["−10"] * 17 + ["Random", "Normal", "No"],
+                 historical, "1800", pro_1800),
+                (19, "historical", "KataGo · Pro 1800", [], historical, "1800", pro_1800),
+                (19, "recent", "KataGo · Pro 2023", ["+10"] * 23 + ["−", "+", "White"],
+                 recent, "2023", pro_2023),
+                (13, "historical", "KataGo · Pro 2023", [], recent, "2023", pro_2023),
+                (9, "refused", "", [], recent, "2023", pro_2023),
+                (13, "restored", "KataGo · Pro 2023", [], recent, "2023", pro_2023),
             ]
             previous = {}
-            for label, name, taps, selected, value, wire.expected in cases:
-                async with process(host, "remote-acceptance", app, GOBAN_TEST_PLAYER=label) as device:
-                    ui = Client(device).ui
+            result = dict(games={}, human_openings=[])
+            for size, label, name, taps, selected, value, wire.expected in cases:
+                wire.size = size
+                wire.refuse_size = label == "refused"
+                size_label = f"{size}×{size}"
+                selected = [*selected, size_label]
+                case = f"{size}-{label}"
+                engine = Referee(child, size)
+                await engine.setup()
+                async with process(host, "remote-acceptance", app, GOBAN_TEST_PLAYER=case) as device:
+                    ui = Client(device, size).ui
                     color = {"Random": 0, "Black": 1, "White": 2}[selected[1]]
-                    await ui("remote", port=address, name=name, color=color, tap=taps, selected=selected,
-                             openingOnly=label != "black", **previous, **({"value": value} if value else {}))
-                    previous = dict(remembered=selected)
-                    if label == "black":
-                        with (directory / "moves.jsonl").open("w", buffering=1) as log:
-                            result = await play(ui, wire, engine, log)
+                    await ui("remote", port=address, name=name, color=color, tap=[size_label, *taps],
+                             selected=selected, openingOnly=label != "game", refusal=wire.refuse_size,
+                             **previous, **({"value": value} if value else {}))
+                    if wire.refuse_size:
+                        await ui("quit")
+                        continue
+                    previous = dict(remembered=selected, rememberedValue=value)
+                    if label == "game":
+                        with (directory / f"{size}-moves.jsonl").open("w", buffering=1) as log:
+                            result["games"][size] = await play(ui, wire, engine, log)
                     else:
                         move = await wire.receive("opening")
-                        check(point(move) != -1, "missing KataGo opening")
+                        index = point(move, size)
+                        check(index != -1, "missing KataGo opening")
                         black = bool(wire.plays)
                         if black:
-                            check(wire.plays == [point("D4")], "wrong Black opening")
+                            check(wire.plays == [point("D4", size)], "wrong Black opening")
                             await engine.gtp("play black D4")
                         winner = "White" if black else "Black"
                         await engine.gtp(f"play {winner} {move}")
-                        await ui("board", ply=2 if black else 1, mine=True, last=point(move),
+                        await ui("board", ply=2 if black else 1, mine=True, last=index,
                                  stones=await engine.stones(), photo="opening")
                         await ui("resign")
                         await ui("finish", remote=True, result=f"{winner} wins · Resignation")
-                    await engine.gtp("clear_board")
+                        result["human_openings"].append(dict(size=size, opponent=name, move=move))
                     await ui("quit")
-            result["opponents"] = [case[1] for case in cases]
-            await engine.gtp("quit")
+            result["refusal_preserved_settings"] = True
+            await Referee(child).gtp("quit")
     report.write_text(json.dumps(result, indent=2) + "\n")
     print(f"PASS GNU Go vs remote KataGo {result} — {directory}")
 

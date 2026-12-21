@@ -13,6 +13,10 @@ void Acceptance::remoteSetup(const QJsonObject &cmd) {
         if (hostField->property("text").toString() != host || portField->property("text").toString() != number)
             throw std::runtime_error("wrong remote address");
     };
+    auto rankOrYear = [&](const QJsonValue &value) {
+        if (value.isString())
+            control(value.toString(), "text");
+    };
     auto selections = [&](const QString &photo, const QJsonArray &labels) {
         const auto image = view.grabWindow();
         save(image, photo);
@@ -26,10 +30,11 @@ void Acceptance::remoteSetup(const QJsonObject &cmd) {
     const QString host = "127.0.0.1";
     if (cmd.contains("remembered")) {
         address(host, port);
+        rankOrYear(cmd["rememberedValue"]);
         selections("remembered", cmd["remembered"].toArray());
     } else {
         address("", "19190");
-        save(view.grabWindow(), "default");
+        selections("default", {"19×19"});
         button("remoteHost", "objectName");
         for (auto digit : host)
             QTest::keyClick(&view, digit.toLatin1());
@@ -41,10 +46,28 @@ void Acceptance::remoteSetup(const QJsonObject &cmd) {
     }
     for (const auto &label : cmd["tap"].toArray())
         button(label.toString());
-    if (cmd.contains("value"))
-        control(cmd["value"].toString(), "text");
+    rankOrYear(cmd["value"]);
     selections("setup", cmd["selected"].toArray());
     button("startRemote", "objectName");
+    if (cmd["refusal"].toBool()) {
+        const int size = expectedSize(cmd);
+        const auto message = QString("The engine refused a %1×%1 board.").arg(size);
+        until([&] {
+            return field("screen").toString() == "remote" && !field("busy").toBool() &&
+                   field("note").toString().startsWith(message);
+        }, "missing size refusal");
+        auto *error = control("remoteError", "objectName");
+        if (!error->property("text").toString().startsWith(message) ||
+            error->property("truncated").toBool() ||
+            error->mapToScene(error->boundingRect().bottomRight()).y() > view.height())
+            throw std::runtime_error("size refusal is clipped or hidden");
+        address(host, port);
+        control("startRemote", "objectName");
+        selections("refused", cmd["selected"].toArray());
+        button("remoteBack", "objectName");
+        screen("signin");
+        return;
+    }
     screen("play");
     const auto mine = field("mine").toInt();
     const auto color = cmd["color"].toInt();

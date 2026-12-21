@@ -165,6 +165,115 @@ fn setup_sizes_are_independent_of_legacy_level_and_address() {
     check(19, 13, 9);
 }
 
+#[tokio::test]
+async fn plain_gtp_size_refusal_keeps_last_successful_settings() {
+    let engine = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let limited = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = engine.local_addr().unwrap();
+    let limited_port = limited.local_addr().unwrap().port();
+    let dir = TestDir::new();
+    let settings = dir.settings();
+    let legacy = Options {
+        color: 0,
+        rank: -8,
+        year: 1885,
+        ..Options::default()
+    };
+    settings
+        .save(
+            "remote.json",
+            json!({"address": address, "options": legacy}).to_string(),
+        )
+        .unwrap();
+    let mut session = Session::with_settings(false, dir.settings());
+    session.intent(Intent::Remote, 0);
+    let saved = session.ui.last().unwrap();
+    assert_eq!(saved["size"], 19);
+    assert_eq!(saved["host"], "127.0.0.1");
+    assert_eq!(saved["port"], address.port());
+    assert_eq!(saved["options"], json!(legacy));
+
+    let options = Options::default();
+    let start = |port, size, options| Intent::StartRemote {
+        host: "127.0.0.1".into(),
+        port: u32::from(port),
+        options,
+        size,
+    };
+    async fn plain_peer(listener: &TcpListener, setup: &[(&str, &str)]) {
+        let preamble = [
+            ("name", "= GNU Go\n\n"),
+            (
+                "list_commands",
+                "= boardsize\nclear_board\nkomi\nplay\ngenmove\nundo\nfinal_status_list\n\n",
+            ),
+        ];
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut peer = BufReader::new(socket);
+        for &(command, reply) in preamble.iter().chain(setup) {
+            let mut line = String::new();
+            peer.read_line(&mut line).await.unwrap();
+            assert_eq!(line.trim(), command);
+            peer.write_all(reply.as_bytes()).await.unwrap();
+        }
+    }
+    let server = async {
+        for size in [13, 9] {
+            let command = format!("boardsize {size}");
+            if size == 9 {
+                plain_peer(&limited, &[(&command, "? unacceptable size\n\n")]).await;
+            }
+            plain_peer(
+                &engine,
+                &[(&command, "=\n\n"), ("clear_board", "=\n\n"), ("komi 7.5", "=\n\n")],
+            )
+            .await;
+        }
+    };
+    let client = async {
+        session.intent(start(address.port(), BoardSize::Thirteen, options), 0);
+        session.engine_reply().await;
+        assert_eq!(session.ui.last().unwrap()["white"], "GNU Go");
+
+        let open_setup = || {
+            let mut session = Session::with_settings(false, dir.settings());
+            session.intent(Intent::Remote, 0);
+            session
+        };
+        let mut session = open_setup();
+        session.intent(
+            start(
+                limited_port,
+                BoardSize::Nine,
+                Options { color: 2, ..options },
+            ),
+            0,
+        );
+        session.engine_reply().await;
+        let status = session.ui.last().unwrap();
+        assert_eq!(status["screen"], "remote");
+        assert_eq!(status["busy"], false);
+        assert!(status["note"].as_str().unwrap().contains("refused a 9×9 board"));
+        assert!(!session.ui.iter().any(|frame| frame["kind"] == "board"));
+
+        let restored = open_setup();
+        let saved = restored.ui.last().unwrap();
+        assert_eq!(saved["size"], 13);
+        assert_eq!(saved["port"], address.port());
+        assert_eq!(saved["options"], json!(options));
+
+        session.intent(start(address.port(), BoardSize::Nine, options), 0);
+        session.engine_reply().await;
+        assert_eq!(session.ui.last().unwrap()["screen"], "play");
+        assert_eq!(open_setup().ui.last().unwrap()["size"], 9);
+    };
+    timeout(Duration::from_secs(3), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap();
+}
+
 // Close the stream without a reply at a precise point in a GTP exchange.
 async fn connection(listener: &TcpListener, size: BoardSize, turns: &[(&str, &str)]) {
     let (socket, _) = listener.accept().await.unwrap();

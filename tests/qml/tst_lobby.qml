@@ -48,12 +48,15 @@ Item {
         function test_remoteRetryPreservesSettingsAndFitsTablet() {
             const options = {opponent:'modern',rank:-19,year:1970,color:1,variety:'normal',resign:true}
             const config = {screen:'remote',local:true,online:false,connection:'Remote engine',
-                            host:'192.168.100.254',port:19190,options:options,note:'',busy:false}
+                            host:'192.168.100.254',port:19190,options:options,size:13,note:'',busy:false}
             lobby.session = config
             waitForRendering(lobby)
             const down = findChild(lobby, 'rankDown')
             const up = findChild(lobby, 'rankUp')
             const rank = findChild(lobby, 'remoteRank')
+            const selector = findChild(lobby, 'remoteBoardSize')
+            compare(selector.selected, 13)
+            const small = selector.children.filter(item => item.label === '9×9')[0]
             mouseClick(down)
             verify(!down.enabled)
             for (let i = 0; i < 19; ++i) mouseClick(up)
@@ -65,19 +68,25 @@ Item {
             for (let i = 0; i < 9; ++i) mouseClick(up)
             compare(rank.text, '9d')
             verify(!up.enabled)
+            mouseClick(small)
             const start = findChild(lobby, 'startRemote')
             mouseClick(start)
             compare(requests.signalArguments[0][0],
-                    {action:'startremote',host:config.host,port:19190,options:Object.assign({}, options, {rank:9})})
+                    {action:'startremote',host:config.host,port:19190,size:9,options:Object.assign({}, options, {rank:9})})
             lobby.session = Object.assign({}, config, {busy:true})
-            verify(!start.enabled && findChild(lobby, 'remoteBack').enabled)
-            lobby.session = Object.assign({}, config, {note:'Could not connect. Check the GTP server, address and port.'})
+            verify(!start.enabled && !selector.enabled && findChild(lobby, 'remoteBack').enabled)
+            const note = 'The engine refused a 9×9 board. Choose a supported size or server.'
+            lobby.session = Object.assign({}, config, {note:note})
             waitForRendering(lobby)
             const error = findChild(lobby, 'remoteError')
             verify(error.visible && !error.truncated && error.height > 0)
+            compare(error.text, note)
             verify(error.mapToItem(lobby, error.width, error.height).y <= lobby.height)
             mouseClick(start)
             compare(requests.signalArguments[1][0], requests.signalArguments[0][0])
+            mouseClick(selector.children.filter(item => item.label === '19×19')[0])
+            mouseClick(start)
+            compare(requests.signalArguments[2][0].size, 19)
         }
 
         function test_ratingRequiresTwoDifferentControls() {

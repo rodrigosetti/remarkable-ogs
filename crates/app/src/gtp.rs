@@ -107,6 +107,21 @@ impl Remote {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct BoardSizeRefused(BoardSize);
+
+impl std::fmt::Display for BoardSizeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let side = self.0.side();
+        write!(
+            f,
+            "The engine refused a {side}×{side} board. Choose a supported size or server."
+        )
+    }
+}
+
+impl std::error::Error for BoardSizeRefused {}
+
 // A search owns either the GNU Go child or both halves of a TCP connection.
 // Dropping a cancelled operation must discard any partial command/reply.
 pub struct Gtp {
@@ -271,14 +286,33 @@ impl Gtp {
     }
 
     async fn initialize(&mut self) -> io::Result<()> {
-        self.command(&format!("boardsize {}", self.size.side()))
+        let reply = self
+            .exchange(&format!("boardsize {}", self.size.side()))
             .await?;
+        match reply.as_bytes().first() {
+            Some(b'=') => (),
+            Some(b'?') => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    BoardSizeRefused(self.size),
+                ));
+            }
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
         self.command("clear_board").await?;
         self.command(&format!("komi {KOMI}")).await?;
         Ok(())
     }
 
     async fn command(&mut self, command: &str) -> io::Result<String> {
+        let reply = self.exchange(command).await?;
+        if !reply.starts_with('=') {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(reply)
+    }
+
+    async fn exchange(&mut self, command: &str) -> io::Result<String> {
         let mut reply = String::with_capacity(command.len() + 1);
         reply.push_str(command);
         reply.push('\n');
@@ -294,9 +328,6 @@ impl Gtp {
             if reply[start..].trim().is_empty() {
                 break;
             }
-        }
-        if !reply.starts_with('=') {
-            return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(reply)
     }

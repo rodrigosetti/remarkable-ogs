@@ -3,7 +3,7 @@ mod tests;
 
 use crate::{
     game::{Game, Phase},
-    gtp::{EngineMove, Gtp, Remote},
+    gtp::{BoardSizeRefused, EngineMove, Gtp, Remote},
     session::Intent,
 };
 use goban_core::{Board, BoardSize};
@@ -358,6 +358,12 @@ impl Offline {
                 .into());
             }
             Err(error) if self.game.is_none() => {
+                if let Some(refusal) = error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<BoardSizeRefused>())
+                {
+                    return Err(refusal.to_string());
+                }
                 return Ok(match error.kind() {
                     io::ErrorKind::InvalidInput => {
                         "These settings need KataGo with HumanSL. Start the server with make katago."

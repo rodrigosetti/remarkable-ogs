@@ -26,7 +26,7 @@ if [[ $1 = acceptance || $1 = acceptance-beta || $1 = offline-acceptance || $1 =
         export GOBAN_OFFLINE_DIR="$settings" GOBAN_PAIRING=0 GOBAN_TEST_DIR="dist/$suite"
         mkdir -p "$GOBAN_TEST_DIR"
         if [[ $1 = remote-acceptance ]]; then
-            rm -f "$GOBAN_TEST_DIR"/{black,white}-failure.png
+            rm -f "$GOBAN_TEST_DIR"/*-failure.png
             python3 -B tests/remote.py "$build/goban-host" "$app"
             exit 0
         fi

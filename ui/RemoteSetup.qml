@@ -11,6 +11,7 @@ Column {
     property int side
     property string variety
     property bool resign
+    property int size: 19
     readonly property bool ranked: opponent === 'modern' || opponent === 'classical'
     readonly property string inputHint: {
         const parts = host.text.split('.')
@@ -30,8 +31,9 @@ Column {
         side = saved.color
         variety = saved.variety
         resign = saved.resign
+        size = session.size
     }
-    spacing: 26
+    spacing: 18
 
     Row {
         spacing: 12
@@ -40,7 +42,13 @@ Column {
         Stone { side: 2; anchors.verticalCenter: parent.verticalCenter }
     }
     Rectangle { width: parent.width; height: 5; color: 'black' }
-    Text { text: '19 × 19    /    AGA rules    /    7.5 komi    /    Untimed'; font.pixelSize: 38 }
+    Text { text: 'AGA rules    /    7.5 komi    /    Untimed'; font.pixelSize: 38 }
+    BoardSizeSelector {
+        objectName: 'remoteBoardSize'
+        selected: setup.size
+        enabled: !setup.session.busy
+        onChoose: size => setup.size = size
+    }
 
     component Heading: Text {
         font.pixelSize: 38; font.bold: true
@@ -169,7 +177,7 @@ Column {
             objectName: 'startRemote'; width: 728; height: 130; primary: true
             label: setup.session.busy ? 'Connecting…' : 'Start game'
             enabled: !setup.session.busy && !setup.inputHint
-            onClicked: setup.action({action:'startremote', host:host.text, port:Number(port.text),
+            onClicked: setup.action({action:'startremote', host:host.text, port:Number(port.text), size:setup.size,
                                      options:{opponent:setup.opponent, rank:setup.rank, year:setup.year,
                                               color:setup.side, variety:setup.variety, resign:setup.resign}})
         }
