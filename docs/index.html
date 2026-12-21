@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Goban · Pair your tablet</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f8f6ef; color: #22251f; font: 17px/1.5 system-ui, sans-serif }
+    main { width: min(100%, 28rem); margin: auto; padding: clamp(2rem, 10vh, 6rem) 1.5rem 2rem }
+    header { display: flex; align-items: center; gap: .75rem; font-weight: 650; letter-spacing: .04em }
+    h1 { margin: 2.25rem 0 1rem; font: 500 clamp(2.2rem, 9vw, 3rem)/1.08 Georgia, serif; letter-spacing: -.035em }
+    p { margin: 0 0 1.5rem }
+    code { display: block; padding: 1rem 0; border-block: 1px solid #bbbdb3; font-size: clamp(.78rem, 3.55vw, 1rem); overflow-wrap: anywhere }
+    button { width: 100%; padding: 1rem; margin-top: 1.5rem; background: #204c39; color: white; border: 0; border-radius: .6rem; font: inherit; font-weight: 600; cursor: pointer }
+    button:active { background: #163929 }
+    footer { margin-top: 1.5rem; font-size: .9rem; color: #53584e }
+    [hidden] { display: none }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+        <path d="M0 12h44M0 32h44M12 0v44M32 0v44" stroke="currentColor"/>
+        <circle cx="12" cy="12" r="9" fill="currentColor"/>
+        <circle cx="32" cy="32" r="8.5" stroke="currentColor" stroke-width="1.5" fill="white"/>
+      </svg>
+      Goban
+    </header>
+    <h1>Pair your tablet</h1>
+    <p>Open Goban on your reMarkable, choose <strong>Pair with phone</strong> and scan the QR code with your camera.</p>
+    <noscript>Enable JavaScript to pair with Goban.</noscript>
+    <code hidden></code>
+    <button type="button" hidden></button>
+    <footer>Use the same trusted Wi-Fi on both devices. Only sign in on online-go.com.</footer>
+  </main>
+  <script>
+    'use strict';
+    const redirect = 'https://rodrigosetti.github.io/remarkable-ogs/';
+    const storageKey = 'remarkable-ogs:pairing';
+    const title = document.querySelector('h1');
+    const message = document.querySelector('p');
+    const address = document.querySelector('code');
+    const action = document.querySelector('button');
+
+    function privateIPv4(ip) {
+      const parts = ip.split('.');
+      if (parts.length !== 4 || !parts.every(n => /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) <= 255)) return false;
+      const [a, b] = parts.map(Number);
+      return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    }
+
+    function retry(reason) {
+      title.textContent = 'Pairing stopped';
+      message.textContent = reason + ' Cancel pairing on the tablet and scan a new QR code.';
+      address.hidden = action.hidden = true;
+    }
+
+    function show(ip, label, destination) {
+      address.textContent = callback(ip);
+      address.hidden = action.hidden = false;
+      action.textContent = label;
+      action.onclick = () => { location.replace(destination); };
+    }
+
+    function callback(ip) {
+      return `http://${ip}:8765/callback`;
+    }
+
+    function pair() {
+      const start = new URLSearchParams(location.hash.slice(1));
+      const result = new URLSearchParams(location.search);
+      // Drop the QR fragment or OAuth response from this tab's history immediately.
+      history.replaceState(null, '', location.pathname);
+      if (self !== top) return retry('Open the link in your browser.');
+      if (start.size && !result.size) {
+        const ip = start.get('ip');
+        const client = start.get('client_id');
+        const state = start.get('state');
+        const challenge = start.get('code_challenge');
+        const nonce = /^[a-zA-Z0-9_-]{43}$/;
+        if (start.size !== 4 || !ip || !privateIPv4(ip) || !client || !nonce.test(state) || !nonce.test(challenge)) {
+          return retry('Invalid pairing link.');
+        }
+        const url = new URL('https://online-go.com/oauth2/authorize/');
+        url.search = new URLSearchParams({
+          response_type: 'code', client_id: client, redirect_uri: redirect,
+          scope: 'read write', state, code_challenge: challenge, code_challenge_method: 'S256'
+        });
+        sessionStorage.setItem(storageKey, JSON.stringify({ip, state, expires: Date.now() + 300000}));
+        message.textContent = 'Check that this address matches the one on your tablet. Continue in this tab to approve Goban on OGS.';
+        show(ip, 'Continue to OGS', url.href);
+      } else if (result.size) {
+        const pending = JSON.parse(sessionStorage.getItem(storageKey));
+        sessionStorage.removeItem(storageKey);
+        if (start.size || !pending || !privateIPv4(pending.ip) || !(Date.now() < pending.expires) ||
+            result.getAll('state').length !== 1 || !pending.state || result.get('state') !== pending.state) {
+          return retry('This tab has no matching active pairing.');
+        }
+        const denied = result.has('error');
+        const key = denied ? 'error' : 'code';
+        if (result.getAll(key).length !== 1 || !result.get(key) || (denied && result.has('code'))) {
+          return retry('Invalid response from OGS.');
+        }
+        const url = new URL(callback(pending.ip));
+        url.search = new URLSearchParams({state: pending.state, [key]: result.get(key)});
+        title.textContent = denied ? 'Sign-in declined' : 'Finish pairing';
+        message.textContent = denied ? 'Return to your tablet to cancel this pairing.' :
+          'Check the tablet address, then send the one-time sign-in code to Goban. Allow local network access if prompted.';
+        show(pending.ip, 'Return to Goban', url.href);
+      }
+    }
+
+    try {
+      pair();
+    } catch {
+      retry('Pairing needs browser storage in this tab.');
+    }
+  </script>
+</body>
+</html>

@@ -9,7 +9,7 @@ Column {
     Rectangle { width: parent.width; height: 5; color: 'black' }
     Text {
         width: parent.width; font.pixelSize: 40; wrapMode: Text.Wrap
-        text: 'Use the same trusted Wi-Fi. Scan with your camera and open rodrigosetti.github.io/goban-auth/ on your phone.'
+        text: 'Use the same trusted Wi-Fi. Scan with your camera and open rodrigosetti.github.io/remarkable-ogs/ on your phone.'
     }
     Canvas {
         id: qr

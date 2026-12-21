@@ -21,7 +21,7 @@ use tokio::{
 
 const PORT: u16 = 8765;
 const AUTHORIZE: &str = "https://online-go.com/oauth2/authorize/";
-const PHONE_REDIRECT: &str = "https://rodrigosetti.github.io/goban-auth/";
+const PHONE_REDIRECT: &str = "https://rodrigosetti.github.io/remarkable-ogs/";
 
 pub(super) struct Grant {
     pub code: String,
@@ -272,7 +272,7 @@ mod tests {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         for ip in ["192.168.1.23", "10.0.0.2", "172.16.0.3"] {
             let (mut url, redirect) = sign_in_urls("a&b", ip.parse().unwrap(), "state", verifier);
-            assert_eq!(redirect, "https://rodrigosetti.github.io/goban-auth/");
+            assert_eq!(redirect, "https://rodrigosetti.github.io/remarkable-ogs/");
             assert!(!url.as_str().contains(verifier));
             let fragment = url.fragment().unwrap().to_owned();
             url.set_fragment(None);
