@@ -42,9 +42,10 @@ Rectangle {
     }
     AppLoad {
         id: endpoint
-        applicationID: 'goban'
         onMessageReceived: (type, contents) => { if (!root.stopped && type === 101) root.receive(JSON.parse(contents)) }
     }
+    // Setting the ID registers the endpoint and can immediately deliver the first snapshot.
+    Component.onCompleted: endpoint.applicationID = 'goban'
     Item {
         id: surface
         width: 1404; height: 1872; anchors.centerIn: parent
