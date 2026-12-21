@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::{io, net::SocketAddrV4, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
@@ -46,10 +47,51 @@ pub enum EngineMove {
     Resign,
 }
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    Katago,
+    Modern,
+    Classical,
+    Historical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Variety {
+    Low,
+    Normal,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Options {
+    pub opponent: Style,
+    pub rank: i8,
+    pub year: u16,
+    pub color: u8,
+    pub variety: Variety,
+    pub resign: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            opponent: Style::Katago,
+            rank: -5,
+            year: 1970,
+            color: 1,
+            variety: Variety::Normal,
+            resign: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Remote {
     pub address: SocketAddrV4,
-    pub rank: i8,
+    #[serde(default)]
+    pub options: Options,
 }
 
 impl Remote {
@@ -57,7 +99,9 @@ impl Remote {
         let ip = self.address.ip();
         (ip.is_private() || ip.is_loopback())
             && self.address.port() != 0
-            && (-20..=9).contains(&self.rank)
+            && matches!(self.options.rank, -20..=-1 | 1..=9)
+            && (1800..=2023).contains(&self.options.year)
+            && self.options.color <= 2
     }
 }
 
@@ -110,7 +154,7 @@ impl Gtp {
                 _child: None,
             };
             let reply = gtp.command("name").await?;
-            let mut name = reply[1..].trim().to_owned();
+            let name = reply[1..].trim().to_owned();
             if name.is_empty() || name.len() > 48 || name.contains(char::is_control) {
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -122,31 +166,103 @@ impl Gtp {
             {
                 return Err(io::ErrorKind::Unsupported.into());
             }
+            let options = remote.options;
             if has("kata-set-rules") {
-                gtp.command("kata-set-rules chinese-ogs").await?;
+                gtp.command("kata-set-rules aga").await?;
             }
-            if remote.rank != 0 {
-                // A regular KataGo process can accept a profile without actually
-                // using it for play. Only override an active HumanSL setup.
-                if !has("kata-set-param")
-                    || !has("kata-get-param")
-                    || !gtp.command("kata-get-param humanSLProfile").await?[1..]
-                        .trim()
-                        .starts_with("rank_")
-                {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
-                let suffix = if remote.rank < 0 { 'k' } else { 'd' };
-                let rank = format!("{}{suffix}", remote.rank.unsigned_abs());
-                gtp.command(&format!("kata-set-param humanSLProfile rank_{rank}"))
-                    .await?;
-                name.push_str(" · ");
-                name.push_str(&rank);
-            }
+            let name = if has("kata-set-param") {
+                gtp.configure(name, options, has("kata-get-models")).await?
+            } else if options.opponent == Style::Katago
+                && options.variety == Variety::Normal
+                && options.resign
+            {
+                // Plain GTP engines must already be configured for these terms.
+                name
+            } else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
             gtp.initialize().await?;
             Ok((gtp, name))
         })
         .await?
+    }
+
+    async fn configure(
+        &mut self,
+        mut name: String,
+        options: Options,
+        models: bool,
+    ) -> io::Result<String> {
+        let human = options.opponent != Style::Katago;
+        let human_model = if models {
+            let reply = self.command("kata-get-models").await?;
+            let models: Vec<serde_json::Value> = serde_json::from_str(&reply[1..])?;
+            models
+                .iter()
+                .skip(1)
+                .any(|m| m["usesHumanSLProfile"] == true)
+        } else {
+            false
+        };
+        if human {
+            if !human_model {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let profile = match options.opponent {
+                Style::Historical => {
+                    name.push_str(&format!(" · Pro {}", options.year));
+                    format!("proyear_{}", options.year)
+                }
+                Style::Modern | Style::Classical => {
+                    let (label, prefix) = if options.opponent == Style::Modern {
+                        ("Modern", "rank")
+                    } else {
+                        ("Classical", "preaz")
+                    };
+                    let suffix = if options.rank < 0 { 'k' } else { 'd' };
+                    let rank = format!("{}{suffix}", options.rank.unsigned_abs());
+                    name.push_str(&format!(" · {label} {rank}"));
+                    format!("{prefix}_{rank}")
+                }
+                Style::Katago => unreachable!(),
+            };
+            self.command(&format!("kata-set-param humanSLProfile {profile}"))
+                .await?;
+            self.command("kata-set-param humanSLChosenMoveIgnorePass true")
+                .await?;
+        }
+        if human_model {
+            self.command(if human {
+                "kata-set-param humanSLChosenMoveProp 1"
+            } else {
+                "kata-set-param humanSLChosenMoveProp 0"
+            })
+            .await?;
+        }
+        // Keep ordinary search close to its best move; human profiles sample
+        // a broader distribution even at normal variety.
+        let (early, late) = match (human, options.variety) {
+            (false, Variety::Low) => (0.0, 0.0),
+            (false, Variety::Normal) => (0.5, 0.1),
+            (false, Variety::High) => (1.0, 0.5),
+            (true, Variety::Low) => (0.5, 0.3),
+            (true, Variety::Normal) => (0.85, 0.7),
+            (true, Variety::High) => (1.2, 1.0),
+        };
+        self.command(&format!(
+            "kata-set-param chosenMoveTemperatureEarly {early}"
+        ))
+        .await?;
+        self.command(&format!("kata-set-param chosenMoveTemperature {late}"))
+            .await?;
+        self.command(&format!(
+            "kata-set-param allowResignation {}",
+            options.resign
+        ))
+        .await?;
+        self.command("kata-set-param maxTime 5").await?;
+        self.command("kata-set-param ponderingEnabled true").await?;
+        Ok(name)
     }
 
     async fn initialize(&mut self) -> io::Result<()> {

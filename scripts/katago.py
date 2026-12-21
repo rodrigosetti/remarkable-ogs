@@ -72,21 +72,15 @@ def engine_command():
     model = max(share.glob("kata1-*.bin.gz"), default=None)
     if not model:
         sys.exit(f"No Homebrew KataGo model in {share}. Try brew reinstall katago.")
-    args = [executable, "gtp", "-model", model]
-    settings = "rules=chinese-ogs,maxTime=2,ponderingEnabled=false"
+    args = [executable, "gtp", "-model", model, "-human-model", human_model()]
+    settings = ("rules=aga,maxTime=5,ponderingEnabled=true,delayMoveScale=0,"
+                "humanSLProfile=rank_5k,humanSLChosenMoveProp=0,humanSLChosenMoveIgnorePass=true")
     if os.getenv("KATAGO_ACCEPTANCE") == "1":
         if os.getenv("KATAGO_HOST") != "127.0.0.1":
             sys.exit("KataGo acceptance requires loopback.")
-        settings += (",maxVisits=1,allowResignation=false,numSearchThreads=1"
+        settings += (",maxVisits=1,maxVisitsPondering=1,numSearchThreads=1"
                      ",nnRandSeed=goban,searchRandSeed=goban")
-    rank = os.getenv("RANK")
-    if rank:
-        if not re.fullmatch(r"(?:[1-9]|1[0-9]|20)k|[1-9]d", rank):
-            sys.exit("Use RANK=20k through 1k or 1d through 9d.")
-        args.extend(["-human-model", human_model()])
-        settings += f",humanSLProfile=rank_{rank},delayMoveScale=0"
-    config = "gtp_human5k_example.cfg" if rank else "gtp_example.cfg"
-    return args + ["-config", share / "configs" / config, "-override-config", settings]
+    return args + ["-config", share / "configs" / "gtp_example.cfg", "-override-config", settings]
 
 
 def request(engine, command):

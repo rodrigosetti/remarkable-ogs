@@ -153,7 +153,7 @@ class Acceptance {
             save(image, cmd["photo"].toString());
     }
     void offline();
-    void remoteSetup(const QString &port);
+    void remoteSetup(const QJsonObject &cmd);
     // Controllers supply independent GTP observations, never UI state to install.
     void dispatch(const QJsonObject &cmd) {
         const auto action = cmd["action"].toString();
@@ -169,7 +169,7 @@ class Acceptance {
             button("Cancel");
             button("Reconnect");
         } else if (action == "remote") {
-            remoteSetup(cmd["port"].toString());
+            remoteSetup(cmd);
         } else if (action == "join") {
             screen("signin");
             button("Sign in with OGS");

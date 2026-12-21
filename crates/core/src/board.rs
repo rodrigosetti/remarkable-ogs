@@ -132,8 +132,16 @@ impl Board {
     }
 
     pub fn chinese() -> Self {
+        Self::area_game(false)
+    }
+
+    pub fn aga() -> Self {
+        Self::area_game(true)
+    }
+
+    fn area_game(situational: bool) -> Self {
         let mut board = Self::empty(BLACK, 0);
-        board.positions = Some(Positions::new(&board.cells, BLACK, false));
+        board.positions = Some(Positions::new(&board.cells, BLACK, situational));
         board
     }
 

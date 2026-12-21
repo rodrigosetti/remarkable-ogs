@@ -1,10 +1,17 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Column {
     id: setup
     required property var session
     signal action(var intent)
+    property string opponent
     property int rank
+    property int year
+    property int side
+    property string variety
+    property bool resign
+    readonly property bool ranked: opponent === 'modern' || opponent === 'classical'
     readonly property string inputHint: {
         const parts = host.text.split('.')
         if (parts.length !== 4 || !parts.every(n => /^(0|[1-9][0-9]{0,2})$/.test(n) && Number(n) <= 255))
@@ -16,9 +23,15 @@ Column {
     Component.onCompleted: {
         host.text = session.host
         port.text = String(session.port)
-        rank = session.rank
+        const saved = session.options
+        opponent = saved.opponent
+        rank = saved.rank
+        year = saved.year
+        side = saved.color
+        variety = saved.variety
+        resign = saved.resign
     }
-    spacing: 28
+    spacing: 26
 
     Row {
         spacing: 12
@@ -27,11 +40,11 @@ Column {
         Stone { side: 2; anchors.verticalCenter: parent.verticalCenter }
     }
     Rectangle { width: parent.width; height: 5; color: 'black' }
-    Text {
-        width: parent.width; font.pixelSize: 36; wrapMode: Text.Wrap
-        text: 'Connect to a trusted Go Text Protocol (GTP) server over TCP. The engine must support undo and final_status_list.'
-    }
+    Text { text: '19 × 19    /    AGA rules    /    7.5 komi    /    Untimed'; font.pixelSize: 38 }
 
+    component Heading: Text {
+        font.pixelSize: 38; font.bold: true
+    }
     component Field: TextInput {
         id: field
         height: 112; padding: 20; verticalAlignment: TextInput.AlignVCenter
@@ -46,7 +59,7 @@ Column {
         spacing: 24; enabled: !setup.session.busy
         Column {
             spacing: 10
-            Text { text: 'Private IPv4 address'; font.pixelSize: 38; font.bold: true }
+            Heading { text: 'Private IPv4 address' }
             Field {
                 id: host; objectName: 'remoteHost'; width: 728
                 maximumLength: 15; inputMethodHints: Qt.ImhFormattedNumbersOnly
@@ -55,7 +68,7 @@ Column {
         }
         Column {
             spacing: 10
-            Text { text: 'Port'; font.pixelSize: 38; font.bold: true }
+            Heading { text: 'Port' }
             Field {
                 id: port; objectName: 'remotePort'; width: 364
                 maximumLength: 5; inputMethodHints: Qt.ImhDigitsOnly
@@ -64,36 +77,88 @@ Column {
         }
     }
     Rectangle { width: parent.width; height: 3; color: 'black' }
-    Row {
-        spacing: 24; enabled: !setup.session.busy
-        Column {
-            width: 524; spacing: 6; anchors.verticalCenter: parent.verticalCenter
-            Text { text: 'Rank'; font.pixelSize: 42; font.bold: true }
-            Text {
-                width: parent.width; font.pixelSize: 33; wrapMode: Text.Wrap
-                text: 'Leave on Server to use the engine’s settings. Other ranks require KataGo’s GTP extensions and HumanSL.'
+    Heading { text: 'Opponent' }
+    Grid {
+        columns: 2; columnSpacing: 24; rowSpacing: 16; enabled: !setup.session.busy
+        Repeater {
+            model: [['katago', 'KataGo'], ['modern', 'Modern human'],
+                    ['classical', 'Classical human'], ['historical', 'Historical pro']]
+            Action {
+                required property var modelData
+                width: 546; height: 108; label: modelData[1]
+                primary: setup.opponent === modelData[0]
+                onClicked: setup.opponent = modelData[0]
             }
         }
-        Action {
-            objectName: 'rankDown'; width: 140; height: 128; label: '−'
-            enabled: setup.rank > -20; onClicked: --setup.rank
-        }
+    }
+    Item {
+        width: parent.width; height: 108; enabled: !setup.session.busy
         Text {
-            objectName: 'remoteRank'; width: 240; height: 128
-            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 52; font.bold: true
-            text: setup.rank === 0 ? 'Server' : setup.rank < 0 ? -setup.rank + 'k' : setup.rank + 'd'
+            anchors.verticalCenter: parent.verticalCenter; visible: setup.opponent === 'katago'
+            text: 'KataGo chooses moves without imitating a human.'; font.pixelSize: 35
         }
-        Action {
-            objectName: 'rankUp'; width: 140; height: 128; label: '+'
-            enabled: setup.rank < 9; onClicked: ++setup.rank
+        Row {
+            visible: setup.ranked; spacing: 24
+            Heading { width: 332; anchors.verticalCenter: parent.verticalCenter; text: 'Rank' }
+            Action {
+                objectName: 'rankDown'; width: 200; height: 108; label: '−'
+                enabled: setup.rank > -20; onClicked: setup.rank = setup.rank === 1 ? -1 : setup.rank - 1
+            }
+            Text {
+                objectName: 'remoteRank'; width: 312; anchors.verticalCenter: parent.verticalCenter
+                horizontalAlignment: Text.AlignHCenter; font.pixelSize: 48; font.bold: true
+                text: setup.rank < 0 ? -setup.rank + 'k' : setup.rank + 'd'
+            }
+            Action {
+                objectName: 'rankUp'; width: 200; height: 108; label: '+'
+                enabled: setup.rank < 9; onClicked: setup.rank = setup.rank === -1 ? 1 : setup.rank + 1
+            }
+        }
+        Row {
+            visible: setup.opponent === 'historical'; spacing: 24
+            Heading { width: 332; anchors.verticalCenter: parent.verticalCenter; text: 'Year' }
+            Action { label: '−10'; width: 136; height: 108; enabled: setup.year > 1800; onClicked: setup.year = Math.max(1800, setup.year - 10) }
+            Action { label: '−'; width: 128; height: 108; enabled: setup.year > 1800; onClicked: --setup.year }
+            Text {
+                objectName: 'remoteYear'; width: 136; anchors.verticalCenter: parent.verticalCenter
+                horizontalAlignment: Text.AlignHCenter; font.pixelSize: 48; font.bold: true; text: setup.year
+            }
+            Action { label: '+'; width: 128; height: 108; enabled: setup.year < 2023; onClicked: ++setup.year }
+            Action { label: '+10'; width: 136; height: 108; enabled: setup.year < 2023; onClicked: setup.year = Math.min(2023, setup.year + 10) }
         }
     }
-    ColorChoice { id: choice; enabled: !setup.session.busy }
-    Text {
-        width: parent.width; font.pixelSize: 38; wrapMode: Text.Wrap
-        text: '19 × 19    /    Chinese rules    /    7.5 komi    /    Untimed'
+    Rectangle { width: parent.width; height: 3; color: 'black' }
+    component Choices: Row {
+        id: choices
+        required property string title
+        required property var items
+        required property var selected
+        signal choose(var value)
+        spacing: 24; enabled: !setup.session.busy
+        Heading { text: choices.title; width: 332; anchors.verticalCenter: parent.verticalCenter }
+        Repeater {
+            model: choices.items
+            Action {
+                required property var modelData
+                width: (784 / choices.items.length) - 24; height: 108
+                label: modelData[1]; primary: modelData[0] === choices.selected
+                onClicked: choices.choose(modelData[0])
+            }
+        }
     }
+    Choices {
+        title: 'Your color'; items: [[1, 'Black'], [2, 'White'], [0, 'Random']]
+        selected: setup.side; onChoose: value => setup.side = value
+    }
+    Choices {
+        title: 'Move variety'; items: [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']]
+        selected: setup.variety; onChoose: value => setup.variety = value
+    }
+    Choices {
+        title: 'Bot can resign'; items: [[true, 'Yes'], [false, 'No']]
+        selected: setup.resign; onChoose: value => setup.resign = value
+    }
+    Text { text: 'KataGo searches up to 5 s per move and thinks on your turn.'; font.pixelSize: 34 }
     Row {
         spacing: 24
         Action {
@@ -104,12 +169,14 @@ Column {
             objectName: 'startRemote'; width: 728; height: 130; primary: true
             label: setup.session.busy ? 'Connecting…' : 'Start game'
             enabled: !setup.session.busy && !setup.inputHint
-            onClicked: setup.action({action:'startremote', host:host.text, port:Number(port.text), color:choice.side, rank:setup.rank})
+            onClicked: setup.action({action:'startremote', host:host.text, port:Number(port.text),
+                                     options:{opponent:setup.opponent, rank:setup.rank, year:setup.year,
+                                              color:setup.side, variety:setup.variety, resign:setup.resign}})
         }
     }
     Text {
         objectName: 'remoteError'; width: parent.width; font.pixelSize: 36
-        textFormat: Text.PlainText; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight
+        textFormat: Text.PlainText; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
         text: setup.inputHint || setup.session.note
     }
 }

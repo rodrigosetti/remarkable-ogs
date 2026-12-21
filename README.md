@@ -24,30 +24,33 @@ Two consecutive passes bring up GNU Go's proposed dead stones. Tap groups to cor
 
 ## Play against a remote engine
 
-Choose **Remote engine** instead of signing in. Enter the server’s private IPv4 address and TCP port, choose Black or White and tap **Start game**. Goban also accepts loopback for testing. Use a trusted connection only: there’s **no authentication or encryption**. No OGS account or game ID is involved.
+Choose **Remote engine** instead of signing in. Enter the server’s private IPv4 address and TCP port. Goban also accepts loopback for testing. Use a trusted connection only: there’s **no authentication or encryption**. No OGS account or game ID is involved.
 
-Goban speaks Go Text Protocol (GTP) directly over TCP. You don’t need the bundled launcher or a particular operating system. The engine must support `undo` and `final_status_list dead` in addition to standard setup and play. Configure it for Chinese rules with positional superko. If the engine advertises KataGo’s `kata-set-rules` extension, Goban requests `chinese-ogs` automatically.
+Choose an opponent without restarting the server:
 
-Leave **Rank** on **Server** to use the engine’s settings. Choosing a rank requires an active KataGo HumanSL rank profile and the `kata-get-param` and `kata-set-param` extensions. Goban remembers the last successful address, port and rank, not the game position. Games are untimed, 19×19, with Chinese area scoring and 7.5 komi. Play, undo, scoring and resignation work as in an offline game.
+- **KataGo** uses normal engine search.
+- **Modern human** or **Classical human** imitates a player from 20k to 9d. Classical uses openings from before AlphaZero influenced human play.
+- **Historical pro** imitates professional play around a year from 1800 to 2023. Use **−10 / +10** for decades and **− / +** for individual years. These profiles imitate style, not a guaranteed playing strength.
+
+Choose **Black**, **White** or **Random** (drawn once per game), **Low**, **Normal** or **High** move variety, and whether the bot can resign. Higher variety gives less likely moves more chances. You can always resign yourself. Tap **Start game**. Goban remembers the last successful connection and choices, not the board.
+
+Games are untimed, 19×19, with AGA area scoring, situational superko and 7.5 komi. KataGo searches for up to five seconds per move and keeps thinking on your turn. Play, undo and scoring work as in an offline game.
+
+Goban speaks Go Text Protocol (GTP) over TCP. Other servers need `undo` and `final_status_list dead` in addition to standard setup and play. For a plain GTP engine without KataGo extensions, configure AGA rules on the server and leave the opponent on **KataGo**, variety on **Normal** and bot resignation on **Yes**. Human styles require the additional HumanSL model.
 
 If a reply is lost, Goban reconnects once and replays the moves from memory. If that fails, restore the connection or restart the server at the same address and tap **Reconnect**. **Leave game** discards the board after confirmation. Closing the app also ends the game.
 
 ### Serve KataGo from a Mac
 
-Use a trusted private network shared by the Mac and device. Install Homebrew KataGo (`brew install katago`) and use Python 3.9 or newer. From the checkout root, choose one:
+Use a trusted private network shared by the Mac and device. Install Homebrew KataGo (`brew install katago`) and use Python 3.9 or newer. From the checkout root, run `make katago`.
 
-```sh
-make katago             # regular KataGo, Homebrew model
-make katago RANK=5k     # imitate a modern 5-kyu player
-```
+The launcher loads both the Homebrew model and [HumanSL](https://github.com/lightvector/KataGo/releases/tag/v1.15.0). The first launch downloads HumanSL (~97 MiB), verifies its SHA-256 and caches it under `.work/katago/` alongside the KataGo logs.
 
-Wait for **KataGo ready**. Allow incoming connections if macOS asks and leave the terminal open. Enter the printed address and port on the **Remote engine** screen. If you started the launcher with `RANK`, use **− / +** to override the human rank for this game. Each connection gets a fresh engine. Press Ctrl-C on the Mac to stop serving.
+Wait for **KataGo ready**. Allow incoming connections if macOS asks and leave the terminal open. Enter the printed address and port on the **Remote engine** screen. Each connection gets a fresh engine. Press Ctrl-C on the Mac to stop serving.
 
 The default is the Mac's default-route private IPv4 address and port `19190`. To select another interface or port, use e.g. `make katago KATAGO_HOST=192.168.1.42 KATAGO_PORT=19191`. Use the Mac's address, not the tablet's. **No authentication or encryption**: don't forward the port or use public Wi-Fi. The server accepts one client at a time and only forwards gameplay and configuration commands, not file access or streaming analysis.
 
 If the tablet times out, look for `Connected:` in the terminal. If it never appears, check macOS **Privacy & Security → Local Network** for your terminal, incoming firewall permissions for Python, and that the Wi-Fi network allows devices to reach each other.
-
-Both modes start with Chinese positional superko and a two-second search limit per move. `RANK` accepts `20k` through `1k` or `1d` through `9d` (imitation, not a guaranteed rating). The first ranked launch downloads the [HumanSL model](https://github.com/lightvector/KataGo/releases/tag/v1.15.0) (~97 MiB) and verifies its SHA-256 before caching it under `.work/katago/`. KataGo logs also live there.
 
 ## Board controls
 
@@ -121,7 +124,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | --- | --- |
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen and board as both colors. Checks rendered stones, undo, scoring, results and remembered strength after relaunch. Screenshots: `dist/acceptance-offline/`. |
-| `make acceptance-remote` | GNU Go plays a complete game through the Qt client against the Mac KataGo launcher on loopback. Checks rendered moves, captures, undo, connection recovery, scoring and a second game as White. Screenshots: `dist/acceptance-remote/`. |
+| `make acceptance-remote` | Play through scoring against KataGo, then check openings for every HumanSL style. Checks setup choices, engine settings, board pixels, undo, recovery, scoring and resignation. Screenshots: `dist/acceptance-remote/`. |
 | `make acceptance` | Play an entire 19×19 game between two offscreen Qt clients with GNU Go choosing both sides. No OGS traffic. |
 | `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
 | `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `scoring.png`. |
@@ -135,7 +138,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 
 Install `gnugo` (tested with GNU Go 3.8) and `uv` in addition to the Mac build tools (`brew install gnugo uv`). Run the acceptance targets separately. None loads `.env` or uses your OGS sign-in. `acceptance-offline` and `acceptance-remote` run the normal app with isolated settings. The OGS protocol tests use `uv` for the pinned WebSocket dependency and an acceptance build that connects only to loopback and cannot run in live mode.
 
-For `make acceptance-remote`, install Homebrew KataGo and Python 3.11+. The test starts the real launcher with one visit per move and engine resignation off. A loopback relay holds replies while the driver checks all 361 rendered intersections against GNU Go and drops replies to force automatic and manual reconnection. The driver checks the replayed moves, counts Chinese area independently using KataGo’s dead stones, checks the territory marks, totals and result, then relaunches to verify the saved endpoint, White’s opening turn and resignation. No model download or LAN access is needed.
+For `make acceptance-remote`, install Homebrew KataGo and Python 3.11+. The first run needs the HumanSL download if not cached. The test uses the real launcher on loopback with a one-visit search budget. A relay reads back KataGo’s settings, holds replies while the driver checks all 361 rendered intersections against GNU Go, and drops replies to force automatic and manual reconnection. The driver counts AGA area independently using KataGo’s dead stones, checks territory marks, totals and result, then relaunches to verify saved settings, rank and year limits, all color and variety choices, and resignation.
 
 `make acceptance` and `make acceptance-beta` each launch two native Qt windows offscreen, each with its own Rust process. The driver clicks sign-in, Resume, board intersections, Play, Pass, Accept score and Lobby. A local WebSocket peer checks the outgoing OGS commands and drops the fifth move's reply and broadcast to the sender. The clients withdraw one undo request, decline a two-move request and accept another request. GNU Go rolls back the move (a capture in self-play), then the driver checks both restored boards before replaying it.
 

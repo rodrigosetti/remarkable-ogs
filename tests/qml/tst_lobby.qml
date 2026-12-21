@@ -43,17 +43,29 @@ Item {
         }
 
         function test_remoteRetryPreservesSettingsAndFitsTablet() {
+            const options = {opponent:'modern',rank:-19,year:1970,color:1,variety:'normal',resign:true}
             const config = {screen:'remote',local:true,online:false,connection:'Remote engine',
-                            host:'192.168.100.254',port:19190,rank:-19,note:'',busy:false}
+                            host:'192.168.100.254',port:19190,options:options,note:'',busy:false}
             lobby.session = config
             waitForRendering(lobby)
-            mouseClick(findChild(lobby, 'rankDown'))
-            mouseClick(findChild(lobby, 'rankDown'))
-            mouseClick(findChild(lobby, 'chooseWhite'))
+            const down = findChild(lobby, 'rankDown')
+            const up = findChild(lobby, 'rankUp')
+            const rank = findChild(lobby, 'remoteRank')
+            mouseClick(down)
+            verify(!down.enabled)
+            for (let i = 0; i < 19; ++i) mouseClick(up)
+            compare(rank.text, '1k')
+            mouseClick(up)
+            compare(rank.text, '1d')
+            mouseClick(down)
+            compare(rank.text, '1k')
+            for (let i = 0; i < 9; ++i) mouseClick(up)
+            compare(rank.text, '9d')
+            verify(!up.enabled)
             const start = findChild(lobby, 'startRemote')
             mouseClick(start)
             compare(requests.signalArguments[0][0],
-                    {action:'startremote',host:config.host,port:19190,color:2,rank:-20})
+                    {action:'startremote',host:config.host,port:19190,options:Object.assign({}, options, {rank:9})})
             lobby.session = Object.assign({}, config, {busy:true})
             verify(!start.enabled && findChild(lobby, 'remoteBack').enabled)
             lobby.session = Object.assign({}, config, {note:'Could not connect. Check the GTP server, address and port.'})

@@ -60,17 +60,22 @@ fn duration(seconds: &Value) -> String {
 }
 
 impl Game {
-    pub fn offline(mine: u8, opponent: String) -> Self {
+    pub fn offline(mine: u8, opponent: String, remote: bool) -> Self {
+        let rules = if remote { "AGA" } else { "Chinese" };
         let mut names = ["You".into(), opponent];
         if mine == 2 {
             names.swap(0, 1);
         }
         Self {
-            board: Board::chinese(),
+            board: if remote {
+                Board::aga()
+            } else {
+                Board::chinese()
+            },
             phase: Phase::Play,
             mine,
             names,
-            terms: format!("Chinese  /  Untimed  /  Komi {}", crate::gtp::KOMI),
+            terms: format!("{rules}  /  Untimed  /  Komi {}", crate::gtp::KOMI),
             result: String::new(),
             clock: None,
             start: false,

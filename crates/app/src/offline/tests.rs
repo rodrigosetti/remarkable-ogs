@@ -1,5 +1,8 @@
 use super::*;
-use crate::session::Session;
+use crate::{
+    gtp::{Options, Style},
+    session::Session,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -11,21 +14,39 @@ fn remote_setup_rejects_public_or_invalid_destinations_and_cannot_sign_in() {
     let mut session = Session::new(false);
     session.intent(Intent::Remote, 0);
     session.intent(Intent::Login, 0);
-    for (host, port, rank) in [
-        ("0.0.0.0", 19190, 0),
-        ("203.0.113.1", 19190, 0),
-        ("192.168.0.256", 19190, 0),
-        ("192.168.0.1", 0, 0),
-        ("192.168.0.1", 65536, 0),
-        ("192.168.0.1", 19190, -21),
-        ("192.168.0.1", 19190, 10),
+    let valid = Options::default();
+    for (host, port, options) in [
+        ("0.0.0.0", 19190, valid),
+        ("203.0.113.1", 19190, valid),
+        ("192.168.0.256", 19190, valid),
+        ("192.168.0.1", 0, valid),
+        ("192.168.0.1", 65536, valid),
+        ("192.168.0.1", 19190, Options { rank: -21, ..valid }),
+        ("192.168.0.1", 19190, Options { rank: 0, ..valid }),
+        ("192.168.0.1", 19190, Options { rank: 10, ..valid }),
+        (
+            "192.168.0.1",
+            19190,
+            Options {
+                year: 1799,
+                ..valid
+            },
+        ),
+        (
+            "192.168.0.1",
+            19190,
+            Options {
+                year: 2024,
+                ..valid
+            },
+        ),
+        ("192.168.0.1", 19190, Options { color: 3, ..valid }),
     ] {
         session.intent(
             Intent::StartRemote {
                 host: host.into(),
                 port,
-                color: 1,
-                rank,
+                options,
             },
             0,
         );
@@ -47,10 +68,18 @@ async fn connection(listener: &TcpListener, turns: &[(&str, &str)]) {
         ("name", "KataGo"),
         (
             "list_commands",
-            "play\ngenmove\nundo\nfinal_status_list\nkata-get-param\nkata-set-param",
+            "play\ngenmove\nundo\nfinal_status_list\nkata-get-models\nkata-set-param\nkata-set-rules",
         ),
-        ("kata-get-param humanSLProfile", "rank_5k"),
+        ("kata-set-rules aga", ""),
+        ("kata-get-models", r#"[{},{"usesHumanSLProfile":true}]"#),
         ("kata-set-param humanSLProfile rank_3d", ""),
+        ("kata-set-param humanSLChosenMoveIgnorePass true", ""),
+        ("kata-set-param humanSLChosenMoveProp 1", ""),
+        ("kata-set-param chosenMoveTemperatureEarly 0.85", ""),
+        ("kata-set-param chosenMoveTemperature 0.7", ""),
+        ("kata-set-param allowResignation true", ""),
+        ("kata-set-param maxTime 5", ""),
+        ("kata-set-param ponderingEnabled true", ""),
         ("boardsize 19", ""),
         ("clear_board", ""),
         ("komi 7.5", ""),
@@ -72,7 +101,12 @@ async fn connection(listener: &TcpListener, turns: &[(&str, &str)]) {
 async fn replay_after_lost_move_and_partial_undo_preserves_turn_and_rank() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string().parse().unwrap();
-    let remote = Remote { address, rank: 3 };
+    let options = Options {
+        opponent: Style::Modern,
+        rank: 3,
+        ..Options::default()
+    };
+    let remote = Remote { address, options };
     let server = async {
         connection(&listener, &[("play b D4", ""), ("genmove w", "DROP")]).await;
         // The automatic retry also fails. Leave the position available to retry by hand.
@@ -110,14 +144,13 @@ async fn replay_after_lost_move_and_partial_undo_preserves_turn_and_rank() {
                 Intent::StartRemote {
                     host: address.ip().to_string(),
                     port: address.port().into(),
-                    color: 1,
-                    rank: 3,
+                    options,
                 },
                 &mut ui,
             )
             .unwrap();
         state.reply(&mut ui).await.unwrap();
-        assert_eq!(state.game.as_ref().unwrap().names[1], "KataGo · 3d");
+        assert_eq!(state.game.as_ref().unwrap().names[1], "KataGo · Modern 3d");
         state.action(Intent::Play { point: 288 }, &mut ui).unwrap();
         state.reply(&mut ui).await.unwrap();
         assert!(state.recovering && state.busy());

@@ -167,8 +167,7 @@ impl Offline {
                     StartRemote {
                         host,
                         port,
-                        color,
-                        rank,
+                        options,
                     },
                 ) => {
                     let ip = host
@@ -179,11 +178,17 @@ impl Offline {
                         .map_err(|_| "Enter a port from 1 to 65535.")?;
                     let remote = crate::gtp::Remote {
                         address: SocketAddrV4::new(ip, port),
-                        rank,
+                        options,
                     };
-                    if !remote.valid() || !matches!(color, 1 | 2) {
-                        return Err("Check the private IPv4 address, port, rank and color.".into());
+                    if !remote.valid() {
+                        return Err(
+                            "Check the private IPv4 address, port and game settings.".into()
+                        );
                     }
+                    let color = match options.color {
+                        0 => 1 + (uuid::Uuid::new_v4().as_bytes()[0] & 1),
+                        side => side,
+                    };
                     self.search = Some(search(10, async move {
                         let (engine, name) = Gtp::connect(remote).await?;
                         let opponent = Opponent::Remote(Some(remote));
@@ -310,7 +315,7 @@ impl Offline {
             Err(error) if self.game.is_none() => {
                 return Ok(match error.kind() {
                     io::ErrorKind::InvalidInput => {
-                        "Choose Server for rank or enable a KataGo HumanSL rank profile."
+                        "These settings need KataGo with HumanSL. Start the server with make katago."
                     }
                     io::ErrorKind::Unsupported => {
                         "This GTP engine needs play, genmove, undo and final_status_list."
@@ -325,7 +330,9 @@ impl Offline {
                 self.reconnect();
                 return Ok("");
             }
-            Err(_) => return Ok("Game kept. Check the server and your connection, then reconnect."),
+            Err(_) => {
+                return Ok("Game kept. Check the server and your connection, then reconnect.");
+            }
         };
         self.recovering = false;
         self.engine = Some(engine);
@@ -337,7 +344,7 @@ impl Offline {
             } => {
                 let changed = self.opponent != opponent;
                 self.opponent = opponent;
-                let game = Game::offline(color, name);
+                let game = Game::offline(color, name, self.remote());
                 game.snapshot(ui);
                 self.game = Some(game);
                 if color == 2 {
@@ -375,9 +382,13 @@ impl Offline {
                 self.passed = point.is_none();
             }
             Reply::Undone => {
+                let mut board = if self.remote() {
+                    Board::aga()
+                } else {
+                    Board::chinese()
+                };
                 let game = self.game.as_mut().unwrap();
                 let moves = game.board.history();
-                let mut board = Board::chinese();
                 board.replay(&moves[..moves.len() - 2])?;
                 self.passed = board.history().last() == Some(&None);
                 game.board = board;

@@ -19,7 +19,6 @@ async def launcher():
         sock.bind((LOOPBACK, 0))
         port = sock.getsockname()[1]
     env = dict(os.environ, KATAGO_HOST=LOOPBACK, KATAGO_PORT=str(port), KATAGO_ACCEPTANCE="1")
-    env.pop("RANK", None)
     server = await asyncio.create_subprocess_exec(
         sys.executable, "scripts/katago.py", env=env, start_new_session=True,
         stdout=asyncio.subprocess.PIPE)
@@ -49,6 +48,32 @@ class Wire:
         self.replies = asyncio.Queue()
         self.plays = []
 
+    async def settings(self, engine, writer, initial=False):
+        async def query(command):
+            writer.write((command + "\n").encode())
+            response = await engine.readuntil(b"\n\n")
+            check(response.startswith(b"="), f"{command}: {response!r}")
+            return response[1:].decode().strip()
+
+        rules = json.loads(await query("kata-get-rules"))
+        check(rules["ko"] == "SITUATIONAL" and rules["scoring"] == "AREA"
+              and rules["whiteHandicapBonus"] == "N-1" and not rules["suicide"], f"not AGA: {rules}")
+        check(float(await query("kata-get-param maxTime")) == 5, "wrong search time")
+        check(await query("kata-get-param ponderingEnabled") == "true", "not pondering")
+        if initial:
+            models = json.loads(await query("kata-get-models"))
+            check(len(models) == 2 and models[1]["usesHumanSLProfile"], "missing HumanSL model")
+            return
+        profile, early, late, resign = self.expected
+        check(float(await query("get_komi")) == 7.5, "wrong komi")
+        check(float(await query("kata-get-param humanSLChosenMoveProp")) == int(bool(profile)),
+              "wrong human move selection")
+        if profile:
+            check(await query("kata-get-param humanSLProfile") == profile, f"expected {profile}")
+        check(float(await query("kata-get-param chosenMoveTemperatureEarly")) == early
+              and float(await query("kata-get-param chosenMoveTemperature")) == late, "wrong variety")
+        check(await query("kata-get-param allowResignation") == resign, "wrong engine resignation")
+
     async def relay(self, reader, client):
         engine, writer = await asyncio.open_connection(LOOPBACK, self.port)
         self.plays = []
@@ -58,6 +83,10 @@ class Wire:
                 response = await engine.readuntil(b"\n\n")
                 command = line.decode().strip().lower()
                 check(response.startswith(b"="), f"KataGo rejected {command}: {response!r}")
+                if command == "name":
+                    await self.settings(engine, writer, initial=True)
+                if command.startswith("komi "):
+                    await self.settings(engine, writer)
                 if command.startswith("play "):
                     self.plays.append(point(command.split()[2]))
                 if command.startswith(("genmove ", "final_status_list ")):
@@ -72,13 +101,15 @@ class Wire:
 
     async def receive(self, expected, drop=False):
         command, reply, forward = await asyncio.wait_for(self.replies.get(), 20)
+        if expected == "opening":
+            expected = "genmove w" if self.plays else "genmove b"
         check(command == expected, f"expected {expected}, got {command}")
         forward.set_result(not drop)
         return reply
 
 
 def count(cells, dead):
-    # Count Chinese area independently from the rendered score, using KataGo's
+    # Count AGA area independently from the rendered score, using KataGo's
     # dead stones (GNU Go's own final_score can settle open borders differently).
     removed = [point(v) for v in dead.split()]
     alive = list(cells)
@@ -191,23 +222,45 @@ async def main(host, app):
             check(await engine.gtp("version") == "3.8", "GNU Go 3.8 required")
             await engine.gtp("boardsize 19")
             await engine.gtp("komi 7.5")
-            for side in ("black", "white"):
-                async with process(host, "remote-acceptance", app, GOBAN_TEST_PLAYER=side) as device:
+            cases = [
+                ("black", "KataGo", ["No"], ["KataGo", "Black", "Normal", "No"],
+                 None, (None, 0.5, 0.1, "false")),
+                ("white", "KataGo · Modern 20k", ["Modern human"] + ["−"] * 15 + ["White", "Low", "Yes"],
+                 ["Modern human", "White", "Low", "Yes"], "20k", ("rank_20k", 0.5, 0.3, "true")),
+                ("classical", "KataGo · Classical 9d", ["Classical human"] + ["+"] * 28 + ["Black", "High"],
+                 ["Classical human", "Black", "High", "Yes"], "9d", ("preaz_9d", 1.2, 1.0, "true")),
+                ("historical", "KataGo · Pro 1800", ["Historical pro"] + ["−10"] * 17 + ["Random", "Normal", "No"],
+                 ["Historical pro", "Random", "Normal", "No"], "1800", ("proyear_1800", 0.85, 0.7, "false")),
+                ("recent", "KataGo · Pro 2023", ["+10"] * 23 + ["−", "+", "White"],
+                 ["Historical pro", "White", "Normal", "No"], "2023", ("proyear_2023", 0.85, 0.7, "false")),
+            ]
+            previous = {}
+            for label, name, taps, selected, value, wire.expected in cases:
+                async with process(host, "remote-acceptance", app, GOBAN_TEST_PLAYER=label) as device:
                     ui = Client(device).ui
-                    await ui("remote", port=address)
-                    if side == "black":
+                    color = {"Random": 0, "Black": 1, "White": 2}[selected[1]]
+                    await ui("remote", port=address, name=name, color=color, tap=taps, selected=selected,
+                             openingOnly=label != "black", **previous, **({"value": value} if value else {}))
+                    previous = dict(remembered=selected)
+                    if label == "black":
                         with (directory / "moves.jsonl").open("w", buffering=1) as log:
                             result = await play(ui, wire, engine, log)
-                        await engine.gtp("clear_board")
                     else:
-                        move = await wire.receive("genmove b")
+                        move = await wire.receive("opening")
                         check(point(move) != -1, "missing KataGo opening")
-                        await engine.gtp(f"play black {move}")
-                        await ui("board", ply=1, mine=True, last=point(move), stones=await engine.stones(),
-                                 photo="opening")
+                        black = bool(wire.plays)
+                        if black:
+                            check(wire.plays == [point("D4")], "wrong Black opening")
+                            await engine.gtp("play black D4")
+                        winner = "White" if black else "Black"
+                        await engine.gtp(f"play {winner} {move}")
+                        await ui("board", ply=2 if black else 1, mine=True, last=point(move),
+                                 stones=await engine.stones(), photo="opening")
                         await ui("resign")
-                        await ui("finish", remote=True, result="Black wins · Resignation")
+                        await ui("finish", remote=True, result=f"{winner} wins · Resignation")
+                    await engine.gtp("clear_board")
                     await ui("quit")
+            result["opponents"] = [case[1] for case in cases]
             await engine.gtp("quit")
     report.write_text(json.dumps(result, indent=2) + "\n")
     print(f"PASS GNU Go vs remote KataGo {result} — {directory}")

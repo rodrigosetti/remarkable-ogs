@@ -56,8 +56,7 @@ pub enum Intent {
     StartRemote {
         host: String,
         port: u32,
-        color: u8,
-        rank: i8,
+        options: crate::gtp::Options,
     },
     Reconnect,
 }
@@ -283,7 +282,8 @@ impl Session {
         self.ui.push(json!({"kind":"status","screen":screen,"local":local,"online":self.online,"connection":connection,"note":note,
             "untimed":offline.is_some(),"level":level,"remote":remote,"disconnected":disconnected,
             "host":settings.map_or_else(String::new, |s|s.address.ip().to_string()),
-            "port":settings.map_or(19190, |s|s.address.port()),"rank":settings.map_or(0,|s|s.rank),
+            "port":settings.map_or(19190, |s|s.address.port()),
+            "options":(screen == "remote").then(|| settings.map(|s|s.options).unwrap_or_default()),
             "phone":self.phone,"saved":self.saved,"pairing":self.pairing,
             "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join)),"user":self.name,"active":self.active.unwrap_or(0),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),

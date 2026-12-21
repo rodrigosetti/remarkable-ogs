@@ -1,6 +1,7 @@
 #include "../host/Acceptance.h"
+#include <QJsonArray>
 
-void Acceptance::remoteSetup(const QString &port) {
+void Acceptance::remoteSetup(const QJsonObject &cmd) {
     screen("signin");
     control("remoteGame", "objectName");
     save(view.grabWindow(), "signin");
@@ -12,13 +13,20 @@ void Acceptance::remoteSetup(const QString &port) {
         if (hostField->property("text").toString() != host || portField->property("text").toString() != number)
             throw std::runtime_error("wrong remote address");
     };
-    const bool white = side == "white";
+    auto selections = [&](const QString &photo, const QJsonArray &labels) {
+        const auto image = view.grabWindow();
+        save(image, photo);
+        for (const auto &label : labels) {
+            auto *item = control(label.toString(), "label");
+            if (!dark(image, item->mapToScene(QPointF(16, 16)).toPoint()))
+                throw std::runtime_error(("not visibly selected: " + label.toString()).toStdString());
+        }
+    };
+    const auto port = cmd["port"].toString();
     const QString host = "127.0.0.1";
-    if (white) {
-        // Second launch, same isolated settings, no edits.
+    if (cmd.contains("remembered")) {
         address(host, port);
-        save(view.grabWindow(), "remembered");
-        button("chooseWhite", "objectName");
+        selections("remembered", cmd["remembered"].toArray());
     } else {
         address("", "19190");
         save(view.grabWindow(), "default");
@@ -29,21 +37,28 @@ void Acceptance::remoteSetup(const QString &port) {
         QTest::keySequence(&view, QKeySequence::SelectAll);
         for (auto digit : port)
             QTest::keyClick(&view, digit.toLatin1());
-        button("rankDown", "objectName");
-        control("1k", "text");
-        save(view.grabWindow(), "rank");
-        button("rankUp", "objectName");
         address(host, port);
     }
-    control("Server", "text");
-    save(view.grabWindow(), "setup");
+    for (const auto &label : cmd["tap"].toArray())
+        button(label.toString());
+    if (cmd.contains("value"))
+        control(cmd["value"].toString(), "text");
+    selections("setup", cmd["selected"].toArray());
     button("startRemote", "objectName");
     screen("play");
+    const auto mine = field("mine").toInt();
+    const auto color = cmd["color"].toInt();
+    const auto name = cmd["name"].toString();
     if (!field("remote").toBool() || !field("local").toBool() || field("online").toBool() ||
-        !field("untimed").toBool() || field("mine").toInt() != (white ? 2 : 1) ||
-        field(white ? "black" : "white").toString() != "KataGo" ||
-        field(white ? "white" : "black").toString() != "You" || find(root, "text", "--:--"))
-        throw std::runtime_error("wrong remote game, clock or colors");
-    control("KataGo", "text");
+        !field("untimed").toBool() || (mine != 1 && mine != 2) || (color && mine != color) ||
+        field(mine == 2 ? "black" : "white").toString() != name ||
+        field(mine == 2 ? "white" : "black").toString() != "You" || find(root, "text", "--:--") ||
+        !field("terms").toString().startsWith("AGA  /  Untimed  /  Komi 7.5"))
+        throw std::runtime_error("wrong remote game, rules, clock or colors");
+    control(name, "text");
     control("You", "text");
+    if (mine == 1 && cmd["openingOnly"].toBool()) {
+        tap(point(288)); // D4, so either random color gets a real engine reply.
+        button("Play");
+    }
 }
