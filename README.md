@@ -24,7 +24,7 @@ Two consecutive passes bring up GNU Go's proposed dead stones. Tap groups to cor
 
 ## Play against a remote engine
 
-Choose **Remote engine** instead of signing in. Enter the server’s private IPv4 address and TCP port. Goban also accepts loopback for testing. Use a trusted connection only: there’s **no authentication or encryption**. No OGS account or game ID is involved.
+Choose **Remote engine** instead of signing in. Enter the server’s private IPv4 address and TCP port. Goban also accepts loopback for testing. Use a trusted connection only: there’s **no authentication or encryption**. You don’t need an OGS account.
 
 Choose an opponent without restarting the server:
 
@@ -56,7 +56,7 @@ If the tablet times out, look for `Connected:` in the terminal. If it never appe
 
 Choose **9×9**, **13×13** or **19×19** before starting an offline or remote game or searching for a rated Quick Match. Each mode remembers its own selection; previous installs without a saved size start at 19×19. A smaller grid still fills the board's width, with more space between intersections.
 
-In a live game **your clock is always below**; the board does not rotate. Press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview.
+In an online game **your clock is always below**; the board does not rotate. On your turn, press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview.
 
 For an online undo, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
 
@@ -64,16 +64,21 @@ Tap **Pass → Confirm pass** to skip your turn or **Resign → Confirm resignat
 
 After two passes, solid squares show Black territory and outlined squares show White territory. Crosses mark dead stones only. Tap stones to change the proposal and update the count. Chinese and AGA count stones plus territory; Japanese counts territory plus prisoners. Totals include komi and any handicap compensation. The online count is an estimate until OGS supplies the score. OGS decides the winner, margin and final territory. A dash means a score component is unavailable.
 
-Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accept score** accepts the displayed proposal; wait for the server's result, then choose **Lobby**. A question mark means clock time is uncertain. During reconnection moves are locked. A missing move is never resent automatically. **Closing Goban does not resign, pause the clock or guarantee cancellation of a search.** Cancel a search explicitly.
+Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accept score** accepts the displayed proposal; wait for OGS to confirm the result. **Lobby** leaves a finished board; in correspondence you can also use **Back to games** to return to the list.
 
 ## Play on OGS
 
 1. [Build Goban with an OGS client ID](#build-for-remarkable-2) and install it on the tablet.
 2. [Pair with your phone](#sign-in-on-remarkable-without-a-computer).
 3. Check the account name in the lobby. Nothing is queued on launch or login. Tap **Back to main lobby** to disconnect from OGS and choose **Offline game** or **Remote engine**. This keeps the saved account on the tablet.
-4. **Correspondence** lists current games, with your turns and scoring first. Tap **Refresh** to update the list or **Retry** if loading failed. Open either side’s turn. On your turn, tap to preview and **Play** to submit. **Back to games** discards a preview and returns to the list without playing, resigning or pausing. Wait for OGS to confirm a pending action before leaving. Create or accept challenges on OGS.
-5. **Play live** offers **Resume** for ongoing live byo-yomi or Fischer games. For an **unrated** test, arrange a private challenge with another human on OGS. Both modes support square 9×9, 13×13 or 19×19 boards and Japanese, Chinese or AGA rules. Continue unsupported games on OGS. Opening a game uses its actual size without changing your Quick Match preference. For free handicap placement Black places the indicated stones before White plays.
-6. **Only if you want a rated game**, choose one board size under **Play live → Rated Quick Match**, then tap **Find rated game** to start searching immediately. Changing the size does not start a search. Tap **Cancel search** while waiting to stop it. The human Quick Match API has no unranked flag. One [flexible search](https://github.com/online-go/online-go.com/blob/main/src/views/Play/QuickMatch.tsx) requests the selected size only, no handicap, ±3 ranks and preferably AGA (Japanese also accepted). Check the actual clock, rules, komi and `Rated` label in the game.
+
+Both flows support human one-on-one games on square **9×9**, **13×13** and **19×19** boards with Japanese, Chinese or AGA rules. Opening an existing game uses its actual size without changing your Quick Match preference. For free handicap placement, Black places the indicated stones before White plays. Continue unsupported games on OGS.
+
+### Play live
+
+Tap **Play live**, then **Resume** on an ongoing live Fischer or byo-yomi game. This is also how you recover an active game after closing Goban. To play an unrated live game or use custom timing, arrange a challenge with another human on OGS, then resume it in Goban.
+
+When there are no supported live games to resume, **Rated Quick Match** appears. **Only if you want a rated game**, select a board size and tap **Find rated game** to start searching immediately. Changing the size does not start a search. Tap **Cancel search** while waiting; closing Goban does not guarantee cancellation. The human Quick Match API has no unranked option. One [flexible search](https://github.com/online-go/online-go.com/blob/main/src/views/Play/QuickMatch.tsx) requests that size only, no handicap, ±3 ranks and preferably AGA (Japanese also accepted). Check the actual clock, rules, komi and **Rated** label in the game.
 
 | Quick Match size | Preferred live Fischer | Also accepts live byo-yomi |
 | --- | --- | --- |
@@ -83,7 +88,23 @@ Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accep
 
 For **40 minutes + 10 seconds per move**, arrange a custom live Fischer game on a supported board size on OGS and use **Resume**. Quick Match only offers [preset clocks](https://github.com/online-go/online-go.com/blob/main/src/views/Play/SPEED_OPTIONS.ts), not custom starting times.
 
-Online games remain human-only. Team games, chat, hints and analysis are not supported. Japanese games use simple ko, Chinese games use positional superko and AGA games use situational superko (same stones and same player to move). None allows self-capture. Fischer clocks show the per-move increment; the game terms include the bank cap. OGS decides timeouts and results.
+Fischer clocks show the per-move increment; the game terms include the bank cap.
+
+### Correspondence
+
+Tap **Correspondence** to see current games. **Your turn** and **Needs scoring** come before **Waiting**, with the nearest known deadline first within each group. Rows show your color, board size, move number, rating and remaining time when known. Use **Previous** and **Next** to change pages. OGS updates the list as games change; tap **Refresh** to check now, or **Retry** if the list is stale or could not load. A row marked **Use OGS** can’t be opened here; the row explains why, for example a bot or team game, unsupported terms or missing details.
+
+Tap **Open** on either player’s turn. When it’s your turn, preview a stone and tap **Play** to submit it. **Back to games** clears a preview and returns to the list without submitting a move, resigning or pausing. When an action is pending, wait for confirmation before leaving. Reopen a game marked **Needs scoring** to review dead groups and [accept or dispute the score](#board-controls).
+
+Correspondence supports Fischer, byo-yomi, Canadian, absolute, simple per-move clocks and untimed games. Long clocks show days and hours, then hours and minutes, then minutes and seconds under an hour. Goban shows pauses reported by OGS. A weekend, vacation or player pause freezes the correspondence clock but can still allow a move on your turn; moderator, system and unknown pauses block play. During stone removal the clock is frozen and the board is in scoring mode. Manage pauses and vacation on OGS, not in Goban.
+
+This is for **existing games only**. Create and accept correspondence challenges on OGS. Goban doesn’t offer correspondence matchmaking, chat, analysis, conditional moves, notifications or vacation management.
+
+### If a move is uncertain
+
+Wait for Goban to reconnect and show the position confirmed by OGS. If it cannot confirm the position, tap **Reconnect** when offered or check the game on OGS. Check the stone and whose turn it is before trying another action. Goban locks play while it checks and never resends an unconfirmed move. A question mark means clock time is uncertain. **Leaving a game, disconnecting or closing Goban does not resign or stop a running clock.** OGS owns the position, timeouts and final result.
+
+Japanese games use simple ko, Chinese games use positional superko and AGA games use situational superko (same stones and same player to move). None allows self-capture.
 
 ## Sign in on reMarkable without a computer
 
@@ -119,7 +140,9 @@ The build needs `rustup`, `uv`, `cc`, GNU Make, `curl`, `shasum`, `sed`, `file`,
 make package-rm2
 ```
 
-The output is `dist/rm2/goban/` and `dist/rm2/goban.tar.gz`. The `goban/` directory contains the manifest, icon, Qt resources, Rust backend and GNU Go engine. On a tablet already set up with XOVI and AppLoad, the app directory belongs at `/home/root/xovi/exthome/appload/goban/`. **The build does not install anything on the tablet or change its firmware.** The tested combination is reMarkable 2 firmware 3.29.1.0 and AppLoad 0.6.0. Marker and touch precision, Wi-Fi continuity, physical refresh, ghosting, sleep and battery life still need hardware testing.
+The output is `dist/rm2/goban/` and `dist/rm2/goban.tar.gz`. The directory contains the manifest, icon, Qt resources, Rust backend and GNU Go engine. `make package-rm2` loads the packaged UI on the host, checks that both executables are static hard-float ARMv7 ELF binaries, and lists the archive. On a tablet already set up with XOVI and AppLoad, the app directory belongs at `/home/root/xovi/exthome/appload/goban/`. **The build does not install anything on the tablet or change its firmware.**
+
+Identify a build from a clean checkout by recording `git rev-parse HEAD` and `shasum -a 256 dist/rm2/goban.tar.gz` alongside the archive path. Also record whether an OGS client ID was configured at build time, not its value. `make doctor` reports configuration presence without printing the value, and `make package-rm2` warns when no client ID is embedded. Configuration is not proof of sign-in.
 
 ## Development host
 
@@ -138,7 +161,8 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |
-| `make acceptance-correspondence` | Switch between synthetic 9×9, 13×13 and 19×19 games in one native client. Check list updates, Back, scoring, account changes and recovery with and without a committed move. Screenshots and `result.json`: `dist/acceptance-correspondence/`. No GNU Go or OGS account needed. |
+| `make acceptance-correspondence` | Switch between synthetic 9×9, 13×13 and 19×19 games in one native client. Check list grouping and updates, open on either turn, preview and Back, scoring, account changes and recovery when a move might or might not have reached the server. Screenshots and `result.json`: `dist/acceptance-correspondence/`. No GNU Go or OGS account needed. |
+| `cargo test --locked -p goban-core --test clock correspondence_wakes_exactly_when_the_visible_bucket_changes` | Jump through a three-day clock in fake time. Check refresh at day, hour, minute and second display boundaries, and no further timer wake once the clock reaches zero. |
 | `make acceptance` | Run the correspondence check, then play full 9×9, 13×13 and 19×19 games between two offscreen Qt clients with GNU Go choosing both sides. Before the 19×19 resume, switch one client from offline 9×9 to remote GTP 13×13 and back to offline 9×9 without restarting. No traffic to OGS. |
 | `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
 | `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `confirm-pass.png`, `scoring.png`. |
@@ -160,15 +184,22 @@ Before every turn the test checks all intersections (361 on 19×19) and the last
 
 The [beta game](https://beta.online-go.com/game/10399) is a completed Chinese-rules blitz game. Replay uses its moves, removal proposal and outcome with local identities and a supported live clock. This is **not** a new game on OGS. Neither test verifies real OAuth, matchmaking, physical tablet input or E Ink. [OGS requires separate moderator-approved bot accounts even on beta](https://github.com/online-go/gtp2ogs#connecting-to-the-beta-server); never connect this driver to a human account.
 
-## Verification record · 2026-12-20
+## Integrated OGS build checks
+
+- **Synthetic host and loopback:** `make acceptance-correspondence` checked 16 board positions across all three sizes, including recovery after a lost reply both when the server kept the move and when it did not. The three-day timer sample jumped through display boundaries in fake time. It checks display scheduling, not battery life.
+- **Local reMarkable 2 package:** `make package-rm2` passed the resource, ARM executable and archive checks. The packaged UI contains both OGS flows. The checked archive had no OGS client ID embedded and was not installed.
+
+## Earlier verification · 2026-12-20
 
 - **Offline GNU Go — passed on Mac and under ARM emulation.** `make acceptance-offline` verified the rendered setup, both colors, undo, score edits, resumption, result and remembered level. With networking disabled, the packaged ARM backend played GNU Go via AppLoad IPC at levels 0, 3 and 10. Physical move latency and battery use are unmeasured.
 
 - **Mac host — passed.** macOS 27.0.1 arm64, Xcode 27.3, Apple Clang 21, Make 3.81, Rust/Cargo 1.100.0, Qt 6.9.3, uv 0.13.5. Native `dev` and `live` windows launched and exited with their backends. 30 Rust tests and four QML test functions passed, including a loopback match through scoring and the lobby. The native probe checked corners at 1:1 and 1:2, dragging off, capture, overtime, offline lockout and scoring. `Cargo.lock` pins Tokio 1.54.2, serde 1.0.230, reqwest 0.12.28, tokio-tungstenite 0.28.0 and rustls 0.23.49.
 - **Paint budget — passed.** In 120 simulated seconds: 122 timer wakes, 122 clock text changes including period transitions, zero extra grid paints and zero stone changes. Five real seconds offscreen: five clock changes, zero extra grid paints; Qt 0.049% CPU / 6 interrupt wakes, Rust 0.014% / 11; zero package-idle wakes for both (`proc_pid_rusage`, Mach ticks). These short samples vary and say nothing about physical E Ink damage regions or battery runtime.
 - **AppLoad — passed separately.** [Pinned source](https://github.com/asivery/rm-appload/tree/df974a6d641f37492df04013c53df2e5d6403488). Mac's unmodified build failed in `qyieldcpu.h:36` with `implicitly declaring library function '__yield'`. On arm64 the build includes `arm_acle.h`. The Mac emulator copy uses Unix streams with `MSG_WAITALL`, matching Darwin socket layout in the example, corrects `strdup` disposal, skips external QTFB startup and uses Basic controls (offscreen native style crashed). The standalone Qt host also uses streams. In Docker 29.9.2, Debian 12 ARM64 / Qt 6.4.2 used the original Linux `SOCK_SEQPACKET` header and payload records. The Linux build omits a newer QTFB focus API and indexes the QML application list for Qt 6.4. Both emulators produced `Backend responds to message Hello` and Goban play → pass → scoring → normal backend exit 0. Harness changes stay outside the pinned checkout.
-- **ARM package and tablet launch — passed.** LLVM 23.1.4: ELF32 ARM v7, EABI5 hard-float flags `0x5000400`, no interpreter or needed shared libraries, mode 755. Host loaded the RCC at a dynamic prefix with `/ui/Main.qml`. On reMarkable 2 firmware 3.29.1.0 with AppLoad 0.6.0, **Offline game → White → Start game** opened the board and GNU Go played the first stone.
-- **OGS — partial.** Mac browser sign-in reached the authenticated lobby. Read-only access to a private game confirmed Chinese rules, free handicap placement and a live Fischer clock. Public [game 93523705](https://online-go.com/game/93523705) and [game 93522990](https://online-go.com/game/93522990) showed the ranked Japanese 1200 + 5 × 30 preset. No automated account queue, move, resignation or score acceptance was performed. Live resumption, matchmaking, actual play and final results still require human verification.
+- **Earlier ARM package and offline tablet launch — passed.** Host loaded the packaged UI. On reMarkable 2 firmware 3.29.1.0 with AppLoad 0.6.0, **Offline game → White → Start game** opened the board and GNU Go played the first stone. This was not a tablet test of the two OGS flows.
+- **Earlier OGS sign-in — partial.** Mac browser sign-in reached the authenticated lobby. No automated account queue, move, resignation or score acceptance was performed. The optional private unrated board-size tests were skipped and are not a prerequisite for the loopback or package checks.
+
+**Still to check with a real account and tablet:** Phone pairing, live resumption and rated matchmaking, correspondence list changes and play on a human account, scoring through the OGS result, physical marker and touch precision, Wi-Fi continuity after sleep, E Ink refresh and ghosting, and battery use. Loopback acceptance and a checked ARM package do not verify any of these.
 
 Protocol references: [developer hub](https://docs.online-go.com/), [OAuth](https://docs.online-go.com/oauth2.html), [raw WebSocket envelopes](https://docs.online-go.com/goban/modules/protocol.html), [commands](https://docs.online-go.com/goban/interfaces/protocol.ClientToServer.html), [events](https://docs.online-go.com/goban/interfaces/protocol.ServerToClient.html), [automatch fields](https://docs.online-go.com/goban/interfaces/protocol.AutomatchPreferences.html), [Goban reference](https://github.com/online-go/goban/tree/e9ef35b955f94ffa8c55693a5133d931834cb99f), [Quick Match and time presets](https://github.com/online-go/online-go.com/tree/2675e20a97fc9afc549b352a28f76a0570ae13ee/src/views/Play). Socket routes: `wss://wsp.online-go.com/` and `wss://wss.online-go.com/`. Coordinates run `aa` to `ss` from the upper left; pass is `..` or packed `[-1,-1]`. Bank and period durations are seconds; network timestamps are milliseconds.
 
