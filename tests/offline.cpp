@@ -112,7 +112,12 @@ void Acceptance::offline() {
         check(!lastColor || markers == 1, "expected one last-move marker");
         return cells;
     };
+    auto noPassNotice = [&] {
+        check(!control("gameHeader", "objectName")->property("text").toString().contains("OPPONENT PASSED"),
+              "unexpected opponent pass notice");
+    };
     ready(white ? 1 : 0);
+    noPassNotice();
     const QString engine = "GNU Go · Level 0";
     check(field("local").toBool() && !field("online").toBool() && field("untimed").toBool() &&
               field("mine").toInt() == (white ? 2 : 1) &&
@@ -136,6 +141,7 @@ void Acceptance::offline() {
         ready(int(white) + 2);
     };
     play();
+    noPassNotice();
     const auto reply = position("reply", white ? 1 : 2);
     check(reply[point] == (white ? '2' : '1') &&
               reply.count('1') == 1 + int(white) && reply.count('2') == 1,
@@ -143,6 +149,7 @@ void Acceptance::offline() {
     button("Undo");
     ready(int(white));
     check(position("restored", white ? 1 : 0) == opening, "undo did not restore the opening");
+    noPassNotice();
     play();
     if (white) {
         button("Resign");
@@ -157,6 +164,7 @@ void Acceptance::offline() {
                 ready(ply + 2);
             }
             screen("scoring");
+            noPassNotice();
         };
         passToScoring();
         const auto cells = position("scoring", 0);

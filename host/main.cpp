@@ -187,8 +187,35 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     click(1150, 1800);
     settle(60);
     require(screen() == "lobby", "return to lobby");
+
+    auto *header = root->findChild<QQuickItem *>("gameHeader");
+    require(header, "game header");
+    auto notice = [&] {
+        require(header->isVisible() && !header->property("truncated").toBool() &&
+                    header->property("text").toString().contains("YOUR TURN   /   OPPONENT PASSED"),
+                "unclipped opponent pass notice");
+    };
+    for (const auto *connection : {"Offline", "Remote engine", "Connected · #18446744073709551615"}) {
+        const QVariantMap status{{"kind", "status"}, {"screen", "play"}, {"connection", connection},
+                                 {"mine", 1}, {"turn", 1}, {"moveNo", 218}, {"opponentPassed", true},
+                                 {"canPlay", true}, {"canAct", true}, {"online", true},
+                                 {"black", "You"}, {"white", "Opponent"}, {"terms", ""},
+                                 {"local", false}, {"result", ""}};
+        require(QMetaObject::invokeMethod(root, "receive", Q_ARG(QVariant, QVariant(status))),
+                "deliver local opponent pass fixture");
+        settle(60);
+        notice();
+    }
+    photo("opponent-passed");
+    click(54, 288);
+    settle(60); // Let the row replace Request undo with Cancel before clicking it.
+    require(read("preview") == 0, "preview after opponent pass");
+    notice();
+    click(825, 1800);
+    require(read("preview") == -1, "cancel after opponent pass");
+    notice();
     qInfo("UI passed: corners at 1:1 and 1:2, drag, capture, undo, overtime, reconnect, scoring, result, "
-          "lobby");
+          "lobby, unclipped opponent pass notice through preview and cancellation");
 }
 
 int main(int argc, char **argv) {

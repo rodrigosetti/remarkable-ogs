@@ -392,6 +392,7 @@ async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
         s.engine_reply().await;
         let status = s.ui.last().unwrap();
         assert_eq!(status["white"], "KataGo · Modern 3d");
+        assert_eq!(status["opponentPassed"], false);
         let empty =
             json!({"kind":"board","cells":vec![0; size.area()],"size":size.side(),"last":-1});
         assert!(s.ui.contains(&empty));
@@ -416,6 +417,7 @@ async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
         s.intent(Intent::Reconnect, 0);
         s.engine_reply().await;
         assert_eq!(s.ui.last().unwrap()["canPlay"], true);
+        assert_eq!(s.ui.last().unwrap()["opponentPassed"], false);
         assert!(s.ui.contains(&json!({"kind":"delta","changes":[[0,2]],"last":0})));
         s.intent(Intent::RequestUndo { number: 2 }, 0);
         s.engine_reply().await;
@@ -423,14 +425,20 @@ async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
         s.engine_reply().await;
         assert!(s.ui.contains(&empty));
         assert_eq!(s.ui.last().unwrap()["moveNo"], 0);
+        assert_eq!(s.ui.last().unwrap()["opponentPassed"], false);
 
         s.intent(Intent::Play { point }, 0);
         s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["opponentPassed"], true);
         s.intent(Intent::Pass, 0);
+        assert_eq!(s.ui.last().unwrap()["opponentPassed"], false);
         s.engine_reply().await;
         assert_eq!(s.ui.last().unwrap()["busy"], true);
         s.engine_reply().await;
-        let score = &s.ui.last().unwrap()["score"];
+        let status = s.ui.last().unwrap();
+        assert_eq!(status["screen"], "scoring");
+        assert_eq!(status["opponentPassed"], false);
+        let score = &status["score"];
         assert_eq!(score["markers"].as_array().unwrap().len(), size.area());
         assert_eq!(score["markers"][point], 3);
         s.intent(Intent::Mark { point: size.area() }, 0);

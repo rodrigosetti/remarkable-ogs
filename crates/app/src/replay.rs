@@ -506,6 +506,73 @@ fn rejected_duplicate_and_gapped_moves() {
 }
 
 #[test]
+fn opponent_pass_follows_live_moves_and_restored_history() {
+    let mut s = Session::new(false);
+    s.event(connected(1), 0);
+    s.intent(Intent::Join { id: 42 }, 0);
+    let mut opening = data();
+    opening["moves"] = json!([]);
+    sync(&mut s, 1, opening.clone());
+    s.requests.clear();
+
+    let has_notice = |s: &Session| s.ui.last().unwrap()["opponentPassed"].as_bool().unwrap();
+    let play = |s: &mut Session, generation, n, point: Value| {
+        s.event(
+            event(
+                generation,
+                json!(["game/42/move", {"move_number":n,"move":point}]),
+            ),
+            n,
+        );
+    };
+
+    assert!(!has_notice(&s));
+    s.intent(Intent::Pass, 0);
+    assert_eq!(outbound(&mut s)[1]["move"], "..");
+    play(&mut s, 1, 1, json!([-1, -1]));
+    assert!(!has_notice(&s)); // My pass.
+    play(&mut s, 1, 2, json!("aa"));
+    assert!(!has_notice(&s)); // Opponent stone.
+    play(&mut s, 1, 3, json!("bb"));
+    play(&mut s, 1, 4, json!([-1, -1]));
+    assert!(has_notice(&s));
+
+    s.intent(Intent::Play { point: 40 }, 5);
+    assert_eq!(outbound(&mut s)[1]["move"], "cc");
+    play(&mut s, 1, 5, json!("cc"));
+    assert!(!has_notice(&s));
+
+    let mut restored = opening.clone();
+    restored["moves"] = json!(["..", "aa", "bb", ".."]);
+    s.event(event(1, json!(["game/42/undo_accepted", 5])), 6);
+    assert_eq!(outbound(&mut s)[0], "game/connect");
+    sync(&mut s, 1, restored.clone());
+    assert!(has_notice(&s));
+    s.requests.clear();
+    s.event(Event::Disconnected, 7);
+    s.event(connected(2), 8);
+    assert_eq!(outbound(&mut s)[0], "game/connect");
+    sync(&mut s, 2, restored);
+    assert!(has_notice(&s));
+    s.requests.clear();
+
+    s.intent(Intent::Pass, 9);
+    assert_eq!(outbound(&mut s)[1]["move"], "..");
+    play(&mut s, 2, 5, json!([-1, -1]));
+    assert!(!has_notice(&s));
+    s.event(event(2, json!(["game/42/phase", "stone removal"])), 10);
+    assert_eq!(s.ui.last().unwrap()["screen"], "scoring");
+    assert!(!has_notice(&s));
+
+    opening["initial_player"] = json!("white");
+    opening["moves"] = json!([".."]);
+    s.event(Event::Disconnected, 11);
+    s.event(connected(3), 12);
+    sync(&mut s, 3, opening);
+    assert!(has_notice(&s)); // Opponent passed on the opening move.
+}
+
+#[test]
 fn missing_ack_reconciles_only_from_new_history() {
     for recorded in [false, true] {
         let mut s = game();

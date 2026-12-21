@@ -335,6 +335,12 @@ impl Session {
             ""
         };
         let mine = game.map_or(1, |g| g.mine);
+        let opponent_passed = game.is_some_and(|g| {
+            let moves = g.board.history();
+            g.phase == Phase::Play
+                && g.board.turn() == mine
+                && matches!(moves, [None] | [.., Some(_), None])
+        });
         let size = if let Some(g) = game {
             g.board.size().side()
         } else if let Some(o) = offline {
@@ -355,6 +361,7 @@ impl Session {
             "active":self.active.map_or(0, |(id, _)| id),"activeSize":self.active.map(|(_, size)| size.side()),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
             "handicapLeft":game.map_or(0,|g|g.board.handicap_left()),
+            "opponentPassed":opponent_passed,
             "canUndo":self.can_act() && game.is_some_and(|g|g.can_request_undo(local)),
             "undo":game.and_then(|g|g.undo),
             "black":game.map_or("",|g|g.names[0].as_str()),"white":game.map_or("",|g|g.names[1].as_str()),

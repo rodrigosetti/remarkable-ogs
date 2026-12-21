@@ -57,10 +57,13 @@ Rectangle {
             anchors.fill: parent; visible: root.inGame
             Rectangle { width: 1404; height: 64; color: 'black' }
             Text {
+                objectName: 'gameHeader'
                 x: 48; height: 64; width: 1308; verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 32; font.bold: true; color: 'white'; textFormat: Text.PlainText; elide: Text.ElideRight
+                font.pixelSize: 32; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
+                font.bold: true; color: 'white'; textFormat: Text.PlainText; elide: Text.ElideRight
                 text: session.connection + '   /   ' + (screen === 'scoring' ? 'SCORING' : screen === 'result' ? 'RESULT' :
-                      (session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) + '   /   ' +
+                      (session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) +
+                      (screen === 'play' && session.opponentPassed ? '   /   OPPONENT PASSED' : '') + '   /   ' +
                       (session.handicapLeft ? 'Handicap stones left: ' + session.handicapLeft :
                        session.moveNo === 1 ? '1 move' : session.moveNo + ' moves') +
                       (session.score && !session.local && !session.score.official ? '   /   ESTIMATED COUNT' : '')
