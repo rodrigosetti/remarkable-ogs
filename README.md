@@ -1,22 +1,22 @@
-# Goban
+# Goban for reMarkable 2
 
-Play 19×19 Go on OGS, offline against GNU Go, or over Wi-Fi against KataGo on a Mac. The portrait Qt Quick board is shared by macOS and AppLoad. Offline launch and GNU Go's opening move are verified on reMarkable 2. **A complete live human game on OGS is not verified.**
+Play 19×19 Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/asivery/rm-appload) and fits the board, both clocks and move controls on one portrait E Ink screen. Tap to preview a stone, then tap **Play** to commit the move.
 
-## Start on a Mac
+<img src="docs/practice.png" width="320" alt="Preview of the reMarkable board after 40 moves, with Black to play and both clocks visible">
 
-Use Xcode with its command-line tools, Git, Make, stable Rust via rustup, and either Qt 6 with Qt Quick, Qt Test, `qmake`, `rcc` and `qmltestrunner`, or [uv](https://docs.astral.sh/uv/) to download Qt locally. Run from the checkout root:
+| Play mode | What you need |
+| --- | --- |
+| [Offline against GNU Go](#play-offline-against-gnu-go) | Just the tablet. The engine runs on the device. |
+| [KataGo over Wi-Fi](#serve-katago-from-a-mac) | A Mac serving KataGo on a trusted network. |
+| [Online Go Server (OGS)](#play-on-ogs) | An OGS account, a build with a public OAuth client ID and a phone for pairing. Human play only. |
 
-```sh
-make bootstrap     # fetch pinned AppLoad; fetch Qt 6.9.3 into .work if needed
-make doctor        # tools, targets and presence of OGS_CLIENT_ID, not its value
-make dev           # local fixture; no account, no OGS requests
-```
+**Tablet status:** Offline launch and GNU Go’s opening move are verified on firmware 3.29.1.0 with AppLoad 0.6.0. Remote engine play over Wi-Fi, phone pairing and a complete live OGS game still need device testing.
 
-Set `QMAKE` to a Qt 6 qmake executable to override discovery. Downloads and native builds live under `.work/` and `target/`. The first build needs access to the Cargo registry. No tablet or system Qt modification is needed.
+[Build for reMarkable 2](#build-for-remarkable-2) · [Board controls](#board-controls) · [Tests](#reproduce-the-checks) · [License](#license)
 
 ## Play offline against GNU Go
 
-On a Mac, install GNU Go 3.8 (`brew install gnugo`) and run `make live` to open the launch screen. The reMarkable package includes its own engine. Choose **Offline game** instead of signing in. No account, OAuth client ID, internet connection or OGS game is needed. Offline games cannot affect your rating.
+On the tablet, open **AppLoad → Goban → Offline game**. No computer, account or network connection is needed. Offline games cannot affect your OGS rating.
 
 Choose Black or White, set the level with **− / +** (0–10, initially 3) and tap **Start game**. Goban remembers the last level in `~/.goban/gnugo-level`, not the game position. Higher levels may take longer; they are not kyu ranks. GNU Go thinks only on request. Games are untimed, with Chinese area scoring and 7.5 komi. Black plays first. **Undo** takes back your move and GNU Go's reply, not an opening move by GNU Go.
 
@@ -31,7 +31,7 @@ make katago             # regular KataGo, Homebrew model
 make katago RANK=5k     # imitate a modern 5-kyu player
 ```
 
-Wait for **KataGo ready**. Allow incoming connections if macOS asks and leave the terminal open. On the device, choose **Remote engine** instead of signing in. Tap the address and port fields and type the values printed by the Mac. Choose Black or White, then **Start game**. The Mac host (`make live`) has the same controls. No OGS account or game ID is involved.
+Wait for **KataGo ready**. Allow incoming connections if macOS asks and leave the terminal open. On the tablet, choose **Remote engine** instead of signing in. Tap the address and port fields and type the values printed by the Mac. Choose Black or White, then **Start game**. No OGS account or game ID is involved.
 
 Leave **KataGo rank** on **Server** to use the Mac’s settings. If the Mac started with `RANK`, use **− / +** to override the human rank for this game. Goban remembers the last successful address, port and rank, not the game position. Games are untimed, 19×19, Chinese area scoring with 7.5 komi. Play, undo, scoring and resignation work as in an offline game. A GTP server must support `undo` and `final_status_list` as well as normal play.
 
@@ -39,32 +39,32 @@ If a reply is lost, Goban reconnects once and replays the moves from memory befo
 
 The default is the Mac's default-route private IPv4 address and port `19190`. To select another interface or port, use e.g. `make katago KATAGO_HOST=192.168.1.42 KATAGO_PORT=19191`. Use the Mac's address, not the tablet's. **No authentication or encryption**: don't forward the port or use public Wi-Fi. The server accepts one client at a time and only forwards gameplay and configuration commands, not file access or streaming analysis.
 
-If the device times out, look for `Connected:` in the terminal. If it never appears, check macOS **Privacy & Security → Local Network** for your terminal, incoming firewall permissions for Python, and that the Wi-Fi network allows devices to reach each other. For a Mac-only client, run `make katago KATAGO_HOST=127.0.0.1`.
+If the tablet times out, look for `Connected:` in the terminal. If it never appears, check macOS **Privacy & Security → Local Network** for your terminal, incoming firewall permissions for Python, and that the Wi-Fi network allows devices to reach each other.
 
 Both modes start with Chinese positional superko and a two-second search limit per move. `RANK` accepts `20k` through `1k` or `1d` through `9d` (imitation, not a guaranteed rating). The first ranked launch downloads the [HumanSL model](https://github.com/lightvector/KataGo/releases/tag/v1.15.0) (~97 MiB) and verifies its SHA-256 before caching it under `.work/katago/`. KataGo logs also live there.
 
-## Development fixture and shared controls
+## Board controls
 
-Black is below in practice. In a live game **your clock is always below**; the board does not rotate. Press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview. In practice, placing immediately below the white stone on the upper-left star point captures it. The deterministic opponent plays a legal reply and answers a pass with a pass. Practice is not a scoring engine or an OGS game.
+In a live game **your clock is always below**; the board does not rotate. Press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview.
 
-**Undo** in practice takes back your move and the automatic reply, up to the starting position. In live play, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
+For an online undo, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
 
 Use **Pass** separately. **Resign** requires confirmation. After two passes, solid squares show Black territory and outlined squares show White territory. Crosses mark dead stones only. Tap stones to change the proposal and update the count. Chinese and AGA count stones plus territory; Japanese counts territory plus prisoners. Totals include komi and any handicap compensation. The online count is an estimate until OGS supplies the score. OGS decides the winner, margin and final territory. A dash means a score component is unavailable.
 
-Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accept score** accepts the displayed proposal; wait for the server's result, then choose **Lobby**. A question mark means clock time is uncertain. During reconnection moves are locked. A missing move is never resent automatically. **Closing the window does not resign, pause the clock or guarantee cancellation of a search.** Cancel a search explicitly.
+Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accept score** accepts the displayed proposal; wait for the server's result, then choose **Lobby**. A question mark means clock time is uncertain. During reconnection moves are locked. A missing move is never resent automatically. **Closing Goban does not resign, pause the clock or guarantee cancellation of a search.** Cancel a search explicitly.
 
-## Live sign-in and human acceptance
+## Play on OGS
 
-1. At [OGS OAuth applications](https://online-go.com/oauth2/applications/) register **Goban** as **Public**, grant **Authorization code**, redirect **`http://127.0.0.1:8765/callback`** exactly (no trailing slash). The client requests `read write` with PKCE S256.
-2. `cp .env.example .env` on a fresh checkout and put the **client ID** in `OGS_CLIENT_ID=`. Alternatively export `OGS_CLIENT_ID` in the shell. Never put a client secret, password, token or JWT there. `.env` is a local shell file; use only your own. Normal Mac sessions are memory-only. Restarting requires signing in again.
-3. Run `make live`. Nothing is queued on launch or login. Click **Sign in with OGS**, authorize in the system browser, then check the returned account name. Keep port 8765 free. If a token cannot be renewed, sign in again.
+1. [Build Goban with an OGS client ID](#build-for-remarkable-2) and install it on the tablet.
+2. [Pair with your phone](#sign-in-on-remarkable-without-a-computer).
+3. Check the account name in the lobby. Nothing is queued on launch or login.
 4. For an **unrated** test, arrange and accept a private challenge on OGS with another human. Open the game by numeric ID (from `/game/ID`) or use **Resume**. Choose 19×19, Japanese, Chinese or AGA rules and **live** byo-yomi or Fischer, not rapid, blitz or correspondence. For free handicap placement Black places the indicated number of stones before White plays. Check the rating, terms, sides and both clocks before playing. Continue unsupported games on OGS.
 5. Play legal moves, check a turn switch and a capture, and verify resumption by ID. When safe, check reconnection and that no move repeats. Finish by mutual passes and scoring, or check an authoritative resignation/timeout result. Verify the result against OGS and return to the lobby.
 6. **Only if you want a rated game**, separately use **Select rated play → Confirm rated search**. The human Quick Match API has no unranked flag. Treat this as rated: 19×19, no handicap, ±3 ranks. Goban prefers AGA but accepts Japanese rules. One [flexible search](https://github.com/online-go/online-go.com/blob/main/src/views/Play/QuickMatch.tsx) lists live Fischer first (10 min + 10 s per move, 1 h cap) and also accepts live byo-yomi (20 min + 5 × 30 s). Check the actual clock, rules, komi and `Rated` label in the game.
 
 For **40 minutes + 10 seconds per move**, arrange a custom live 19×19 Fischer game on OGS and open it by ID or use **Resume**. Quick Match only offers [preset clocks](https://github.com/online-go/online-go.com/blob/main/src/views/Play/SPEED_OPTIONS.ts), not custom starting times.
 
-Online games remain human-only. Team games, correspondence, chat, hints and analysis are not supported. Japanese games use simple ko, Chinese games use positional superko and AGA games use situational superko (same stones and same player to move). None allows self-capture. Fischer clocks show the per-move increment; the game terms include the bank cap. Live games use server time and results, not a local timeout decision. macOS requests an idle-sleep assertion during live play and scoring only; closing the lid can still interrupt play.
+Online games remain human-only. Team games, correspondence, chat, hints and analysis are not supported. Japanese games use simple ko, Chinese games use positional superko and AGA games use situational superko (same stones and same player to move). None allows self-capture. Fischer clocks show the per-move increment; the game terms include the bank cap. Live games use server time and results, not a local timeout decision.
 
 ## Sign in on reMarkable without a computer
 
@@ -74,7 +74,40 @@ Online games remain human-only. Team games, correspondence, chat, hints and anal
 2. Scan the QR with your camera within five minutes. Verify `online-go.com`, sign in and authorize Goban. Let the browser return to the tablet's address. The local HTTP callback carries a one-time code and state, **not** the password or tokens. The tablet exchanges the code directly over HTTPS with its private PKCE verifier. Don't share the QR. Cancel and retry if it expires. Update the registered address before pairing again if the tablet's IP changes; a DHCP reservation avoids that.
 3. On later launches tap **Continue with saved account**. No phone is needed until authorization expires or is revoked. On the launch screen **Forget saved account** removes the local refresh token; revoke access on OGS too if the device is lost. The file `/home/root/.goban/refresh-token` is outside the app, owner-only (0600) and **not encrypted**. Root can read it. No password or access token is saved.
 
-`GOBAN_PAIRING=1 make live` exercises the same phone flow on a Mac, storing the refresh token under `$HOME/.goban/` instead.
+## Build for reMarkable 2
+
+The target is reMarkable 2. The Mac is a build and test host, not a supported player platform.
+
+Install Xcode with its command-line tools, Git, Make and stable Rust via [rustup](https://rustup.rs/). Use [uv](https://docs.astral.sh/uv/) to download Qt locally, or supply Qt 6 with Qt Quick, Qt Test, `qmake`, `rcc` and `qmltestrunner`.
+
+```sh
+git clone https://github.com/rodrigosetti/remarkable-ogs.git
+cd remarkable-ogs
+make bootstrap     # fetch pinned AppLoad; fetch Qt 6.9.3 into .work if needed
+make doctor        # tools, targets and presence of OGS_CLIENT_ID, not its value
+```
+
+Set `QMAKE` to a Qt 6 qmake executable to override discovery. Downloads and native builds live under `.work/` and `target/`. The first build needs access to the Cargo registry. No tablet or system Qt modification is needed.
+
+
+The build needs `rustup`, `uv`, `cc`, GNU Make, `curl`, `shasum`, `sed`, `file`, `tar` and `llvm-readelf` or `readelf` (Homebrew `llvm` is detected). It adds `armv7-unknown-linux-musleabihf`, installs Zig 0.14.1 and cargo-zigbuild 0.25.1 under `.work/arm`, and downloads and verifies GNU Go 3.8.
+
+**Optional, for OGS only:** At [OGS OAuth applications](https://online-go.com/oauth2/applications/) register **Goban** as **Public**, grant **Authorization code**, with `http://127.0.0.1:8765/callback` as the initial development redirect. The client requests `read write` with PKCE S256. Add the tablet redirect during phone pairing. On a fresh checkout, run `cp .env.example .env` and fill in `OGS_CLIENT_ID=` or export `OGS_CLIENT_ID` in the shell. Use only your own `.env` shell file. Never put a secret, password, token or JWT there.
+
+```sh
+make package-rm2
+```
+
+The output is `dist/rm2/goban/` and `dist/rm2/goban.tar.gz`. The `goban/` directory contains the manifest, icon, Qt resources, Rust backend and GNU Go engine. On a tablet already set up with XOVI and AppLoad, the app directory belongs at `/home/root/xovi/exthome/appload/goban/`. **The build does not install anything on the tablet or change its firmware.** The tested combination is reMarkable 2 firmware 3.29.1.0 and AppLoad 0.6.0. Marker and touch precision, Wi-Fi continuity, physical refresh, ghosting, sleep and battery life still need hardware testing.
+
+## Development host
+
+The macOS test harness runs the tablet’s Qt Quick interface and Rust backend without hardware:
+
+- `make dev` opens a deterministic practice fixture with no account or OGS traffic. Click below the white stone on the upper-left star point, then **Play** to capture. The opponent answers a pass with a pass. **Undo** takes back both moves up to the starting position.
+- `make live` opens the real launch screen. Install GNU Go 3.8 (`brew install gnugo`) to test offline play. For loopback KataGo testing, run `make katago KATAGO_HOST=127.0.0.1` in a separate terminal.
+- For a manual sign-in check, keep port 8765 free, choose **Sign in with OGS** and authorize in the system browser. Sessions are memory-only. The host requests an idle-sleep assertion during live play and scoring only; closing the lid can still interrupt play.
+- `GOBAN_PAIRING=1 make live` tests phone pairing and stores the refresh token under `$HOME/.goban/`.
 
 ## Reproduce the checks
 
@@ -104,8 +137,6 @@ Before every turn the test checks the rendered pixels of all 361 intersections a
 
 The [beta game](https://beta.online-go.com/game/10399) is a completed Chinese-rules blitz game. Replay uses its moves, removal proposal and outcome with local identities and a supported live clock. This is **not** a new game on OGS. Neither test verifies real OAuth, matchmaking, physical tablet input or E Ink. [OGS requires separate moderator-approved bot accounts even on beta](https://github.com/online-go/gtp2ogs#connecting-to-the-beta-server); never connect this driver to a human account.
 
-Packaging additionally needs `rustup`, `uv`, `cc`, GNU Make, `curl`, `shasum`, `sed`, `file`, `tar` and `llvm-readelf` or `readelf` (Homebrew `llvm` also detected). It adds `armv7-unknown-linux-musleabihf`, installs Zig 0.14.1 and cargo-zigbuild 0.25.1 under `.work/arm`, and downloads and verifies GNU Go 3.8. The package includes `manifest.json`, `icon.png`, `resources.rcc`, `backend/entry`, `backend/gnugo` and the separate engine's source, build script and notices in `gnugo-3.8/`. Eventual location: `/home/root/xovi/exthome/appload/goban/`. **No installation or firmware change is performed.** Tablet pairing, firmware/Qt compatibility, Marker and touch precision, Wi-Fi, physical refresh, ghosting, sleep and battery life require hardware.
-
 ## Verification record · 2026-12-20
 
 - **Offline GNU Go — passed on Mac and under ARM emulation.** `make acceptance-offline` verified the rendered setup, both colors, undo, score edits, resumption, result and remembered level. With networking disabled, the packaged ARM backend played GNU Go via AppLoad IPC at levels 0, 3 and 10. Physical move latency and battery use are unmeasured.
@@ -117,3 +148,7 @@ Packaging additionally needs `rustup`, `uv`, `cc`, GNU Make, `curl`, `shasum`, `
 - **OGS — partial.** Mac browser sign-in reached the authenticated lobby. Read-only access to a private game confirmed Chinese rules, free handicap placement and a live Fischer clock. Public [game 93523705](https://online-go.com/game/93523705) and [game 93522990](https://online-go.com/game/93522990) showed the ranked Japanese 1200 + 5 × 30 preset. No automated account queue, move, resignation or score acceptance was performed. Live resumption, matchmaking, actual play and final results still require human verification.
 
 Protocol references: [developer hub](https://docs.online-go.com/), [OAuth](https://docs.online-go.com/oauth2.html), [raw WebSocket envelopes](https://docs.online-go.com/goban/modules/protocol.html), [commands](https://docs.online-go.com/goban/interfaces/protocol.ClientToServer.html), [events](https://docs.online-go.com/goban/interfaces/protocol.ServerToClient.html), [automatch fields](https://docs.online-go.com/goban/interfaces/protocol.AutomatchPreferences.html), [Goban reference](https://github.com/online-go/goban/tree/e9ef35b955f94ffa8c55693a5133d931834cb99f), [Quick Match and time presets](https://github.com/online-go/online-go.com/tree/2675e20a97fc9afc549b352a28f76a0570ae13ee/src/views/Play). Socket routes: `wss://wsp.online-go.com/` and `wss://wss.online-go.com/`. Coordinates run `aa` to `ss` from the upper left; pass is `..` or packed `[-1,-1]`. Bank and period durations are seconds; network timestamps are milliseconds.
+
+## License
+
+Goban is licensed under the [MIT License](LICENSE). Third-party software retains its own licenses. The tablet package runs [GNU Go](https://www.gnu.org/software/gnugo/) as a separate executable under GPL-3.0-or-later. Its source archive, build script and notices are included in `goban/gnugo-3.8/`.

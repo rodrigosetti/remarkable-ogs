@@ -2,6 +2,9 @@
 /target/
 /dist/
 /.env
+/.env.*
+!/.env.example
+/.goban/
 .DS_Store
 /aqtinstall.log
 __pycache__/
