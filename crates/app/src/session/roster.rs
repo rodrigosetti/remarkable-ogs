@@ -108,8 +108,7 @@ impl Roster {
 
     pub fn rejected(&mut self, id: u64, data: &Value, user: u64) {
         self.gamedata(id, data, user);
-        // A failed live validation is no longer a resume candidate. The
-        // legacy manual join rejects even valid correspondence by design.
+        // A failed live validation is no longer a resume candidate.
         if self.rows.get(&id).is_some_and(|row| !row.correspondence()) {
             self.finish(id);
         }
@@ -121,7 +120,6 @@ impl Roster {
             return;
         }
         let row = Row::wire(data);
-        // A manual lookup is not an account listing.
         if row.players.iter().all(|p| p.id.is_some())
             && !row.players.iter().any(|p| p.id == Some(user))
         {
@@ -193,7 +191,6 @@ impl Roster {
         let mut correspondence_count = 0;
         let mut attention = 0;
         let mut live_count = 0;
-        let mut resume = None;
         for (&id, row) in &self.rows {
             let mine = row.players.iter().position(|p| p.id == Some(user));
             if mine.is_none() && row.players.iter().all(|p| p.id.is_some()) {
@@ -204,13 +201,10 @@ impl Roster {
             let reason = row.unsupported();
             let live = !row.correspondence();
             if live {
-                if reason.is_some() {
+                if row.selection(user, Speed::Live).is_none() {
                     continue;
                 }
                 live_count += 1;
-                if resume.is_none_or(|(best, _)| key < best) {
-                    resume = Some((key, row.width));
-                }
             } else {
                 correspondence_count += 1;
             }
@@ -218,10 +212,6 @@ impl Roster {
                 attention += usize::from(action.is_some());
                 visible.push((key, row, mine, action, reason));
             }
-        }
-        if let Some(((_, _, id), size)) = resume {
-            status["active"] = json!(id);
-            status["activeSize"] = json!(size);
         }
         visible.sort_unstable_by_key(|e| e.0);
         let count = visible.len();

@@ -199,7 +199,7 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
         require(QMetaObject::invokeMethod(root, "receive", Q_ARG(QVariant, QVariant(msg))),
                 "deliver local status or clock fixture");
     };
-    for (const auto *connection : {"Offline", "Remote engine", "Connected · #18446744073709551615"}) {
+    for (const auto *connection : {"Offline", "Remote engine", "Connected"}) {
         const QVariantMap status{{"kind", "status"}, {"screen", "play"}, {"connection", connection},
                                  {"mine", 1}, {"turn", 1}, {"moveNo", 218}, {"opponentPassed", true},
                                  {"canPlay", true}, {"canAct", true}, {"online", true},
@@ -217,8 +217,8 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     click(825, 1800);
     require(read("preview") == -1, "cancel after opponent pass");
     notice();
-    QVariantMap status{{"kind", "status"}, {"screen", "play"}, {"connection", "Connected · #42"},
-                       {"result", ""}, {"correspondence", true},
+    QVariantMap status{{"kind", "status"}, {"screen", "play"}, {"connection", "Connected"},
+                       {"result", ""}, {"correspondence", true}, {"canBackToGames", true},
                        {"mine", 2}, {"turn", 2}, {"moveNo", 40}, {"local", false}, {"online", true},
                        {"canPlay", true}, {"canAct", true}, {"clockSystem", "fischer"},
                        {"increment", "1d"}, {"white", "An exceptionally long player name"},
@@ -262,7 +262,7 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     status["untimed"] = true;
     status["terms"] = "Unrated  /  Japanese  /  Untimed  /  H0  /  Komi 6.5";
     status["online"] = status["canPlay"] = status["canAct"] = true;
-    status["connection"] = "Connected · #42";
+    status["connection"] = "Connected";
     status["clockUncertain"] = false;
     status.remove("note");
     clocks("untimed", "Untimed", "");

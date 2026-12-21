@@ -4,10 +4,15 @@ Item {
     id: lobby
     property var session
     signal action(var intent)
-    property int matchSize: 19
-    readonly property string matchLabel: matchSize + '×' + matchSize
-    // OGS Play/SPEED_OPTIONS.ts, live presets (minutes).
-    readonly property var preset: ({9: [3, 30, 5], 13: [5, 30, 10], 19: [10, 60, 20]})[matchSize]
+    readonly property bool browsing: session.screen === 'live' || session.screen === 'correspondence'
+    Loader {
+        anchors.fill: parent
+        active: lobby.browsing
+        sourceComponent: Games {
+            session: lobby.session
+            onAction: intent => lobby.action(intent)
+        }
+    }
     Loader {
         active: !!lobby.session.pairing
         anchors.centerIn: parent
@@ -25,7 +30,7 @@ Item {
         }
     }
     Column {
-        visible: !lobby.session.pairing && lobby.session.screen !== 'remote'
+        visible: !lobby.session.pairing && lobby.session.screen !== 'remote' && !lobby.browsing
         x: 144; y: session.screen === 'lobby' ? 84 : 210; width: 1116
         spacing: session.screen === 'lobby' ? 28 : 42
         Row {
@@ -41,11 +46,7 @@ Item {
                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                 visible: !session.local && session.screen === 'lobby'
                 enabled: !session.busy
-                onClicked: {
-                    game.focus = false
-                    game.clear()
-                    lobby.action({action:'home'})
-                }
+                onClicked: lobby.action({action:'home'})
             }
         }
         Rectangle { width: parent.width; height: 5; color: 'black' }
@@ -59,7 +60,8 @@ Item {
         Text {
             visible: session.screen !== 'offline'
             width: parent.width; font.pixelSize: 45; wrapMode: Text.Wrap; textFormat: Text.PlainText
-            text: session.screen === 'signin' ? 'Online-Go.com   /   Live Go' : session.local ? 'Offline practice' : 'Signed in as ' + session.user
+            maximumLineCount: 2; elide: Text.ElideRight
+            text: session.screen === 'signin' ? 'Online-Go.com' : session.local ? 'Offline practice' : 'Signed in as ' + session.user
         }
         Text {
             visible: session.screen !== 'offline' && text.length > 0
@@ -112,53 +114,33 @@ Item {
             onClicked: lobby.action({action:'practice'})
         }
         Column {
-            visible: !session.local && session.screen === 'lobby'; spacing: 24; width: parent.width
-            onVisibleChanged: if (visible) lobby.matchSize = session.size || 19
-            Text { text: 'Resume or join an agreed game'; font.pixelSize: 42; font.bold: true }
-            Text {
-                width: parent.width; font.pixelSize: 34; wrapMode: Text.Wrap
-                text: '9×9, 13×13 or 19×19   /   Japanese, Chinese or AGA\nLive byo-yomi or Fischer   /   Human players only'
-            }
-            Row {
-                spacing: 24
-                Rectangle {
-                    border.width: 3; width: 690; height: 106
-                    TextInput {
-                        id: game; objectName: 'gameId'; anchors.fill: parent; anchors.margins: 20
-                        font.pixelSize: 46; maximumLength: 12; inputMethodHints: Qt.ImhDigitsOnly
-                        validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]{0,11}/ }
-                        selectByMouse: true
-                        Text { visible: !game.text; font.pixelSize: 46; text: 'Game ID' }
-                    }
-                }
-                Action { width: 402; height: 106; label: 'Open game'; enabled: game.acceptableInput && session.online && !session.busy; onClicked: lobby.action({action:'join', id:Number(game.text)}) }
-            }
+            id: choices
+            visible: !session.local && session.screen === 'lobby'; spacing: 26; width: parent.width
+            readonly property var roster: session.roster
+            readonly property string freshness: !roster ? '' : roster.refreshing ? 'Checking games…'
+                : roster.state === 'error' ? 'Could not load games. Retry inside either list.'
+                : roster.state === 'stale' ? 'Games may be out of date.' : ''
+            Text { font.pixelSize: 36; text: choices.freshness; visible: !!text }
             Action {
-                visible: !!session.active; width: parent.width; enabled: session.online && !session.busy
-                label: 'Resume #' + session.active + '   ·   ' + session.activeSize + '×' + session.activeSize
-                onClicked: lobby.action({action:'join',id:session.active})
-            }
-            Rectangle { width: parent.width; height: 3; color: 'black' }
-            Text { text: 'Rated Quick Match'; font.pixelSize: 42; font.bold: true }
-            BoardSizeSelector {
-                objectName: 'matchBoardSize'
-                selected: lobby.matchSize
-                enabled: session.online && !session.busy
-                onChoose: size => lobby.matchSize = size
+                objectName: 'playLive'; width: parent.width; height: 136
+                label: 'Play live'; enabled: !session.busy
+                onClicked: lobby.action({action:'games', live:true, page:0})
             }
             Text {
-                objectName: 'matchTerms'
-                width: parent.width; font.pixelSize: 38; wrapMode: Text.Wrap
-                text: lobby.matchLabel + '    /    No handicap    /    ±3 ranks\n'
-                    + 'AGA preferred. Japanese rules also accepted.\n'
-                    + 'Fischer preferred: ' + lobby.preset[0] + ' min + 10 s per move (' + lobby.preset[1] + ' min cap)\n'
-                    + 'Also accepted: ' + lobby.preset[2] + ' min + 5 × 30 s byo-yomi'
+                width: parent.width; font.pixelSize: 38; horizontalAlignment: Text.AlignHCenter
+                text: choices.roster && choices.roster.liveCount ? choices.roster.liveCount + ' to resume'
+                      : 'Rated Quick Match or resume a live game'
             }
+            Item { width: 1; height: 38 }
             Action {
-                objectName: 'findRated'
-                width: parent.width; height: 116; enabled: session.online && !session.busy; primary: true
-                label: 'Find rated game'
-                onClicked: lobby.action({action:'find', rated:true, size:lobby.matchSize})
+                objectName: 'correspondence'; width: parent.width; height: 136
+                label: 'Correspondence'; enabled: !session.busy
+                onClicked: lobby.action({action:'games', live:false, page:0})
+            }
+            Text {
+                width: parent.width; font.pixelSize: 38; horizontalAlignment: Text.AlignHCenter
+                text: !choices.roster || choices.roster.state === 'error' ? 'Current games'
+                      : choices.roster.attention + ' need attention   /   ' + choices.roster.correspondenceCount + ' total'
             }
         }
         Text {

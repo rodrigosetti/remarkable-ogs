@@ -53,6 +53,9 @@ class Acceptance {
     }
     void button(const QString &value, const char *key = "label") {
         auto *item = control(value, key);
+        // A just-shown Column may still have its previous screen's geometry.
+        for (auto *parent = item->parentItem(); parent; parent = parent->parentItem())
+            parent->ensurePolished();
         tap(item->mapToScene(item->boundingRect().center()).toPoint());
     }
     static bool dark(const QImage &image, QPoint p) { return qGray(image.pixel(p)) < 128; }
@@ -233,8 +236,14 @@ class Acceptance {
             offlineSwitch(cmd);
         } else if (action == "lobby") {
             screen("lobby");
+            control("Correspondence", "label");
+            save(view.grabWindow(), "lobby");
+            button("Play live");
+            screen("live");
             control("Find rated game", "label");
             selectedSize(cmd["selected"].toInt());
+            button("Back");
+            screen("lobby");
         } else if (action == "home") {
             button("Back to main lobby");
             screen("signin");
@@ -250,6 +259,10 @@ class Acceptance {
             screen("signin");
             view.grabWindow();
         } else if (action == "find") {
+            button("Play live");
+            screen("live");
+            control("Find rated game", "label");
+            view.grabWindow();
             button(cmd["choice"].toString());
             auto *terms = control("matchTerms", "objectName");
             if (terms->property("text").toString() != cmd["terms"].toString())
@@ -262,21 +275,43 @@ class Acceptance {
             control("Cancel search", "label");
             save(view.grabWindow(), "search");
             button("Cancel search");
-        } else if (action == "join") {
+        } else if (action == "resume") {
             screen("lobby");
-            if (cmd.contains("id")) {
-                button("gameId", "objectName");
-                QTest::keySequence(&view, QKeySequence::SelectAll);
-                for (auto digit : cmd["id"].toString())
-                    QTest::keyClick(&view, digit.toLatin1());
-                button("Open game");
-            } else {
-                const auto resume = QString("Resume #42   ·   %1×%1").arg(expectedSize(cmd));
-                control(resume, "label");
-                view.grabWindow();
-                button(resume);
-            }
-            until([&] { return field("busy").toBool(); }, "join was not submitted");
+            button("Play live");
+            screen("live");
+            control("Resume", "text");
+            if (find(root, "label", "Find rated game"))
+                throw std::runtime_error("search offered alongside live game");
+            save(view.grabWindow(), "resume");
+            button(cmd["opponent"].toString(), "text");
+            until([&] { return field("busy").toBool(); }, "resume was not submitted");
+        } else if (action == "inspect") {
+            if (cmd.contains("text"))
+                control(cmd["text"].toString(), "text");
+            if (cmd.contains("label"))
+                control(cmd["label"].toString(), "label");
+            if (cmd.contains("photo"))
+                save(view.grabWindow(), cmd["photo"].toString());
+        } else if (action == "open") {
+            screen("correspondence");
+            button(cmd["opponent"].toString(), "text");
+            until([&] { return field("busy").toBool(); }, "open was not submitted");
+        } else if (action == "pending") {
+            until([&] { return field("pending").toBool(); }, "submission not pending");
+            auto *back = root->findChild<QQuickItem *>("backToGames");
+            if (!back || !back->isVisible() || back->isEnabled())
+                throw std::runtime_error("Back not locked during submission");
+            tap(back->mapToScene(back->boundingRect().center()).toPoint());
+            save(view.grabWindow(), "pending");
+        } else if (action == "back") {
+            button("Back to games");
+            screen("correspondence");
+            if (root->property("preview").toInt() != -1 || root->property("confirming").value<QJSValue>().isObject()
+                || root->property("undo").value<QJSValue>().isObject() || geometry(expectedSize(cmd)).item->property("counted").toBool())
+                throw std::runtime_error("board state survived Back");
+            for (const char *key : {"black", "white"})
+                if (root->property(key).value<QJSValue>().property("text").toString() != "--:--")
+                    throw std::runtime_error("clock survived Back");
         } else if (action == "board") {
             board(cmd);
         } else if (action == "button") {
@@ -293,7 +328,7 @@ class Acceptance {
                 !!find(root, "label", "Decline undo") == mine || field("canPlay").toBool())
                 throw std::runtime_error("incorrect undo controls");
             save(view.grabWindow(), count == 1 ? "undo" : "undo-pair");
-        } else if (action == "move") {
+        } else if (action == "move" || action == "preview") {
             const int index = cmd["point"].toInt();
             if (index == -1) {
                 button("Pass");
@@ -303,7 +338,10 @@ class Acceptance {
             tap(geometry(expectedSize(cmd)).point(index));
             if (root->property("preview").toInt() != index)
                 throw std::runtime_error("preview did not land on target");
-            button("Play");
+            if (action == "preview")
+                save(view.grabWindow(), "preview");
+            else
+                button("Play");
         } else if (action == "accept") {
             screen("scoring");
             until([&] { return field("proposal").toString() == cmd["stones"].toString(); },
@@ -328,8 +366,8 @@ class Acceptance {
                 control("remoteGame", "objectName");
             } else {
                 screen("lobby");
-                if (!find(root, "label", "Find rated game"))
-                    throw std::runtime_error("lobby did not restore controls");
+                control("Play live", "label");
+                control("Correspondence", "label");
             }
             save(view.grabWindow(), "lobby");
         } else {

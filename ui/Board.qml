@@ -25,10 +25,8 @@ Item {
     }
     function sync(cells, point, size = 19) {
         preview = -1
-        if (board.size !== size) {
-            counted = false
-            board.size = size
-        }
+        showScore(null)
+        board.size = size
         for (let i = 0; i < stones.count; i++) put(i, cells[i])
         last = point
     }

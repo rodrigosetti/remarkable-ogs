@@ -15,7 +15,7 @@ Rectangle {
         if (session.boardToken) intent.boardToken = session.boardToken
         endpoint.sendMessage(1, JSON.stringify(intent))
     }
-    property var session: ({ screen:'signin', busy:true, online:false, connection:'Starting', user:'', note:'', active:0,
+    property var session: ({ screen:'signin', busy:true, online:false, connection:'Starting', user:'', note:'',
                            mine:1, black:'', white:'', terms:'', result:'', moveNo:0, turn:1, accepted:false, local:false })
     property string screen: session.screen
     property bool inGame: ['play','scoring','result'].includes(screen)
@@ -65,22 +65,29 @@ Rectangle {
         Lobby { anchors.fill: parent; session: root.session; visible: !root.inGame; onAction: intent => root.send(intent) }
         Item {
             anchors.fill: parent; visible: root.inGame
-            Rectangle { width: 1404; height: 64; color: 'black' }
+            Rectangle { width: 1404; height: back.visible ? 84 : 64; color: 'black' }
+            Action {
+                id: back; objectName: 'backToGames'
+                visible: !!session.correspondence; enabled: !!session.canBackToGames
+                x: 1044; y: 4; width: 352; height: 76; label: 'Back to games'
+                onClicked: root.send({action:'backtogames'})
+            }
             Text {
                 objectName: 'gameHeader'
-                x: 48; height: 64; width: 1308; verticalAlignment: Text.AlignVCenter
+                x: 48; height: back.visible ? 84 : 64; width: back.visible ? 976 : 1308
+                verticalAlignment: Text.AlignVCenter
                 font.pixelSize: 32; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
                 font.bold: true; color: 'white'; textFormat: Text.PlainText; elide: Text.ElideRight
                 text: session.connection + '   /   ' + (screen === 'scoring' ? 'SCORING' : screen === 'result' ? 'RESULT' :
                       (session.playLocked ? 'PLAY LOCKED' : session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) +
-                      (session.pause ? '   /   Paused: ' + session.pause : '') +
-                      (screen === 'play' && session.opponentPassed ? '   /   OPPONENT PASSED' : '') + '   /   ' +
+                      (screen === 'play' && session.opponentPassed ? '   /   OPPONENT PASSED' : '') +
+                      (session.pause ? '   /   Paused: ' + session.pause : '') + '   /   ' +
                       (session.handicapLeft ? 'Handicap stones left: ' + session.handicapLeft :
                        session.moveNo === 1 ? '1 move' : session.moveNo + ' moves') +
                       (session.score && !session.local && !session.score.official ? '   /   ESTIMATED COUNT' : '')
             }
             PlayerClock {
-                id: topClock; x: 48; y: 66
+                id: topClock; x: 48; y: back.visible ? 81 : 66
                 side: 3 - session.mine; player: side === 1 ? session.black : session.white
                 clock: side === 1 ? root.black : root.white
                 hideClock: !!session.untimed && !!session.local
@@ -89,7 +96,7 @@ Rectangle {
                 turn: session.turn === side && screen === 'play'; uncertain: !!session.clockUncertain && screen !== 'result'
             }
             Text {
-                x: 48; y: 183; width: 1308; height: 48
+                x: 48; y: back.visible ? 193 : 183; width: 1308; height: back.visible ? 40 : 48
                 font.pixelSize: 33; fontSizeMode: Text.Fit; minimumPixelSize: 23
                 textFormat: Text.PlainText; elide: Text.ElideRight
                 text: {
@@ -133,8 +140,14 @@ Rectangle {
                     onClicked: root.send({action:recovery.leaving ? 'lobby' : 'reconnect'})
                 }
             }
+            Action {
+                x: 48; y: 1752; width: 1308; visible: !!session.syncFailed
+                enabled: session.online && !session.busy; label: 'Reconnect'
+                onClicked: root.send({action:'reconnect'})
+            }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: screen === 'play' && !root.confirming && !root.undo && !root.recovering
+                x: 48; y: 1752; spacing: 24
+                visible: screen === 'play' && !root.confirming && !root.undo && !root.recovering && !session.syncFailed
                 Action { width: 264; label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = {action:'resign', confirmed:true} }
                 Action { label: 'Pass'; enabled: board.playable && !session.handicapLeft && board.preview < 0; onClicked: root.confirming = {action:'pass'} }
                 Action {
@@ -149,7 +162,7 @@ Rectangle {
                 }
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: !!root.undo && !root.recovering
+                x: 48; y: 1752; spacing: 24; visible: !!root.undo && !root.recovering && !session.syncFailed
                 enabled: !!session.canAct
                 Action {
                     width: 642; label: 'Accept undo'; visible: !!root.undo && !root.undo.mine
@@ -175,14 +188,14 @@ Rectangle {
                 }
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: screen === 'scoring' && !root.recovering
+                x: 48; y: 1752; spacing: 24; visible: screen === 'scoring' && !root.recovering && !session.syncFailed
                 Action { width: 642; label: 'Reject & resume'; enabled: !!session.canAct; onClicked: root.send({action:'reject'}) }
                 Action { width: 642; label: session.accepted ? 'Accepted' : 'Accept score'; primary: true; enabled: !!session.canAct && !session.accepted; onClicked: root.send({action:'accept', proposal:session.proposal}) }
             }
             Row {
                 x: 48; y: 1752; spacing: 24; visible: screen === 'result'
-                Text { width: 890; height: 100; verticalAlignment: Text.AlignVCenter; font.pixelSize: 56; font.bold: true; fontSizeMode: Text.Fit; textFormat: Text.PlainText; text: session.result }
-                Action { width: 394; label: 'Lobby'; primary: true; onClicked: root.send({action:'lobby'}) }
+                Text { width: back.visible ? 1308 : 890; height: 100; verticalAlignment: Text.AlignVCenter; font.pixelSize: 56; font.bold: true; fontSizeMode: Text.Fit; textFormat: Text.PlainText; text: session.result }
+                Action { visible: !back.visible; width: 394; label: 'Lobby'; primary: true; onClicked: root.send({action:'lobby'}) }
             }
         }
     }

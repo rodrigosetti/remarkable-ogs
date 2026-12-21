@@ -97,7 +97,9 @@ fn mixed_fallback_explicit_speeds_and_live_recovery_are_separate() {
     assert_eq!(list(&s)["rows"][0]["opponent"], "Opponent");
     assert_eq!(list(&s)["attention"], 2);
     assert_eq!(list(&s)["liveCount"], 1);
-    assert_eq!(s.ui.last().unwrap()["active"], 2);
+    live(&mut s);
+    assert_eq!(ids(&s), [2]);
+    s.intent(Intent::Lobby, 1);
     let mut live = snapshot(5);
     live.time_control["speed"] = json!("live");
     let mut daily = snapshot(2);
@@ -108,8 +110,6 @@ fn mixed_fallback_explicit_speeds_and_live_recovery_are_separate() {
     assert_eq!(ids(&s), [1, 2, 3]);
     assert_eq!(list(&s)["count"], 3);
     assert_eq!(list(&s)["rows"][1]["ranked"], true);
-    assert_eq!(s.ui.last().unwrap()["active"], 5);
-    assert_eq!(s.ui.last().unwrap()["activeSize"], 13);
     active(
         &mut s,
         json!({"id":5,"time_per_move":86400,"move_number":5}),
@@ -122,6 +122,7 @@ fn mixed_fallback_explicit_speeds_and_live_recovery_are_separate() {
         2,
     );
     assert_eq!(ids(&s), [5]);
+    assert_eq!(list(&s)["rows"][0]["width"], 13);
     assert_eq!(list(&s)["count"], 1);
     assert_eq!(list(&s)["correspondenceCount"], 3);
     assert_eq!(list(&s)["attention"], 0);
@@ -135,7 +136,7 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
     let (mut s, req) = start();
     active(
         &mut s,
-        json!({"id":42,"width":19,"height":19,"time_per_move":90}),
+        json!({"id":42,"width":19,"height":19,"time_per_move":90,"black":{"id":7},"white":{"id":9}}),
     );
     s.intent(
         Intent::Games {
@@ -145,13 +146,12 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
         1,
     );
     assert_eq!(ids(&s), [42]);
-    s.intent(Intent::Lobby, 2);
-    s.intent(Intent::Join { id: 42 }, 2);
+    s.input(json!({"action":"open","id":ids(&s)[0]}), 2);
     assert_eq!(outbound(&mut s)[0], "game/connect");
     let mut d = data();
     d["time_control"].as_object_mut().unwrap().remove("speed");
     sync(&mut s, 1, d.clone());
-    assert_eq!(s.ui.last().unwrap()["active"], 0);
+    assert_eq!(list(&s)["liveCount"], 0);
     assert!(
         matches!(s.requests.as_slice(), [Request::Send { frame,.. }, Request::Game { generation: 1, id: None }] if frame[0]=="game/disconnect")
     );
@@ -160,14 +160,14 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
     assert_eq!(list(&s)["state"], "empty");
     active(
         &mut s,
-        json!({"id":42,"width":19,"height":19,"time_per_move":90}),
+        json!({"id":42,"width":19,"height":19,"time_per_move":90,"black":{"id":7},"white":{"id":9}}),
     );
-    assert_eq!(s.ui.last().unwrap()["active"], 42);
-    s.intent(Intent::Join { id: 42 }, 3);
+    assert_eq!(ids(&s), [42]);
+    s.input(json!({"action":"open","id":ids(&s)[0]}), 3);
     assert_eq!(outbound(&mut s)[0], "game/connect");
     d["time_control"]["speed"] = json!("correspondence");
     sync(&mut s, 1, d);
-    assert_eq!(s.ui.last().unwrap()["active"], 0);
+    assert_eq!(list(&s)["liveCount"], 0);
     assert_eq!(list(&s)["correspondenceCount"], 1);
     assert!(s.game.is_none());
 }
@@ -387,7 +387,7 @@ fn bounded_pages_and_one_board_refresh_without_background_joins() {
     assert_eq!(displayed, (1..=512).collect::<Vec<_>>());
     s.intent(Intent::Lobby, 2);
     assert!(s.requests.is_empty());
-    s.intent(Intent::Join { id: 42 }, 2);
+    resume(&mut s, &data());
     assert_eq!(outbound(&mut s)[0], "game/connect");
     sync(&mut s, 1, data());
     assert!(matches!(

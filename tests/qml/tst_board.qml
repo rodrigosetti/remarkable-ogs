@@ -76,7 +76,7 @@ Item {
         }
         function test_resizeAndMarks() {
             reset(19)
-            for (const size of [19, 9, 13, 19]) {
+            for (const size of [19, 9, 9, 13, 19]) {
                 const end = size - 1, mid = end / 2, star = size === 9 ? 2 : 3
                 const dx = Math.round(pitch(size) * 0.17)
                 const dot = Math.round(pitch(size) * 0.06)

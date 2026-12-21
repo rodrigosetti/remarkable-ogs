@@ -45,9 +45,6 @@ pub enum Intent {
         size: BoardSize,
     },
     Cancel,
-    Join {
-        id: u64,
-    },
     Play {
         point: usize,
     },
@@ -129,7 +126,6 @@ impl Action {
 
 #[derive(Clone, Copy)]
 enum Origin {
-    Manual,
     Automatch,
     List(roster::Selection),
 }
@@ -138,7 +134,7 @@ impl Origin {
     fn speed(self) -> Speed {
         match self {
             Self::List(row) => row.speed,
-            Self::Manual | Self::Automatch => Speed::Live,
+            Self::Automatch => Speed::Live,
         }
     }
 }
@@ -357,8 +353,6 @@ impl Session {
             "Practice · offline".to_string()
         } else if self.login {
             "Not signed in".to_string()
-        } else if let Some(sub) = self.subscription {
-            format!("Connected · #{}", sub.id)
         } else {
             "Connected".to_string()
         };
@@ -450,7 +444,6 @@ impl Session {
             "phone":self.phone,"saved":self.saved,"pairing":self.pairing,"leaving":self.leaving,
             "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join))
                 || (game.is_none() && self.subscription.is_some()),"user":self.name,
-            "active":0,"activeSize":null,
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
             "handicapLeft":game.map_or(0,|g|g.board.handicap_left()),
             "opponentPassed":opponent_passed,
@@ -462,6 +455,7 @@ impl Session {
             "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())});
         if let Some(sub) = self.subscription {
             status["boardToken"] = json!(sub.token);
+            status["correspondence"] = json!(sub.origin.speed() == Speed::Correspondence);
             status["pending"] = json!(self.submitted.is_some());
             status["uncertain"] = json!(uncertain);
             status["canBackToGames"] = json!(self.can_back());
@@ -473,7 +467,6 @@ impl Session {
         if let Some(g) = game.filter(|g| g.clock.is_some()) {
             status["clockSystem"] = json!(system);
             status["increment"] = json!(g.increment());
-            status["correspondence"] = json!(g.speed == Some(Speed::Correspondence));
             status["clockUncertain"] =
                 json!(!self.online || self.op() == Some(Operation::Join) || awaiting_turn);
             if let Some((reason, locked)) = playing.and_then(Game::pause) {
@@ -640,6 +633,9 @@ impl Session {
                     .as_ref()
                     .is_some_and(|g| g.phase == Phase::Finished)
         {
+            if matches!(intent, Lobby) {
+                self.roster.select(0, None);
+            }
             self.leave();
             return Ok(());
         }
@@ -697,9 +693,6 @@ impl Session {
         if self.game.is_none() {
             match intent {
                 Practice if self.local => self.practice(now),
-                Join { id } if !self.local && id > 0 && self.roster.destination.is_none() => {
-                    self.join(id, Origin::Manual, now);
-                }
                 Open { id } if !self.local => {
                     let row = self
                         .roster
@@ -709,7 +702,7 @@ impl Session {
                 }
                 Find { rated: true, size }
                     if !self.local
-                        && self.roster.destination != Some(Speed::Correspondence)
+                        && self.roster.destination == Some(Speed::Live)
                         && !self.roster.has_live(self.user) =>
                 {
                     if size != self.quick_match_size {
@@ -1107,6 +1100,7 @@ impl Session {
             {
                 self.search = None;
                 self.pending = None;
+                self.roster.select(0, None);
                 self.note = "Search canceled.".into();
             }
             "automatch/start"
@@ -1143,7 +1137,7 @@ impl Session {
                         if self.game.is_none() {
                             self.roster.rejected(id, data, self.user);
                         }
-                        self.failed_sync(format!("Game #{id}: {error}. Check the game on OGS."));
+                        self.failed_sync(format!("{error}. Check the game on OGS."));
                     }
                     return Ok(true);
                 }

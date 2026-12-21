@@ -168,7 +168,7 @@ fn invalid_removed_or_rejected_opens_never_expose_a_board() {
     list(&mut s, 42, daily());
     input(&mut s, json!({"action":"open","id":42}));
     input(&mut s, json!({"action":"games","page":0}));
-    input(&mut s, json!({"action":"join","id":42}));
+    assert!(serde_json::from_value::<Intent>(json!({"action":"join","id":42})).is_err());
     input(&mut s, json!({"action":"find","rated":true,"size":9}));
     for patch in [
         json!({"players":{"black":{"id":99},"white":{"id":9}}}),

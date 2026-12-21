@@ -8,6 +8,7 @@
     <file>ScoreLine.qml</file>
     <file>Action.qml</file>
     <file>Lobby.qml</file>
+    <file>Games.qml</file>
     <file>OfflineSetup.qml</file>
     <file>RemoteSetup.qml</file>
     <file>ColorChoice.qml</file>

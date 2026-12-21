@@ -161,6 +161,7 @@ class Client:
         self.size = size
         self.commands = asyncio.Queue()
         self.ws = None
+        self.overview = []
 
     async def ui(self, action, **fields):
         self.child.stdin.write((json.dumps(dict(action=action, size=self.size, **fields)) + "\n").encode())
@@ -209,11 +210,94 @@ async def search(client, saved, size, reconnect):
     await client.ui("lobby", selected=size)
 
 
-async def open_by_id(client, fixture, preference):
+async def correspondence(client, fixture):
+    async def show(text, photo):
+        await client.ui("inspect", text=text, photo=photo)
+
+    await client.ui("button", label="Correspondence")
+    await show("No current correspondence games.", "empty")
+    client.overview = None
+    await client.ui("button", label="Refresh")
+    await client.ui("inspect", label="Retry", photo="error")
+
+    def daily(index, name):
+        waiting = index % 2 == 1
+        clock = dict(fixture["clock"], game_id=index, current_player=9 if waiting else 7,
+                     last_move=time.time_ns() // 1_000_000,
+                     black_time={"thinking_time": index * 3600}, white_time={"thinking_time": 24000})
+        players = dict(fixture["players"], white={"id": 9, "username": name})
+        game = dict(fixture, game_id=index, clock=clock, players=players, ranked=waiting,
+                    moves=["aa"] if waiting else ["aa", ".."],
+                    time_control=dict(speed="correspondence", system="fischer",
+                                      initial_time=259200, time_increment=86400, max_time=604800))
+        return dict(id=index, width=9, height=9, json=game, **players)
+
+    games = [daily(i, name) for i, name in enumerate([
+        "Cedar", "Birch", "A very long player name that must not overlap controls", "Maple", "Aspen",
+        "Willow", "Elm", "Pine", "Ash", "Alder"], 60)]
+    games[2]["json"].update(phase="stone removal", removed="aa")
+    games[4]["json"]["time_control"] = dict(speed="correspondence", system="none")
+    games[6]["json"]["clock"]["paused"] = True
+    games[8]["width"] = 11
+    client.overview = games
+    await client.ui("button", label="Retry")
+    await show("Page 1 of 2", "games")
+    await client.ui("button", label="Next")
+    await show("Page 2 of 2", "more")
+    await client.ui("button", label="Previous")
+    await client.ui("inspect", text="Page 1 of 2")
+    client.overview = None
+    await client.ui("button", label="Refresh")
+    await client.ui("inspect", label="Retry", photo="stale")
+    client.overview = games
+    await client.ui("button", label="Retry")
+
+    async def open_game(row):
+        await client.ui("inspect", label="Refresh")
+        await client.ui("open", opponent=row["white"]["username"])
+        await client.expect("game/connect", {"game_id": row["id"], "chat": False})
+        await client.ws.send(json.dumps([f"game/{row['id']}/gamedata", row["json"]]))
+
+    async def back(row):
+        await client.ui("back")
+        await client.expect("game/disconnect", {"game_id": row["id"]}, ack=False)
+
+    stones = "1" + "0" * 80
+    await open_game(games[0])
+    await client.ui("board", mine=True, ply=2, stones=stones, photo="turn")
+    await client.ui("preview", point=40)
+    await back(games[0])
+    await open_game(games[2])
+    await client.ui("inspect", label="Accept score", photo="daily-score")
+    await back(games[2])
+    await open_game(games[1])
+    await client.ui("board", mine=False, ply=1, last=0, stones=stones, photo="waiting")
+    await client.ui("button", label="Resign")
+    await client.ui("inspect", label="Keep playing")
+    await back(games[1])
+    await open_game(games[0])
+    await client.ui("board", mine=True, ply=2, stones=stones)
+    await client.ui("move", point=40)
+    await client.expect("game/move", {"game_id": 60, "move": "ee"})
+    await client.ui("pending")
+    await client.ws.send(json.dumps(["game/60/move", {"move_number": 3, "move": "ee"}]))
+    await client.ui("inspect", label="Back to games")
+    await client.ws.send(json.dumps(["game/60/removed_stones_accepted",
+                                     {"phase": "finished", "winner": 7, "outcome": "Resignation"}]))
+    await show("Black wins · Resignation", "daily-result")
+    client.overview = []
+    await back(games[0])
+    await show("No current correspondence games.", "cleared")
+    await client.ui("button", label="Back")
+
+
+async def resume_handicap(client, fixture, preference):
     # Check rejection before loading a separate human game with free placement.
     size = client.size
     for game_id, width, height in [(41, 11, 11), (40, 9, 13), (43, size, size)]:
-        await client.ui("join", id=str(game_id))
+        # The listed size is supported. The first two connect replies contradict it.
+        await client.ws.send(json.dumps(["active_game", dict(fixture, id=game_id, moves=[])]))
+        await client.ui("resume", opponent="White")
         await client.expect("game/connect", {"game_id": game_id, "chat": False})
         game = dict(fixture, game_id=game_id, width=width, height=height, handicap=2, moves=[],
                     free_handicap_placement=True, komi=0.5, clock=dict(
@@ -221,6 +305,8 @@ async def open_by_id(client, fixture, preference):
         await client.ws.send(json.dumps([f"game/{game_id}/gamedata", game]))
         if game_id != 43:
             await client.expect("game/disconnect", {"game_id": game_id}, ack=False)
+            await client.ui("inspect", label="Find rated game")
+            await client.ui("button", label="Back")
             await client.ui("lobby", selected=preference)
     cells = ["0"] * (size * size)
     last = -1
@@ -370,11 +456,17 @@ async def play(clients, engine, record, directory, settings, saved, preference):
         await client.expect("automatch/list", {}, ack=False)
         if not record:
             await search(client, saved, preference, reconnect=player == 9)
+    if size == 9 and not record:
+        await correspondence(clients[7], fixture)
     if not record and not switched:
-        await open_by_id(clients[7], fixture, preference)
-    for c in clients.values():
-        await c.ws.send(json.dumps(["active_game", {"id": 42, "width": size, "height": size, "phase": "play"}]))
-    await both(*(c.ui("join") for c in clients.values()))
+        await resume_handicap(clients[7], fixture, preference)
+    for player, c in clients.items():
+        other = "white" if player == 7 else "black"
+        players = dict(fixture["players"])
+        players[other] = dict(players[other], username="Other live opponent")
+        await c.ws.send(json.dumps(["active_game", dict(fixture, id=41, players=players)]))
+        await c.ws.send(json.dumps(["active_game", dict(fixture, id=42)]))
+        await c.ui("resume", opponent=other.title())
     await both(*(sync(c) for c in clients.values()))
     last, passes, captures = -1, 0, 0
     stones = "0" * (size * size)
@@ -463,8 +555,12 @@ async def play(clients, engine, record, directory, settings, saved, preference):
         await c.expect("game/disconnect", {"game_id": 42}, ack=False)
         await c.ui("lobby", selected=preference)
     if switched:
-        await open_by_id(clients[7], fixture, preference)
+        await resume_handicap(clients[7], fixture, preference)
     for player, c in clients.items():
+        await c.ui("home", remote=player == 9)
+        await c.ui("button", label="Sign in with OGS")
+        await c.expect("automatch/list", {}, ack=False)
+        await c.ui("lobby", selected=preference)
         await c.ui("home", remote=player == 9)
         await c.ui("quit")
     await engine.gtp("quit")
@@ -496,7 +592,22 @@ async def scenario(directory, size, record, settings, saved, preference):
                 client.commands.put_nowait(frame)
         closed.append(player)
 
+    async def overview(reader, writer):
+        try:
+            request = await reader.readuntil(b"\r\n\r\n")
+            check(request.startswith(b"GET /api/v1/ui/overview "), "unexpected loopback URL")
+            headers = dict(line.split(b": ", 1) for line in request.lower().splitlines()[1:] if line)
+            games = clients[int(headers[b"x-goban-test-player"])].overview
+            status = "503 Unavailable" if games is None else "200 OK"
+            body = json.dumps({"active_games": games}).encode()
+            writer.write(f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
     async with serve(peer, "127.0.0.1", 0, close_timeout=1) as server, AsyncExitStack() as stack:
+        http = await stack.enter_async_context(await asyncio.start_server(overview, "127.0.0.1", 0))
         engine = Referee(await stack.enter_async_context(process(
             "gnugo", "--mode", "gtp", "--level", "0", "--never-resign", "--chinese-rules", "-r", "23")), size)
         for player in PLAYERS:
@@ -504,10 +615,11 @@ async def scenario(directory, size, record, settings, saved, preference):
                 ".work/host/goban-host", "acceptance", ".work/acceptance",
                 GOBAN_TEST_DIR=str(directory), GOBAN_TEST_PLAYER=str(player), GOBAN_PAIRING="0",
                 GOBAN_OFFLINE_DIR=str(settings / str(player)),
+                GOBAN_TEST_OVERVIEW_PORT=str(http.sockets[0].getsockname()[1]),
                 GOBAN_TEST_PORT=str(server.sockets[0].getsockname()[1]))), size)
         async with asyncio.timeout(120):
             result = await play(clients, engine, record, directory, settings, saved, preference)
-    expected = [7, 7, 9] if record else [7, 7, 9, 9]
+    expected = [7, 7, 7, 9, 9] if record else [7, 7, 7, 9, 9, 9]
     check(sorted(closed) == expected, f"incomplete WebSocket handshakes: {closed}")
     for c in clients.values():
         check(c.commands.empty(), "unexpected additional client command")

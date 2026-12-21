@@ -149,6 +149,7 @@ fn setup_sizes_are_independent_of_legacy_level_and_address() {
         .save_size(size_file(true), BoardSize::Thirteen)
         .unwrap();
     let mut s = check(9, 13, 19);
+    s.input(json!({"action":"games","page":0,"live":true}), 0);
     s.intent(
         Intent::Find {
             rated: true,

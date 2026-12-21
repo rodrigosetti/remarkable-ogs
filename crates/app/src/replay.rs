@@ -30,10 +30,27 @@ fn event(generation: u64, frame: Value) -> Event {
 fn sync(s: &mut Session, generation: u64, d: Value) {
     s.event(event(generation, json!(["game/42/gamedata", d])), 0);
 }
+fn live(s: &mut Session) {
+    s.input(json!({"action":"games","page":0,"live":true}), 0);
+    assert_eq!(s.ui.last().unwrap()["screen"], "live");
+}
+
+fn resume(s: &mut Session, d: &Value) {
+    let mut entry = d.clone();
+    entry["id"] = json!(42);
+    s.event(event(1, json!(["active_game", entry])), 0);
+    live(s);
+    let status = s.ui.last().unwrap();
+    let row = &status["roster"]["rows"][0];
+    assert_eq!(row["width"], d["width"]);
+    assert_eq!(row["canOpen"], true);
+    assert_eq!(status["size"], 19);
+    s.input(json!({"action":"open","id":row["id"]}), 0);
+}
 fn game() -> Session {
     let mut s = Session::new(false);
     s.event(connected(1), 0);
-    s.intent(Intent::Join { id: 42 }, 0);
+    resume(&mut s, &data());
     sync(&mut s, 1, data());
     s.requests.clear();
     s
@@ -68,7 +85,7 @@ fn offline_setup_cannot_queue_sign_in_or_take_over_a_live_game() {
             rated: true,
             size: BoardSize::Nine,
         },
-        Intent::Join { id: 42 },
+        Intent::Open { id: 42 },
         Intent::Play { point: 3 },
         Intent::Pass,
         Intent::Resign { confirmed: true },
@@ -127,7 +144,7 @@ fn home_returns_to_engine_choices_even_during_reconnect() {
         s.intent(Intent::Home, 2);
         let status = s.ui.last().unwrap();
         assert_eq!(status["screen"], "signin");
-        assert_eq!(status["active"], 0);
+        assert!(status.get("roster").is_none());
         assert_eq!(status["user"], "");
         s.event(connected(2), 3);
         s.intent(Intent::Login, 4);
@@ -152,10 +169,10 @@ fn home_returns_to_engine_choices_even_during_reconnect() {
 }
 
 #[test]
-fn home_cannot_abandon_a_join_or_game() {
+fn home_cannot_abandon_an_open_or_game() {
     let mut s = Session::new(false);
     s.event(connected(1), 0);
-    s.intent(Intent::Join { id: 42 }, 1);
+    resume(&mut s, &data());
     s.requests.clear();
     s.intent(Intent::Home, 2);
     assert_eq!(s.ui.last().unwrap()["busy"], true);
@@ -174,24 +191,13 @@ fn server_dimensions_drive_snapshots_moves_and_score_maps() {
     for (n, corner) in [(9, "ii"), (13, "mm"), (19, "ss")] {
         let mut s = Session::with_settings(false, Settings::default());
         s.event(connected(1), 0);
-        s.event(
-            event(
-                1,
-                json!(["active_game", {"id":42,"width":n,"height":n,"phase":"play"}]),
-            ),
-            0,
-        );
-        let status = s.ui.last().unwrap();
-        assert_eq!(status["active"], 42);
-        assert_eq!(status["activeSize"], n);
-        assert_eq!(status["size"], 19);
-        s.intent(Intent::Join { id: 42 }, 0);
         let mut d = data();
         d["width"] = json!(n);
         d["height"] = json!(n);
         d["moves"] = json!([]);
         d["handicap"] = json!(2);
         d["free_handicap_placement"] = json!(true);
+        resume(&mut s, &d);
         sync(&mut s, 1, d.clone());
         let board = s.ui.iter().find(|m| m["kind"] == "board").unwrap();
         let area = n * n;
@@ -262,9 +268,7 @@ fn server_dimensions_drive_snapshots_moves_and_score_maps() {
 }
 
 #[test]
-fn discovery_and_join_reject_ineligible_games() {
-    let mut s = Session::with_settings(false, Settings::default());
-    s.event(connected(1), 0);
+fn discovery_and_open_reject_ineligible_games() {
     for patch in [
         json!({"width": 9, "height": 13}),
         json!({"width": 11, "height": 11}),
@@ -290,22 +294,28 @@ fn discovery_and_join_reject_ineligible_games() {
         d.as_object_mut()
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
-        if [
-            "width",
-            "bot_game",
-            "rengo",
-            "time_per_move",
-            "time_control",
-        ]
-        .iter()
-        .any(|key| patch.get(key).is_some())
-        {
-            s.event(event(1, json!(["active_game", d])), 0);
-            assert_eq!(s.ui.last().unwrap()["active"], 0, "{patch}");
-        }
-        s.intent(Intent::Join { id: 42 }, 0);
+        let mut s = Session::with_settings(false, Settings::default());
+        s.event(connected(1), 0);
+        s.requests.clear();
+        s.event(event(1, json!(["active_game", d])), 0);
+        live(&mut s);
+        assert_eq!(s.ui.last().unwrap()["roster"]["liveCount"], 0, "{patch}");
+        s.input(json!({"action":"open","id":42}), 0);
+        assert!(s.requests.is_empty());
+
+        // The same restrictions apply if discovery looked valid but the
+        // subscribed position differs from the selected row.
+        let mut valid = data();
+        valid["width"] = json!(9);
+        valid["height"] = json!(9);
+        valid["moves"] = json!([]);
+        valid["rengo"] = json!(false);
+        valid["bot_game"] = json!(false);
+        valid["players"]["white"]["bot"] = json!(false);
+        resume(&mut s, &valid);
+        assert_eq!(outbound(&mut s)[0], "game/connect");
         sync(&mut s, 1, d);
-        assert_eq!(s.ui.last().unwrap()["screen"], "lobby", "{patch}");
+        assert_eq!(s.ui.last().unwrap()["screen"], "live", "{patch}");
         assert!(s.game.is_none());
     }
 }
@@ -316,6 +326,7 @@ fn automatch_cannot_open_non_live_positions() {
         let mut s = Session::with_settings(false, Settings::default());
         s.event(connected(1), 0);
         s.requests.clear();
+        live(&mut s);
         s.intent(
             Intent::Find {
                 rated: true,
@@ -331,7 +342,7 @@ fn automatch_cannot_open_non_live_positions() {
         d["time_control"]["speed"] = json!(speed);
         sync(&mut s, 1, d);
         let status = s.ui.last().unwrap();
-        assert_eq!(status["screen"], "lobby");
+        assert_eq!(status["screen"], "live");
         assert_eq!(status["canPlay"], false);
         assert_eq!(status["size"], 9);
         assert!(!s.ui.iter().any(|m| m["kind"] == "board"));
@@ -356,7 +367,7 @@ fn resume_chinese_fischer_with_five_free_placements() {
     d["moves"] = json!([[3, 3], [15, 15], [3, 15], [15, 3]]);
     let mut s = Session::new(false);
     s.event(connected(1), 0);
-    s.intent(Intent::Join { id: 42 }, 0);
+    resume(&mut s, &d);
     sync(&mut s, 1, d.clone());
     assert_eq!(s.ui.last().unwrap()["handicapLeft"], 1);
     s.requests.clear();
@@ -401,6 +412,8 @@ fn explicit_rating_and_cancel() {
     let mut s = Session::with_settings(false, Settings::default());
     s.event(connected(1), 0);
     s.requests.clear();
+    s.input(json!({"action":"find","rated":true,"size":9}), 0);
+    live(&mut s);
     s.intent(
         Intent::Find {
             rated: false,
@@ -449,6 +462,7 @@ fn reconnect_lists_live_searches_without_changing_the_confirmed_size() {
         let mut s = Session::with_settings(false, Settings::default());
         s.event(connected(1), 0);
         assert_eq!(on_connection(&mut s)[0], "automatch/list");
+        live(&mut s);
         s.intent(
             serde_json::from_value(json!({"action":"find","rated":true,"size":size})).unwrap(),
             0,
@@ -469,7 +483,7 @@ fn reconnect_lists_live_searches_without_changing_the_confirmed_size() {
         s.event(connected(2), 3);
         assert_eq!(on_connection(&mut s)[0], "automatch/list");
         s.event(event(1, json!(["automatch/entry", find[1]])), 3);
-        assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
+        assert_eq!(s.ui.last().unwrap()["screen"], "live");
         let other_wire = format!("{other}x{other}");
         let entry = json!({"uuid":"existing","size_speed_options":[
             {"size":other_wire,"speed":"live","system":"byoyomi"},
@@ -516,9 +530,9 @@ fn custom_fischer_keeps_forty_minutes_and_adds_ten_seconds() {
         },
         0,
     );
-    s.intent(Intent::Join { id: 42 }, 0);
     let mut d = data();
     fischer(&mut d, 2400);
+    resume(&mut s, &d);
     sync(&mut s, 1, d);
     let g = s.game.as_ref().unwrap();
     assert!(g.terms.contains("Fischer 40m + 10s"));
@@ -541,6 +555,7 @@ fn rated_search_plays_negotiated_rules_and_clocks_without_requeueing() {
         let mut s = Session::with_settings(false, Settings::default());
         s.event(connected(1), 0);
         s.requests.clear();
+        live(&mut s);
         s.intent(
             Intent::Find {
                 rated: true,
@@ -629,9 +644,9 @@ fn rejected_duplicate_and_gapped_moves() {
 fn opponent_pass_follows_live_moves_and_restored_history() {
     let mut s = Session::new(false);
     s.event(connected(1), 0);
-    s.intent(Intent::Join { id: 42 }, 0);
     let mut opening = data();
     opening["moves"] = json!([]);
+    resume(&mut s, &opening);
     sync(&mut s, 1, opening.clone());
     s.requests.clear();
 
@@ -1005,7 +1020,10 @@ async fn websocket_match_to_score_and_lobby() {
         while let Some(e)=incoming.recv().await {
             s.event(e,0);
             let action=match (&s.game,step){
-                (None,0) if s.online=>Some(Intent::Find{rated:true,size:BoardSize::Nineteen}),
+                (None,0) if s.online=>{
+                    live(&mut s);
+                    Some(Intent::Find{rated:true,size:BoardSize::Nineteen})
+                },
                 (Some(_),1)=>Some(Intent::Pass),
                 (Some(g),2) if g.phase==Phase::Scoring=>Some(Intent::Mark{point:60}),
                 (Some(g),3) if g.proposal=="dd"=>Some(Intent::Accept{proposal:g.proposal.clone()}),

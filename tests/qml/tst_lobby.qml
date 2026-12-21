@@ -89,18 +89,26 @@ Item {
             compare(requests.signalArguments[2][0].size, 19)
         }
 
+        readonly property var saved: ({screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',
+                                        note:'',busy:false,size:13,roster:{count:0,attention:0,rows:[],state:'empty',
+                                        liveCount:0,correspondenceCount:0,page:0,pages:0,refreshing:false}})
+
+        function enter(live) {
+            lobby.session = saved
+            waitForRendering(lobby)
+            mouseClick(findChild(lobby, live ? 'playLive' : 'correspondence'))
+            compare(requests.count, 1)
+            compare(requests.signalArguments[0][0], {action:'games',live:live,page:0})
+            requests.clear()
+        }
+
         function test_backToMainLobby() {
-            const saved = {screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',
-                           note:'',busy:false,active:42,activeSize:9,size:13}
             lobby.session = saved
             waitForRendering(lobby)
             const back = findChild(lobby, 'ogsBack')
-            const game = findChild(lobby, 'gameId')
             verify(back.visible && back.enabled)
-            game.text = '42'
             mouseClick(back)
             compare(requests.signalArguments[0][0], {action:'home'})
-            compare(game.text, '')
             lobby.session = Object.assign({}, saved, {busy:true})
             verify(!back.enabled)
             lobby.session = Object.assign({}, saved, {online:false})
@@ -113,6 +121,63 @@ Item {
             verify(!back.visible)
         }
 
+        function test_browse_data() { return [{tag:'Live', live:true}, {tag:'Correspondence', live:false}] }
+
+        function test_browse(data) {
+            enter(data.live)
+            const first = {id:51, opponent:'First opponent', width:9, height:9, mine:1, moveNo:20,
+                           action:'move', canOpen:true, ranked:true, deadlineMs:Date.now() + 9000000}
+            const second = Object.assign({}, first, {id:85, opponent:'Long name '.repeat(20), mine:2, action:'score'})
+            const rows = [first, second]
+            for (let n = 2; n < 8; ++n)
+                rows.push(Object.assign({}, first, {id:n, action:null, canOpen:data.live, needsOgs:'Team game'}))
+            function show(state, pageRows, page) {
+                const roster = Object.assign({}, saved.roster, {state:state, rows:pageRows, attention:2,
+                    count:pageRows.length ? 10 : 0, pages:pageRows.length ? 2 : 0, page:page, refreshing:state === 'loading'})
+                lobby.session = Object.assign({}, saved, {screen:data.live ? 'live' : 'correspondence', roster:roster})
+            }
+            show('loading', [], 0)
+            waitForRendering(lobby)
+            const refresh = findChild(lobby, 'refresh')
+            verify(!refresh.enabled)
+            show('error', [], 0)
+            compare(refresh.label, 'Retry')
+            mouseClick(refresh)
+            compare(requests.signalArguments[0][0], {action:'refresh'})
+            show('stale', rows, 0)
+            verify(findChild(lobby, 'gamesStatus').text.includes('out of date'))
+            show('ready', rows, 0)
+            waitForRendering(lobby)
+            verify(!findChild(lobby, 'findRated').visible)
+            const last = findChild(lobby, 'gameRow7')
+            const next = findChild(lobby, 'nextPage')
+            verify(last.mapToItem(lobby, 0, last.height).y <= next.mapToItem(lobby, 0, 0).y)
+            verify(next.mapToItem(lobby, next.width, next.height).y <= lobby.height)
+            if (!data.live) {
+                verify(!last.enabled)
+                mouseClick(last)
+            }
+            const top = findChild(lobby, 'gameRow0')
+            const target = top.mapToItem(lobby, top.width - 100, top.height / 2)
+            mousePress(lobby, target.x, target.y)
+            show('ready', [second,first].concat(rows.slice(2)), 0)
+            mouseRelease(lobby, target.x, target.y)
+            compare(requests.count, 1)
+            waitForRendering(lobby)
+            mouseClick(lobby, target.x, target.y)
+            compare(requests.signalArguments[1][0], {action:'open',id:85})
+            mouseClick(next)
+            compare(requests.signalArguments[2][0], {action:'games',live:data.live,page:1})
+            show('ready', [first,second], 1)
+            mouseClick(findChild(lobby, 'previousPage'))
+            compare(requests.signalArguments[3][0], {action:'games',live:data.live,page:0})
+            mouseClick(refresh)
+            compare(requests.signalArguments[4][0], {action:'refresh'})
+            mouseClick(findChild(lobby, 'gamesBack'))
+            compare(requests.signalArguments[5][0], {action:'lobby'})
+            compare(requests.count, 6)
+        }
+
         function test_findRated_data() {
             return [
                 {tag:'9×9', size:9, initial:3, cap:30, main:5},
@@ -122,10 +187,9 @@ Item {
         }
 
         function test_findRated(row) {
-            const saved = {screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',note:'',busy:false,
-                           active:42,activeSize:9,size:13}
-            lobby.session = Object.assign({}, saved, {screen:'signin'})
-            lobby.session = saved
+            enter(true)
+            const live = Object.assign({}, saved, {screen:'live'})
+            lobby.session = live
             waitForRendering(lobby)
             const find = findChild(lobby, 'findRated')
             const selector = findChild(lobby, 'matchBoardSize')
@@ -142,21 +206,21 @@ Item {
             const bottom = find.mapToItem(lobby, find.width, find.height)
             verify(bottom.x <= lobby.width && bottom.y <= lobby.height)
 
-            lobby.session = Object.assign({}, saved, {online:false})
+            lobby.session = Object.assign({}, live, {online:false})
             verify(!find.enabled)
             mouseClick(find)
-            lobby.session = Object.assign({}, saved, {busy:true})
+            lobby.session = Object.assign({}, live, {busy:true})
             verify(!find.enabled)
             mouseClick(find)
             compare(requests.count, 0)
 
-            lobby.session = saved
+            lobby.session = live
             mouseClick(find)
             compare(requests.count, 1)
             compare(requests.signalArguments[0][0], {action:'find',rated:true,size:row.size})
 
             lobby.session = Object.assign({}, saved, {screen:'queue', searchSizes:[row.size]})
-            verify(!find.visible)
+            tryVerify(() => !findChild(lobby, 'findRated'))
             const cancel = findChild(lobby, 'cancelSearch')
             verify(waitForPolish(cancel.parent))
             mouseClick(cancel)
