@@ -38,6 +38,18 @@ fn game() -> Session {
     s.requests.clear();
     s
 }
+mod roster;
+
+fn on_connection(s: &mut Session) -> Value {
+    let Some(Request::Overview { generation, .. }) = s.requests.pop() else {
+        panic!("expected background overview after recovery")
+    };
+    assert!(
+        matches!(s.requests.as_slice(), [Request::Send { generation: g, .. }] if *g == generation)
+    );
+    outbound(s)
+}
+
 fn outbound(s: &mut Session) -> Value {
     assert_eq!(s.requests.len(), 1);
     let Some(Request::Send { frame, .. }) = s.requests.pop() else {
@@ -135,7 +147,7 @@ fn home_returns_to_engine_choices_even_during_reconnect() {
         s.requests.clear();
         s.event(connected(3), 11);
         assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
-        assert_eq!(outbound(&mut s)[0], "automatch/list");
+        assert_eq!(on_connection(&mut s)[0], "automatch/list");
     }
 }
 
@@ -204,7 +216,7 @@ fn server_dimensions_drive_snapshots_moves_and_score_maps() {
         assert_eq!(outbound(&mut s)[1]["move"], "aa");
         s.event(Event::Disconnected, 2);
         s.event(connected(2), 3);
-        assert_eq!(outbound(&mut s)[0], "game/connect");
+        assert_eq!(on_connection(&mut s)[0], "game/connect");
         d["moves"] = json!([corner, "aa"]);
         d["clock"]["current_player"] = json!(9);
         sync(&mut s, 2, d.clone());
@@ -435,7 +447,7 @@ fn reconnect_lists_live_searches_without_changing_the_confirmed_size() {
     for (size, other) in [(9, 13), (13, 19), (19, 9)] {
         let mut s = Session::with_settings(false, Settings::default());
         s.event(connected(1), 0);
-        assert_eq!(outbound(&mut s)[0], "automatch/list");
+        assert_eq!(on_connection(&mut s)[0], "automatch/list");
         s.intent(
             serde_json::from_value(json!({"action":"find","rated":true,"size":size})).unwrap(),
             0,
@@ -454,7 +466,7 @@ fn reconnect_lists_live_searches_without_changing_the_confirmed_size() {
         s.event(Event::Disconnected, 2);
         s.intent(Intent::Cancel, 2);
         s.event(connected(2), 3);
-        assert_eq!(outbound(&mut s)[0], "automatch/list");
+        assert_eq!(on_connection(&mut s)[0], "automatch/list");
         s.event(event(1, json!(["automatch/entry", find[1]])), 3);
         assert_eq!(s.ui.last().unwrap()["screen"], "lobby");
         let other_wire = format!("{other}x{other}");
@@ -652,7 +664,7 @@ fn opponent_pass_follows_live_moves_and_restored_history() {
     s.requests.clear();
     s.event(Event::Disconnected, 7);
     s.event(connected(2), 8);
-    assert_eq!(outbound(&mut s)[0], "game/connect");
+    assert_eq!(on_connection(&mut s)[0], "game/connect");
     sync(&mut s, 2, restored);
     assert!(has_notice(&s));
     s.requests.clear();
@@ -684,7 +696,7 @@ fn missing_ack_reconciles_only_from_new_history() {
         assert!(matches!(s.requests.as_slice(), [Request::Reconnect]));
         s.requests.clear();
         s.event(connected(2), 12012);
-        assert_eq!(outbound(&mut s)[0], "game/connect");
+        assert_eq!(on_connection(&mut s)[0], "game/connect");
         s.intent(Intent::Pass, 12013);
         assert!(s.requests.is_empty());
         let mut d = data();
@@ -950,7 +962,11 @@ async fn websocket_match_to_score_and_lobby() {
             while let Some(Ok(Message::Text(text)))=ws.next().await {
                 let f:Value=serde_json::from_str(&text).unwrap();let payload=&f[1];
                 match f[0].as_str().unwrap(){
-                    "authenticate"=>send!([f[2],{"id":7,"username":"Player"}]),
+                    "authenticate"=>{
+                        send!(["active_game",{"id":88,"width":9,"height":9,"time_per_move":86400,
+                            "phase":"play","player_to_move":7,"black":{"id":7},"white":{"id":9}}]);
+                        send!([f[2],{"id":7,"username":"Player"}]);
+                    }
                     "net/ping"=>send!(["net/pong",{"server":payload["client"],"client":payload["client"]}]),
                     "automatch/list"|"game/latency"=>(),
                     "automatch/find_match"=>{send!(["automatch/entry",payload]);send!(["automatch/start",{"uuid":payload["uuid"],"game_id":42}]);}
@@ -995,6 +1011,10 @@ async fn websocket_match_to_score_and_lobby() {
             if step==5 {break;}
         }
         assert_eq!(step,5);assert_eq!(s.ui.last().unwrap()["screen"],"lobby");
+        let roster=&s.ui.last().unwrap()["roster"];
+        assert_eq!(roster["count"],1);
+        assert_eq!(roster["attention"],1);
+        assert_eq!(roster["rows"][0]["id"],88);
         server.await.unwrap();client.abort();
     }).await.expect("loopback replay timed out");
 }

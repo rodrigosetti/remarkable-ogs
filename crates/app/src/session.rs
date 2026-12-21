@@ -1,3 +1,5 @@
+mod roster;
+
 use crate::game::{FIXTURE, Game, Phase, Speed};
 use crate::offline::{Offline, Opponent, Settings};
 use goban_core::BoardSize;
@@ -27,6 +29,12 @@ pub enum Intent {
     Login,
     CancelLogin,
     Forget,
+    Refresh,
+    Games {
+        page: usize,
+        #[serde(default)]
+        live: bool,
+    },
     Find {
         rated: bool,
         #[serde(default, deserialize_with = "board_size")]
@@ -148,7 +156,7 @@ pub struct Session {
     phone: bool,
     saved: bool,
     pairing: Option<Value>,
-    active: Option<(u64, BoardSize)>,
+    roster: roster::Roster,
     id: Option<u64>,
     search: Option<Search>,
     next_id: u64,
@@ -188,7 +196,7 @@ impl Session {
             phone,
             saved,
             pairing: None,
-            active: None,
+            roster: roster::Roster::default(),
             id: None,
             search: None,
             next_id: 2,
@@ -373,7 +381,7 @@ impl Session {
             "phone":self.phone,"saved":self.saved,"pairing":self.pairing,"leaving":self.leaving,
             "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join))
                 || (screen == "lobby" && self.id.is_some()),"user":self.name,
-            "active":self.active.map_or(0, |(id, _)| id),"activeSize":self.active.map(|(_, size)| size.side()),
+            "active":0,"activeSize":null,
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
             "handicapLeft":game.map_or(0,|g|g.board.handicap_left()),
             "opponentPassed":opponent_passed,
@@ -383,6 +391,9 @@ impl Session {
             "canPlay":self.can_play(),"canAct":self.can_act(),"accepted":game.is_some_and(|g|g.accepted[mine as usize-1]),
             "score":game.and_then(|g|g.score.as_ref()),
             "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())});
+        if screen == "lobby" && !local {
+            self.roster.lobby(self.user, &mut status);
+        }
         if let Some(g) = game.filter(|g| g.clock.is_some()) {
             status["clockSystem"] = json!(system);
             status["increment"] = json!(g.increment());
@@ -422,6 +433,25 @@ impl Session {
             now,
         );
     }
+    fn refresh(&mut self) {
+        if self.online && !self.local && self.roster.begin(self.next_id) {
+            self.requests.push(Request::Overview {
+                generation: self.generation,
+                request_id: self.next_id,
+            });
+            self.next_id += 1;
+        }
+    }
+    fn clear_account(&mut self) {
+        self.lost();
+        self.id = None;
+        self.game = None;
+        self.search = None;
+        self.submitted = None;
+        self.roster = roster::Roster::default();
+        self.user = 0;
+        self.name.clear();
+    }
     fn leave(&mut self) {
         if let Some(id) = self.id.take()
             && !self.local
@@ -430,8 +460,8 @@ impl Session {
                 self.send(json!(["game/disconnect",{"game_id":id}]));
             }
             self.requests.push(Request::Game(None));
+            self.refresh();
         }
-        self.active = None;
         self.game = None;
         self.pending = None;
         self.submitted = None;
@@ -512,14 +542,18 @@ impl Session {
             && self.search.is_none()
             && self.pending.is_none()
         {
-            self.lost();
+            self.clear_account();
             self.login = true;
             self.leaving = true;
-            self.active = None;
-            self.user = 0;
-            self.name.clear();
             self.requests.push(Request::Logout);
             return Ok(());
+        }
+        if !self.local && self.id.is_none() && self.search.is_none() {
+            match intent {
+                Refresh => self.refresh(),
+                Games { page, live } => self.roster.select(page, live),
+                _ => (),
+            }
         }
         if !self.online {
             return Ok(());
@@ -718,6 +752,10 @@ impl Session {
         game.snapshot(&mut self.ui);
         game.sync_clocks(now, &mut self.ui);
         if !self.local {
+            if let Some(id) = self.id {
+                self.roster.gamedata(id, data, self.user);
+                self.roster.board(id, &game, self.server_ms(now), now);
+            }
             self.requests
                 .push(Request::Game(if game.phase == Phase::Finished {
                     None
@@ -730,6 +768,7 @@ impl Session {
         Ok(())
     }
     fn lost(&mut self) {
+        self.roster.disconnect();
         self.online = false;
         self.anchor = None;
         self.pending = None;
@@ -767,9 +806,9 @@ impl Session {
                 username,
             } if generation > self.generation => {
                 if self.user != 0 && self.user != id {
-                    self.id = None;
-                    self.leave();
-                    self.search = None;
+                    self.clear_account();
+                } else if self.online {
+                    self.lost();
                 }
                 self.generation = generation;
                 self.online = true;
@@ -787,9 +826,19 @@ impl Session {
                     self.search = None;
                     self.send(json!(["automatch/list", {}]));
                 }
+                self.refresh();
+            }
+            Event::Overview {
+                generation,
+                request_id,
+                result,
+            } if self.online && generation == self.generation => {
+                if !self.roster.receive(request_id, result, self.server_ms(now)) {
+                    return;
+                }
             }
             Event::LoginRequired(note) => {
-                self.lost();
+                self.clear_account();
                 self.login = true;
                 self.signing_in = false;
                 self.pairing = None;
@@ -849,36 +898,7 @@ impl Session {
         let event = frame[0].as_str().unwrap_or_default();
         let data = &frame[1];
         match event {
-            "active_game" => {
-                let Some(id) = data["id"].as_u64().filter(|&id| id > 0) else {
-                    return Ok(false);
-                };
-                let Some(size) = data["width"]
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .and_then(|n| BoardSize::new(n).ok())
-                else {
-                    return Ok(false);
-                };
-                let tc = &data["time_control"];
-                if data["height"] != size.side()
-                    || data["bot_game"] == true
-                    || data["rengo"] == true
-                    || data.get("speed").is_some_and(|speed| speed != "live")
-                    || tc.get("speed").is_some_and(|speed| speed != "live")
-                    || tc
-                        .get("system")
-                        .is_some_and(|s| s != "byoyomi" && s != "fischer")
-                    || data["time_per_move"].as_f64().is_some_and(|t| t >= 3600.)
-                {
-                    return Ok(false);
-                }
-                if data["phase"] != "finished" {
-                    self.active = Some((id, size));
-                } else if self.active.is_some_and(|(active, _)| active == id) {
-                    self.active = None;
-                }
-            }
+            "active_game" => self.roster.event(data),
             "automatch/entry" if self.id.is_none() => {
                 let Some(search) = Search::from_entry(data) else {
                     return Ok(false);
@@ -926,6 +946,7 @@ impl Session {
                         .and_then(|g| g.speed)
                         .unwrap_or(Speed::Live);
                     if let Err(error) = self.load(data, speed, now) {
+                        self.roster.rejected(id, data, self.user);
                         self.leave();
                         self.note = format!("Game #{id}: {error}. Check the game on OGS.");
                     }
@@ -978,6 +999,7 @@ impl Session {
                         self.recover();
                     }
                     "phase" if data == "finished" => {
+                        self.roster.finish(id);
                         self.join(id, now);
                     }
                     "removed_stones" if data["all_removed"].is_string() => {
@@ -1018,6 +1040,13 @@ impl Session {
                     // Only a fresh snapshot can restore captures, ko history and both clocks.
                     "undo_accepted" => self.join(id, now),
                     _ => return Ok(false),
+                }
+                if matches!(
+                    kind,
+                    "move" | "clock" | "phase" | "removed_stones" | "removed_stones_accepted"
+                ) && let Some(game) = &self.game
+                {
+                    self.roster.board(id, game, server, now);
                 }
             }
         }

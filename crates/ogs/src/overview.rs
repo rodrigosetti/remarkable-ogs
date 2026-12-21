@@ -205,7 +205,7 @@ fn clock(v: &mut Value) {
         | "paused_since"
         | "black_time"
         | "white_time" => value.is_number(),
-        "start_mode" | "stone_removal_mode" => value.is_boolean(),
+        "start_mode" | "stone_removal_mode" | "paused" => value.is_boolean(),
         _ => false,
     });
 }
@@ -359,7 +359,7 @@ mod tests {
             "width": 9, "height": 9, "time_per_move": 3600, "extra": "discard",
             "json": {"phase": "play", "private": false, "moves": [], "ranked": true,
                      "time_control": {"speed": "live", "system": "simple", "per_move": 30},
-                     "clock": {"current_player": 9, "black_time": 30000}}
+                     "clock": {"current_player": 9, "black_time": 30000, "paused":true}}
         });
         let private = json!({
             "id": 2, "black": {"id": 9, "username": "B"}, "white": {"id": 7, "username": "A"},
@@ -381,6 +381,7 @@ mod tests {
         let a = &list.games[0];
         assert_eq!((a.id, a.private, a.move_number), (1, Some(false), Some(0)));
         assert_eq!(a.clock["black_time"], 30000);
+        assert_eq!(a.clock["paused"], true);
         assert_eq!(a.time_per_move, Some(3600.0));
         let b = &list.games[1];
         assert_eq!((b.id, b.private, b.move_number), (2, Some(true), Some(2)));
