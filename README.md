@@ -77,11 +77,13 @@ Online games remain human-only. Team games, correspondence, chat, hints and anal
 
 ## Sign in on reMarkable without a computer
 
-`make package-rm2` embeds your **public** OGS client ID when configured. Install that build, then use the tablet and phone on the same **trusted** private IPv4 Wi-Fi. Guest networks that isolate clients won't work. No computer, companion service or browser on the tablet is needed for pairing or play.
+**One-time setup:** In [OGS applications](https://online-go.com/oauth2/applications/), edit the public app whose client ID is embedded in your build. Add `https://rodrigosetti.github.io/goban-auth/` to **Redirect URIs**, including the trailing slash. Keep the Mac redirect if you use it. Install the updated build. If scanning goes straight to OGS, the tablet still has the old pairing flow.
 
-1. Tap **Pair with phone**. On your phone, open [OGS applications](https://online-go.com/oauth2/applications/), edit the same public Goban app and add the exact redirect URI shown on the tablet (for example `http://192.168.1.23:8765/callback`). Keep the existing Mac redirect if you use it. Save. OGS must allow this HTTP LAN redirect; its [guide](https://docs.online-go.com/oauth2.html) lists HTTP for local development only.
-2. Scan the QR with your camera within five minutes. Verify `online-go.com`, sign in and authorize Goban. Let the browser return to the tablet's address. The local HTTP callback carries a one-time code and state, **not** the password or tokens. The tablet exchanges the code directly over HTTPS with its private PKCE verifier. Don't share the QR. Cancel and retry if it expires. Update the registered address before pairing again if the tablet's IP changes; a DHCP reservation avoids that.
+1. Connect both devices to the same trusted private IPv4 Wi-Fi. Guest networks that isolate clients won't work. Tap **Pair with phone** and scan the QR with your camera within five minutes. Don't share it.
+2. On `rodrigosetti.github.io/goban-auth/`, check that the address matches the tablet and tap **Continue to OGS**. Sign in only on `online-go.com` and approve Goban. Stay in the same browser tab. Check the address again, tap **Return to Goban** and allow local network access if prompted. Wait for the account name on the tablet. If pairing expires or the browser loses the session, cancel on the tablet and scan a fresh QR.
 3. On later launches tap **Continue with saved account**. No phone is needed until authorization expires or is revoked. On the launch screen **Forget saved account** removes the local refresh token; revoke access on OGS too if the device is lost. The file `/home/root/.goban/refresh-token` is outside the app, owner-only (0600) and **not encrypted**. Root can read it. No password or access token is saved.
+
+The local address is **not** an OGS redirect. Changing networks needs no registration edit. The [static pairing page](https://github.com/rodrigosetti/goban-auth) remembers the address and random state in that browser tab. GitHub Pages receives the one-time code and state in the OGS callback URL, as does the tablet over local HTTP. The tablet alone holds the PKCE verifier and exchanges the code with OGS over HTTPS. Neither the page nor GitHub receives your OGS password or tokens. Use only a pairing page you trust.
 
 ## Build for reMarkable 2
 
@@ -101,7 +103,7 @@ Set `QMAKE` to a Qt 6 qmake executable to override discovery. Downloads and nati
 
 The build needs `rustup`, `uv`, `cc`, GNU Make, `curl`, `shasum`, `sed`, `file`, `tar` and `llvm-readelf` or `readelf` (Homebrew `llvm` is detected). It adds `armv7-unknown-linux-musleabihf`, installs Zig 0.14.1 and cargo-zigbuild 0.25.1 under `.work/arm`, and downloads and verifies GNU Go 3.8.
 
-**Optional, for OGS only:** At [OGS OAuth applications](https://online-go.com/oauth2/applications/) register **Goban** as **Public**, grant **Authorization code**, with `http://127.0.0.1:8765/callback` as the initial development redirect. The client requests `read write` with PKCE S256. Add the tablet redirect during phone pairing. On a fresh checkout, run `cp .env.example .env` and fill in `OGS_CLIENT_ID=` or export `OGS_CLIENT_ID` in the shell. Use only your own `.env` shell file. Never put a secret, password, token or JWT there.
+**Optional, for OGS only:** At [OGS OAuth applications](https://online-go.com/oauth2/applications/) register **Goban** as **Public**, grant **Authorization code**, with `https://rodrigosetti.github.io/goban-auth/` for phone pairing and optionally `http://127.0.0.1:8765/callback` for Mac development. The client requests `read write` with PKCE S256. On a fresh checkout, run `cp .env.example .env` and fill in `OGS_CLIENT_ID=` or export `OGS_CLIENT_ID` in the shell. Use only your own `.env` shell file. Never put a secret, password, token or JWT there.
 
 ```sh
 make package-rm2

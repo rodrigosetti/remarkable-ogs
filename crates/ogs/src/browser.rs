@@ -21,6 +21,7 @@ use tokio::{
 
 const PORT: u16 = 8765;
 const AUTHORIZE: &str = "https://online-go.com/oauth2/authorize/";
+const PHONE_REDIRECT: &str = "https://rodrigosetti.github.io/goban-auth/";
 
 pub(super) struct Grant {
     pub code: String,
@@ -36,19 +37,35 @@ fn nonce() -> Result<String, &'static str> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-fn authorization_url(client: &str, redirect: &str, state: &str, verifier: &str) -> Url {
-    let challenge = digest::digest(&digest::SHA256, verifier.as_bytes());
-    let mut url = Url::parse(AUTHORIZE).unwrap();
-    url.query_pairs_mut().extend_pairs([
-        ("response_type", "code"),
+fn sign_in_urls(client: &str, ip: Ipv4Addr, state: &str, verifier: &str) -> (Url, String) {
+    let challenge = URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, verifier.as_bytes()));
+    let common = [
         ("client_id", client),
-        ("redirect_uri", redirect),
-        ("scope", "read write"),
         ("state", state),
-        ("code_challenge", &URL_SAFE_NO_PAD.encode(challenge)),
-        ("code_challenge_method", "S256"),
-    ]);
-    url
+        ("code_challenge", challenge.as_str()),
+    ];
+    if ip.is_loopback() {
+        let redirect = format!("http://{ip}:{PORT}/callback");
+        let mut url = Url::parse(AUTHORIZE).unwrap();
+        url.query_pairs_mut().extend_pairs(common).extend_pairs([
+            ("response_type", "code"),
+            ("redirect_uri", redirect.as_str()),
+            ("scope", "read write"),
+            ("code_challenge_method", "S256"),
+        ]);
+        (url, redirect)
+    } else {
+        // The phone remembers the LAN destination in this tab. Neither the IP
+        // nor the pairing parameters go to GitHub in the initial HTTP request.
+        let mut url = Url::parse(PHONE_REDIRECT).unwrap();
+        url.query_pairs_mut()
+            .extend_pairs(common)
+            .append_pair("ip", &ip.to_string());
+        let fragment = url.query().unwrap().to_owned();
+        url.set_query(None);
+        url.set_fragment(Some(&fragment));
+        (url, PHONE_REDIRECT.into())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -187,13 +204,12 @@ pub(super) async fn authorize(
         .await
         .map_err(|_| "Cannot listen on port 8765. Close other sign-in windows and retry.")?;
     let authority = format!("{ip}:{PORT}");
-    let redirect = format!("http://{authority}/callback");
     let state = nonce()?;
     let verifier = nonce()?;
-    let url = authorization_url(client, &redirect, &state, &verifier);
+    let (url, redirect) = sign_in_urls(client, ip, &state, &verifier);
     timeout(Duration::from_secs(if phone { 300 } else { 180 }), async {
         if phone {
-            tx.send(Event::Pairing { callback: redirect.clone(), modules: qr_modules(&url)? })
+            tx.send(Event::Pairing { callback: format!("http://{authority}/callback"), modules: qr_modules(&url)? })
                 .await.map_err(|_| "Sign-in canceled.")?;
         } else {
             #[cfg(target_os = "macos")]
@@ -222,7 +238,13 @@ pub(super) async fn authorize(
         }
     })
     .await
-    .map_err(|_| "OGS sign-in timed out. Check that the registered callback URI matches exactly.")?
+    .map_err(|_| {
+        if phone {
+            "Pairing timed out. Use the same Wi-Fi and tap Return to Goban on your phone."
+        } else {
+            "OGS sign-in timed out. Check that the registered callback URI matches exactly."
+        }
+    })?
 }
 
 #[cfg(test)]
@@ -232,8 +254,10 @@ mod tests {
     #[test]
     fn challenge_matches_rfc_7636_appendix_b() {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        let url = authorization_url("a&b", "http://127.0.0.1:8765/callback", "state", verifier);
+        let (url, redirect) = sign_in_urls("a&b", Ipv4Addr::LOCALHOST, "state", verifier);
         let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(redirect, "http://127.0.0.1:8765/callback");
+        assert_eq!(params["redirect_uri"], redirect);
         assert_eq!(params["client_id"], "a&b");
         assert_eq!(
             params["code_challenge"],
@@ -243,19 +267,31 @@ mod tests {
         assert!(!url.as_str().contains(verifier));
     }
 
+    #[test]
+    fn phone_keeps_lan_address_in_fragment_and_reuses_pages_redirect_across_networks() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        for ip in ["192.168.1.23", "10.0.0.2", "172.16.0.3"] {
+            let (mut url, redirect) = sign_in_urls("a&b", ip.parse().unwrap(), "state", verifier);
+            assert_eq!(redirect, "https://rodrigosetti.github.io/goban-auth/");
+            assert!(!url.as_str().contains(verifier));
+            let fragment = url.fragment().unwrap().to_owned();
+            url.set_fragment(None);
+            assert_eq!(url.as_str(), redirect);
+            url.set_query(Some(&fragment));
+            let fields: std::collections::HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(fields["ip"], ip);
+            assert_eq!(fields["state"], "state");
+            assert_eq!(fields["client_id"], "a&b");
+            assert_eq!(
+                fields["code_challenge"],
+                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+            );
+        }
+    }
+
     #[tokio::test]
-    async fn phone_callback_requires_registered_address_and_matching_state() {
+    async fn phone_callback_requires_local_address_and_matching_state() {
         let host = "192.168.1.23:8765";
-        let redirect = format!("http://{host}/callback");
-        let url = authorization_url("client", &redirect, "state", "private-verifier");
-        assert_eq!(
-            url.query_pairs()
-                .find(|(k, _)| k == "redirect_uri")
-                .unwrap()
-                .1,
-            redirect
-        );
-        assert!(!url.as_str().contains("private-verifier"));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         for (authority, state, expected) in [
             ("localhost:8765", "state", Callback::Ignore),

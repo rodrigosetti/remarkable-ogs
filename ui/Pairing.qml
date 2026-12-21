@@ -9,7 +9,7 @@ Column {
     Rectangle { width: parent.width; height: 5; color: 'black' }
     Text {
         width: parent.width; font.pixelSize: 40; wrapMode: Text.Wrap
-        text: 'Use the same trusted Wi-Fi on both devices. Scan with your camera and approve Goban on online-go.com.'
+        text: 'Use the same trusted Wi-Fi. Scan with your camera and open rodrigosetti.github.io/goban-auth/ on your phone.'
     }
     Canvas {
         id: qr
@@ -34,7 +34,7 @@ Column {
     }
     Text {
         width: parent.width; font.pixelSize: 36; wrapMode: Text.Wrap
-        text: 'First time or new address? Add this exact redirect URI to your Goban application on OGS before scanning:'
+        text: 'Match this address on your phone. Approve on online-go.com, then tap Return to Goban in the same tab.'
     }
     Text {
         width: parent.width; font.pixelSize: 48; font.bold: true; fontSizeMode: Text.Fit
