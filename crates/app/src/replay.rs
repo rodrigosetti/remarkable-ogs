@@ -1,8 +1,10 @@
 use crate::{
     game::{FIXTURE, Phase},
+    offline::Settings,
     session::{Intent, Session},
 };
 use futures_util::{SinkExt, StreamExt};
+use goban_core::BoardSize;
 use goban_ogs::{Event, Request};
 use serde_json::{Value, json};
 use tokio::{
@@ -50,7 +52,10 @@ fn offline_setup_cannot_queue_sign_in_or_take_over_a_live_game() {
     s.intent(Intent::Offline, 0);
     for action in [
         Intent::Login,
-        Intent::Find { rated: true },
+        Intent::Find {
+            rated: true,
+            size: BoardSize::Nine,
+        },
         Intent::Join { id: 42 },
         Intent::Play { point: 3 },
         Intent::Pass,
@@ -61,7 +66,14 @@ fn offline_setup_cannot_queue_sign_in_or_take_over_a_live_game() {
         assert_eq!(s.ui.last().unwrap()["screen"], "offline");
     }
     for (level, color) in [(11, 1), (0, 0), (10, 3)] {
-        s.intent(Intent::StartOffline { level, color }, 0);
+        s.intent(
+            Intent::StartOffline {
+                level,
+                color,
+                size: BoardSize::Nine,
+            },
+            0,
+        );
         let status = s.ui.last().unwrap();
         assert_eq!(status["busy"], false);
         assert!(!status["note"].as_str().unwrap().is_empty());
@@ -74,10 +86,59 @@ fn offline_setup_cannot_queue_sign_in_or_take_over_a_live_game() {
 
     let mut s = game();
     s.intent(Intent::Offline, 0);
-    s.intent(Intent::StartOffline { level: 3, color: 2 }, 0);
+    s.intent(
+        Intent::StartOffline {
+            level: 3,
+            color: 2,
+            size: BoardSize::Thirteen,
+        },
+        0,
+    );
     assert_eq!(s.ui.last().unwrap()["screen"], "play");
     s.intent(Intent::Play { point: 79 }, 0);
     assert_eq!(outbound(&mut s)[1], json!({"game_id":42,"move":"de"}));
+}
+
+#[test]
+fn server_dimensions_drive_snapshots_moves_and_score_maps() {
+    for (n, corner) in [(9, "ii"), (13, "mm"), (19, "ss")] {
+        let mut s = Session::with_settings(false, Settings::default());
+        s.event(connected(1), 0);
+        s.intent(Intent::Join { id: 42 }, 0);
+        let mut d = data();
+        d["width"] = json!(n);
+        d["height"] = json!(n);
+        d["moves"] = json!([]);
+        sync(&mut s, 1, d);
+        let board = s.ui.iter().find(|m| m["kind"] == "board").unwrap();
+        let area = n * n;
+        assert_eq!(board["size"], n);
+        assert_eq!(board["cells"], json!(vec![0; area]));
+        s.requests.clear();
+        s.intent(Intent::Play { point: area }, 0);
+        assert!(s.requests.is_empty());
+        s.intent(Intent::Play { point: area - 1 }, 0);
+        assert_eq!(outbound(&mut s)[1]["move"], corner);
+        s.event(
+            event(1, json!(["game/42/move", {"move_number":1,"move":corner}])),
+            1,
+        );
+        let delta = s.ui.iter().find(|m| m["kind"] == "delta").unwrap();
+        assert_eq!(delta["changes"], json!([[area - 1, 1]]));
+        assert_eq!(delta["last"], area - 1);
+        s.event(event(1, json!(["game/42/phase", "stone removal"])), 2);
+        s.intent(Intent::Mark { point: area }, 2);
+        assert!(s.requests.is_empty());
+        s.intent(Intent::Mark { point: area - 1 }, 2);
+        assert_eq!(outbound(&mut s)[1]["stones"], corner);
+        s.event(
+            event(1, json!(["game/42/removed_stones",{"all_removed":corner}])),
+            3,
+        );
+        let markers = &s.ui.last().unwrap()["score"]["markers"];
+        assert_eq!(markers.as_array().unwrap().len(), area);
+        assert_eq!(markers[area - 1], 3);
+    }
 }
 
 #[test]
@@ -137,12 +198,21 @@ fn resume_chinese_fischer_with_five_free_placements() {
 
 #[test]
 fn explicit_rating_and_cancel() {
-    let mut s = Session::new(false);
+    let mut s = Session::with_settings(false, Settings::default());
     s.event(connected(1), 0);
     s.requests.clear();
-    s.intent(Intent::Find { rated: false }, 0);
+    s.intent(
+        Intent::Find {
+            rated: false,
+            size: BoardSize::Nine,
+        },
+        0,
+    );
     assert!(s.requests.is_empty());
-    s.intent(Intent::Find { rated: true }, 0);
+    s.intent(
+        serde_json::from_value(json!({"action":"find","rated":true})).unwrap(),
+        0,
+    );
     let request = outbound(&mut s);
     assert_eq!(request[0], "automatch/find_match");
     assert_eq!(
@@ -213,10 +283,16 @@ fn rated_search_plays_negotiated_rules_and_clocks_without_requeueing() {
         ("japanese", "noresult", "Japanese", 6.5, false),
         ("chinese", "csk", "Chinese", 7.5, false),
     ] {
-        let mut s = Session::new(false);
+        let mut s = Session::with_settings(false, Settings::default());
         s.event(connected(1), 0);
         s.requests.clear();
-        s.intent(Intent::Find { rated: true }, 0);
+        s.intent(
+            Intent::Find {
+                rated: true,
+                size: BoardSize::Nineteen,
+            },
+            0,
+        );
         let request = outbound(&mut s);
         let start = json!({"uuid":request[1]["uuid"],"game_id":42});
         s.event(event(1, json!(["automatch/start", start])), 0);
@@ -586,12 +662,12 @@ async fn websocket_match_to_score_and_lobby() {
         let (socket,_)=connect_async(format!("ws://{addr}")).await.unwrap();
         let (out,mut rx)=mpsc::channel(16);let (tx,mut incoming)=mpsc::channel(16);
         let client=tokio::spawn(async move{goban_ogs::serve(socket,"fixture",7,1,&mut rx,&tx).await.unwrap()});
-        let mut s=Session::new(false);
+        let mut s=Session::with_settings(false, Settings::default());
         let mut step=0;
         while let Some(e)=incoming.recv().await {
             s.event(e,0);
             let action=match (&s.game,step){
-                (None,0) if s.online=>Some(Intent::Find{rated:true}),
+                (None,0) if s.online=>Some(Intent::Find{rated:true,size:BoardSize::Nineteen}),
                 (Some(_),1)=>Some(Intent::Pass),
                 (Some(g),2) if g.phase==Phase::Scoring=>Some(Intent::Mark{point:60}),
                 (Some(g),3) if g.proposal=="dd"=>Some(Intent::Accept{proposal:g.proposal.clone()}),

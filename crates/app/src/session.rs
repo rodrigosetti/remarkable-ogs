@@ -1,10 +1,25 @@
 use crate::game::{FIXTURE, Game, Phase};
-use crate::offline::{Offline, Opponent};
+use crate::offline::{Offline, Opponent, Settings};
+use goban_core::BoardSize;
 use goban_ogs::{Event, Request};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::SystemTime;
 use uuid::Uuid;
+
+const QUICK_MATCH_SIZE: &str = "quick-match-size";
+
+fn board_size<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BoardSize, D::Error> {
+    BoardSize::new(usize::deserialize(input)?).map_err(serde::de::Error::custom)
+}
+
+fn match_size(size: BoardSize) -> &'static str {
+    match size {
+        BoardSize::Nine => "9x9",
+        BoardSize::Thirteen => "13x13",
+        BoardSize::Nineteen => "19x19",
+    }
+}
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "action", rename_all = "lowercase")]
@@ -14,6 +29,8 @@ pub enum Intent {
     Forget,
     Find {
         rated: bool,
+        #[serde(default, deserialize_with = "board_size")]
+        size: BoardSize,
     },
     Cancel,
     Join {
@@ -50,12 +67,16 @@ pub enum Intent {
     StartOffline {
         level: u8,
         color: u8,
+        #[serde(default, deserialize_with = "board_size")]
+        size: BoardSize,
     },
     Remote,
     StartRemote {
         host: String,
         port: u32,
         options: crate::gtp::Options,
+        #[serde(default, deserialize_with = "board_size")]
+        size: BoardSize,
     },
     Reconnect,
 }
@@ -86,6 +107,8 @@ pub struct Session {
     pub game: Option<Game>,
     pub local: bool,
     offline: Option<Offline>,
+    settings: Settings,
+    quick_match_size: BoardSize,
     pub online: bool,
     user: u64,
     name: String,
@@ -108,6 +131,10 @@ pub struct Session {
 
 impl Session {
     pub fn new(local: bool) -> Self {
+        Self::with_settings(local, Settings::new())
+    }
+
+    pub fn with_settings(local: bool, settings: Settings) -> Self {
         let (phone, saved) = if local {
             (false, false)
         } else {
@@ -119,6 +146,8 @@ impl Session {
             game: None,
             local,
             offline: None,
+            quick_match_size: settings.size(QUICK_MATCH_SIZE),
+            settings,
             online: local,
             user: if local { 7 } else { 0 },
             name: String::new(),
@@ -230,6 +259,7 @@ impl Session {
         } else {
             "Connected".to_string()
         };
+        let search_note;
         let note = if thinking {
             if offline.is_some_and(|o| o.recovering) {
                 "Reconnecting and restoring moves…"
@@ -260,7 +290,9 @@ impl Session {
                 _ => "Waiting for OGS…",
             }
         } else if self.search.is_some() {
-            "Searching for a rated 19 × 19 game…"
+            let n = self.quick_match_size.side();
+            search_note = format!("Searching for a rated {n} × {n} game…");
+            &search_note
         } else if let Some(g) = game {
             match g.phase {
                 Phase::Scoring if g.accepted[2 - g.mine as usize] => {
@@ -278,8 +310,12 @@ impl Session {
             ""
         };
         let mine = game.map_or(1, |g| g.mine);
+        let size = game.map_or_else(
+            || offline.map_or(self.quick_match_size, |o| o.size),
+            |g| g.board.size(),
+        );
         self.ui.push(json!({"kind":"status","screen":screen,"local":local,"online":self.online,"connection":connection,"note":note,
-            "untimed":offline.is_some(),"level":level,"remote":remote,"disconnected":disconnected,
+            "size":size.side(),"untimed":offline.is_some(),"level":level,"remote":remote,"disconnected":disconnected,
             "host":settings.map_or_else(String::new, |s|s.address.ip().to_string()),
             "port":settings.map_or(19190, |s|s.address.port()),
             "options":(screen == "remote").then(|| settings.map(|s|s.options).unwrap_or_default()),
@@ -346,11 +382,11 @@ impl Session {
         let Some(offline) = &mut self.offline else {
             return std::future::pending().await;
         };
-        match offline.reply(&mut self.ui).await {
+        match offline.reply(&mut self.ui, &self.settings).await {
             Ok(note) => self.note = note.into(),
             Err(error) => {
                 // Never continue with different positions in the engine and UI.
-                self.offline = Some(Offline::new(offline.remote()));
+                self.offline = Some(Offline::new(offline.remote(), &self.settings));
                 self.note = error;
             }
         }
@@ -374,7 +410,10 @@ impl Session {
         if self.login {
             match intent {
                 Offline | Remote if !self.signing_in => {
-                    self.offline = Some(crate::offline::Offline::new(matches!(intent, Remote)));
+                    self.offline = Some(crate::offline::Offline::new(
+                        matches!(intent, Remote),
+                        &self.settings,
+                    ));
                 }
                 Login if !self.signing_in => {
                     self.signing_in = true;
@@ -422,7 +461,14 @@ impl Session {
             match intent {
                 Practice if self.local => self.practice(now),
                 Join { id } if !self.local && id > 0 => self.join(id, now),
-                Find { rated: true } if !self.local => {
+                Find { rated: true, size } if !self.local => {
+                    if size != self.quick_match_size {
+                        self.quick_match_size = size;
+                        if self.settings.save_size(QUICK_MATCH_SIZE, size).is_err() {
+                            self.note = "Could not save the Quick Match size.".into();
+                        }
+                    }
+                    let size = match_size(size);
                     self.search = Some(Uuid::new_v4().to_string());
                     self.command(
                         Operation::Find,
@@ -430,8 +476,8 @@ impl Session {
                         json!({
                             "uuid": self.search,
                             "size_speed_options": [
-                                {"size":"19x19","speed":"live","system":"fischer"},
-                                {"size":"19x19","speed":"live","system":"byoyomi"}
+                                {"size":size,"speed":"live","system":"fischer"},
+                                {"size":size,"speed":"live","system":"byoyomi"}
                             ],
                             "lower_rank_diff": 3,
                             "upper_rank_diff": 3,
@@ -724,8 +770,9 @@ impl Session {
             "automatch/entry"
                 if self.id.is_none()
                     && data["size_speed_options"].as_array().is_some_and(|a| {
-                        a.iter()
-                            .any(|v| v["speed"] == "live" && v["size"] == "19x19")
+                        a.iter().any(|v| {
+                            v["speed"] == "live" && v["size"] == match_size(self.quick_match_size)
+                        })
                     }) =>
             {
                 if self.search.is_none() {

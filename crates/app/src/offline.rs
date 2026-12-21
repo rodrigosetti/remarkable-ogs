@@ -6,7 +6,7 @@ use crate::{
     gtp::{EngineMove, Gtp, Remote},
     session::Intent,
 };
-use goban_core::Board;
+use goban_core::{Board, BoardSize};
 use serde_json::Value;
 use std::{
     env, fs,
@@ -31,13 +31,48 @@ fn settings_dir() -> Option<PathBuf> {
     Some(home.join(".goban"))
 }
 
-fn save(file: &str, value: impl AsRef<[u8]>) -> io::Result<()> {
-    let dir = settings_dir().ok_or(io::ErrorKind::NotFound)?;
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(&dir)?;
-    fs::write(dir.join(file), value)
+#[derive(Default)]
+pub struct Settings(Option<PathBuf>);
+
+impl Settings {
+    pub fn new() -> Self {
+        Self(settings_dir())
+    }
+
+    fn read(&self, file: &str) -> Option<String> {
+        fs::read_to_string(self.0.as_ref()?.join(file)).ok()
+    }
+
+    fn save(&self, file: &str, value: impl AsRef<[u8]>) -> io::Result<()> {
+        let dir = self.0.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(dir)?;
+        fs::write(dir.join(file), value)
+    }
+
+    pub fn size(&self, file: &str) -> BoardSize {
+        self.read(file)
+            .and_then(|s| s.trim().parse().ok())
+            .and_then(|n| BoardSize::new(n).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_size(&self, file: &str, size: BoardSize) -> io::Result<()> {
+        self.save(file, size.side().to_string())
+    }
+
+    fn save_opponent(&self, opponent: Opponent) -> io::Result<()> {
+        match opponent {
+            Opponent::GnuGo(level) => self.save("gnugo-level", level.to_string()),
+            Opponent::Remote(remote) => self.save("remote.json", serde_json::to_vec(&remote)?),
+        }
+    }
+}
+
+fn size_file(remote: bool) -> &'static str {
+    if remote { "remote-size" } else { "gnugo-size" }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -84,6 +119,7 @@ type Search = Pin<Box<dyn Future<Output = io::Result<(Gtp, Reply)>>>>;
 /// the engine; the board is authoritative even if its reply is lost.
 pub struct Offline {
     pub opponent: Opponent,
+    pub size: BoardSize,
     pub recovering: bool,
     operation: Option<Operation>,
     pub game: Option<Game>,
@@ -93,17 +129,18 @@ pub struct Offline {
 }
 
 impl Offline {
-    pub fn new(remote: bool) -> Self {
-        let settings = |file: &str| fs::read_to_string(settings_dir()?.join(file)).ok();
+    pub fn new(remote: bool, settings: &Settings) -> Self {
         let opponent = if remote {
             Opponent::Remote(
-                settings("remote.json")
+                settings
+                    .read("remote.json")
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .filter(Remote::valid),
             )
         } else {
             Opponent::GnuGo(
-                settings("gnugo-level")
+                settings
+                    .read("gnugo-level")
                     .and_then(|s| s.trim().parse().ok())
                     .filter(|&n| n <= 10)
                     .unwrap_or(3),
@@ -111,6 +148,7 @@ impl Offline {
         };
         Self {
             opponent,
+            size: settings.size(size_file(remote)),
             recovering: false,
             operation: None,
             game: None,
@@ -145,7 +183,7 @@ impl Offline {
         }
         let Some(game) = self.game.as_mut() else {
             match (self.opponent, intent) {
-                (Opponent::GnuGo(_), StartOffline { level, color }) => {
+                (Opponent::GnuGo(_), StartOffline { level, color, size }) => {
                     if level > 10 || !matches!(color, 1 | 2) {
                         return Err("Choose a level from 0 to 10 and a stone color.".into());
                     }
@@ -153,7 +191,7 @@ impl Offline {
                         let name = format!("GNU Go · Level {level}");
                         let opponent = Opponent::GnuGo(level);
                         Ok((
-                            Gtp::start(level).await?,
+                            Gtp::start(level, size).await?,
                             Reply::Started {
                                 color,
                                 name,
@@ -168,6 +206,7 @@ impl Offline {
                         host,
                         port,
                         options,
+                        size,
                     },
                 ) => {
                     let ip = host
@@ -190,7 +229,7 @@ impl Offline {
                         side => side,
                     };
                     self.search = Some(search(10, async move {
-                        let (engine, name) = Gtp::connect(remote).await?;
+                        let (engine, name) = Gtp::connect(remote, size).await?;
                         let opponent = Opponent::Remote(Some(remote));
                         Ok((
                             engine,
@@ -280,11 +319,13 @@ impl Offline {
         let Opponent::Remote(Some(remote)) = self.opponent else {
             unreachable!()
         };
-        let moves = self.game.as_ref().unwrap().board.history().to_vec();
+        let board = &self.game.as_ref().unwrap().board;
+        let size = board.size();
+        let moves = board.history().to_vec();
         let op = self.operation.unwrap();
         self.recovering = true;
         self.search = Some(search(60, async move {
-            let (mut engine, _) = Gtp::connect(remote).await?;
+            let (mut engine, _) = Gtp::connect(remote, size).await?;
             // A human move is already in history; a lost genmove is not.
             // Rebuild even after a partially acknowledged two-command undo.
             for (index, point) in moves.into_iter().enumerate() {
@@ -296,7 +337,11 @@ impl Offline {
 
     // Keep the future (including partially read GTP lines and its deadline)
     // across select! iterations when UI input arrives during a search.
-    pub async fn reply(&mut self, ui: &mut Vec<Value>) -> Result<&'static str, String> {
+    pub async fn reply(
+        &mut self,
+        ui: &mut Vec<Value>,
+        settings: &Settings,
+    ) -> Result<&'static str, String> {
         let Some(job) = &mut self.search else {
             return pending().await;
         };
@@ -335,6 +380,7 @@ impl Offline {
             }
         };
         self.recovering = false;
+        let size = engine.size;
         self.engine = Some(engine);
         match reply {
             Reply::Started {
@@ -344,22 +390,17 @@ impl Offline {
             } => {
                 let changed = self.opponent != opponent;
                 self.opponent = opponent;
-                let game = Game::offline(color, name, self.remote());
+                let game = Game::offline(color, name, self.remote(), size);
                 game.snapshot(ui);
                 self.game = Some(game);
                 if color == 2 {
                     self.run(Operation::Generate(1), None);
                 }
-                if !changed {
-                    return Ok("");
-                }
-                let saved = match opponent {
-                    Opponent::GnuGo(level) => save("gnugo-level", level.to_string()),
-                    Opponent::Remote(remote) => serde_json::to_vec(&remote)
-                        .map_err(io::Error::from)
-                        .and_then(|bytes| save("remote.json", bytes)),
-                };
-                if saved.is_err() {
+                let save_failed = changed && settings.save_opponent(opponent).is_err();
+                let size_failed = self.size != size
+                    && settings.save_size(size_file(self.remote()), size).is_err();
+                self.size = size;
+                if save_failed || size_failed {
                     return Ok("Could not save the engine settings.");
                 }
             }

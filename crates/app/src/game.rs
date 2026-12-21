@@ -50,7 +50,7 @@ fn duration(seconds: &Value) -> String {
 }
 
 impl Game {
-    pub fn offline(mine: u8, opponent: String, remote: bool) -> Self {
+    pub fn offline(mine: u8, opponent: String, remote: bool, size: BoardSize) -> Self {
         let rules = if remote { "AGA" } else { "Chinese" };
         let mut names = ["You".into(), opponent];
         if mine == 2 {
@@ -58,9 +58,9 @@ impl Game {
         }
         Self {
             board: if remote {
-                Board::aga(BoardSize::Nineteen)
+                Board::aga(size)
             } else {
-                Board::chinese(BoardSize::Nineteen)
+                Board::chinese(size)
             },
             phase: Phase::Play,
             mine,
@@ -96,9 +96,6 @@ impl Game {
     }
 
     pub fn new(data: &Value, user: u64, server: i64, now: u64) -> Result<Self, String> {
-        if data["width"] != 19 || data["height"] != 19 {
-            return Err("Only 19×19 games are supported".into());
-        }
         let board = Board::from_data(data)?;
         let players = &data["players"];
         let tc = &data["time_control"];
@@ -292,7 +289,12 @@ impl Game {
     }
 
     pub fn snapshot(&self, ui: &mut Vec<Value>) {
-        ui.push(json!({"kind":"board", "cells":self.board.cells(), "last":self.board.history().last().copied().flatten().map_or(-1,|p|p as i32)}));
+        ui.push(json!({
+            "kind": "board",
+            "size": self.board.size().side(),
+            "cells": self.board.cells(),
+            "last": self.board.history().last().copied().flatten().map_or(-1, |p| p as i32)
+        }));
     }
 
     pub fn begin_scoring(&mut self) -> Result<(), String> {
@@ -448,8 +450,9 @@ impl Game {
     ) -> Result<(), String> {
         self.apply(point, now, ui)?;
         let reply = point.and_then(|_| {
-            (0..361)
-                .map(|i| (i * 47 + 180) % 361)
+            let area = self.board.size().area();
+            (0..area)
+                .map(|i| (i * 47 + area / 2) % area)
                 .find(|&p| self.board.check(Some(p)).is_ok())
         });
         self.apply(reply, now, ui)?;

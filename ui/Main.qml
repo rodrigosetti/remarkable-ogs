@@ -34,7 +34,7 @@ Rectangle {
             if (msg.screen !== screen || !msg.canAct || msg.undo || msg.disconnected) confirming = false
             board.showScore(msg.score)
             session = msg; break
-        case 'board': board.sync(msg.cells, msg.last); break
+        case 'board': board.sync(msg.cells, msg.last, msg.size); break
         case 'delta': board.delta(msg.changes, msg.last); break
         case 'clock': if (msg.color === 1) black = msg.value; else white = msg.value; break
         case 'metrics': simulated = msg.elapsed; wakeups = msg.wakeups; break

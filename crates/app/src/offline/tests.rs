@@ -3,6 +3,7 @@ use crate::{
     gtp::{Options, Style},
     session::Session,
 };
+use serde_json::json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -44,6 +45,7 @@ fn remote_setup_rejects_public_or_invalid_destinations_and_cannot_sign_in() {
     ] {
         session.intent(
             Intent::StartRemote {
+                size: BoardSize::Nine,
                 host: host.into(),
                 port,
                 options,
@@ -60,10 +62,114 @@ fn remote_setup_rejects_public_or_invalid_destinations_and_cannot_sign_in() {
     assert!(session.requests.is_empty());
 }
 
+#[test]
+fn size_intents_default_only_when_omitted() {
+    for mut data in [
+        json!({"action":"startoffline","level":3,"color":1}),
+        json!({"action":"startremote","host":"127.0.0.1","port":19190,"options":Options::default()}),
+        json!({"action":"find","rated":true}),
+    ] {
+        let parse = |data: &Value| {
+            serde_json::from_value(data.clone()).map(|action| match action {
+                Intent::StartOffline { size, .. }
+                | Intent::StartRemote { size, .. }
+                | Intent::Find { size, .. } => size.side(),
+                _ => unreachable!(),
+            })
+        };
+        assert_eq!(parse(&data).unwrap(), 19);
+        for n in [9, 13, 19] {
+            data["size"] = json!(n);
+            assert_eq!(parse(&data).unwrap(), n);
+        }
+        for invalid in [json!(0), json!(10), json!(19.5), json!("9"), Value::Null] {
+            data["size"] = invalid;
+            assert!(parse(&data).is_err());
+        }
+    }
+}
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        Self(env::temp_dir().join(format!("goban-{}", uuid::Uuid::new_v4())))
+    }
+
+    fn settings(&self) -> Settings {
+        Settings(Some(self.0.clone()))
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn setup_sizes_are_independent_of_legacy_level_and_address() {
+    let dir = TestDir::new();
+    let settings = dir.settings();
+    settings.save("gnugo-level", "7\n").unwrap();
+    settings
+        .save("remote.json", r#"{"address":"127.0.0.1:8888"}"#)
+        .unwrap();
+    let check = |offline, remote, quick| {
+        let mut s = Session::with_settings(false, dir.settings());
+        s.intent(Intent::Offline, 0);
+        let status = s.ui.last().unwrap();
+        assert_eq!(status["level"], 7);
+        assert_eq!(status["size"], offline);
+        s.intent(Intent::Lobby, 0);
+        s.intent(Intent::Remote, 0);
+        let status = s.ui.last().unwrap();
+        assert_eq!(status["host"], "127.0.0.1");
+        assert_eq!(status["port"], 8888);
+        assert_eq!(status["options"], json!(Options::default()));
+        assert_eq!(status["size"], remote);
+        s.intent(Intent::Lobby, 0);
+        s.event(
+            goban_ogs::Event::Connected {
+                generation: 1,
+                id: 7,
+                username: "Player".into(),
+            },
+            0,
+        );
+        assert_eq!(s.ui.last().unwrap()["size"], quick);
+        s
+    };
+    check(19, 19, 19);
+    settings
+        .save_size(size_file(false), BoardSize::Nine)
+        .unwrap();
+    check(9, 19, 19);
+    settings
+        .save_size(size_file(true), BoardSize::Thirteen)
+        .unwrap();
+    let mut s = check(9, 13, 19);
+    s.intent(
+        Intent::Find {
+            rated: true,
+            size: BoardSize::Nine,
+        },
+        0,
+    );
+    let Some(goban_ogs::Request::Send { frame, .. }) = s.requests.last() else {
+        panic!("missing search request")
+    };
+    assert_eq!(frame[1]["size_speed_options"][0]["size"], "9x9");
+    check(9, 13, 9);
+    settings.save(size_file(false), "10").unwrap();
+    check(19, 13, 9);
+}
+
 // Close the stream without a reply at a precise point in a GTP exchange.
-async fn connection(listener: &TcpListener, turns: &[(&str, &str)]) {
+async fn connection(listener: &TcpListener, size: BoardSize, turns: &[(&str, &str)]) {
     let (socket, _) = listener.accept().await.unwrap();
     let mut peer = BufReader::new(socket);
+    let boardsize = format!("boardsize {}", size.side());
     let setup = [
         ("name", "KataGo"),
         (
@@ -80,7 +186,7 @@ async fn connection(listener: &TcpListener, turns: &[(&str, &str)]) {
         ("kata-set-param allowResignation true", ""),
         ("kata-set-param maxTime 5", ""),
         ("kata-set-param ponderingEnabled true", ""),
-        ("boardsize 19", ""),
+        (boardsize.as_str(), ""),
         ("clear_board", ""),
         ("komi 7.5", ""),
     ];
@@ -99,23 +205,35 @@ async fn connection(listener: &TcpListener, turns: &[(&str, &str)]) {
 
 #[tokio::test]
 async fn replay_after_lost_move_and_partial_undo_preserves_turn_and_rank() {
+    for (size, right, top, outside) in [
+        (BoardSize::Nine, "J1", "A9", "K2"),
+        (BoardSize::Thirteen, "N1", "A13", "O2"),
+        (BoardSize::Nineteen, "T1", "A19", "U2"),
+    ] {
+        replay(size, right, top, outside).await;
+    }
+}
+
+async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap().to_string().parse().unwrap();
+    let address = listener.local_addr().unwrap();
     let options = Options {
         opponent: Style::Modern,
         rank: 3,
         ..Options::default()
     };
-    let remote = Remote { address, options };
     let server = async {
-        connection(&listener, &[("play b D4", ""), ("genmove w", "DROP")]).await;
-        // The automatic retry also fails. Leave the position available to retry by hand.
-        connection(&listener, &[("play b D4", "DROP")]).await;
+        let black = format!("play b {right}");
+        let white = format!("play w {top}");
+        connection(&listener, size, &[(&black, ""), ("genmove w", "DROP")]).await;
+        // An out-of-range file must not wrap into the next row on retry.
+        connection(&listener, size, &[(&black, ""), ("genmove w", outside)]).await;
         connection(
             &listener,
+            size,
             &[
-                ("play b D4", ""),
-                ("genmove w", "Q16"),
+                (&black, ""),
+                ("genmove w", top),
                 ("undo", ""),
                 ("undo", "DROP"),
             ],
@@ -123,59 +241,106 @@ async fn replay_after_lost_move_and_partial_undo_preserves_turn_and_rank() {
         .await;
         connection(
             &listener,
+            size,
             &[
-                ("play b D4", ""),
-                ("play w Q16", ""),
+                (&black, ""),
+                (&white, ""),
                 ("undo", ""),
                 ("undo", ""),
+                (&black, ""),
+                ("genmove w", "pass"),
                 ("play b pass", ""),
+                ("final_status_list dead", outside),
+            ],
+        )
+        .await;
+        // An invalid dead stone must discard the entire reply and trigger recovery.
+        connection(
+            &listener,
+            size,
+            &[
+                (&black, ""),
+                ("play w pass", ""),
+                ("play b pass", ""),
+                ("final_status_list dead", right),
                 ("genmove w", "Resign"),
             ],
         )
         .await;
     };
     let client = async {
-        let mut state = Offline::new(true);
-        // Already saved, so no writes to the user's settings directory.
-        state.opponent = Opponent::Remote(Some(remote));
-        let mut ui = vec![];
-        state
-            .action(
-                Intent::StartRemote {
-                    host: address.ip().to_string(),
-                    port: address.port().into(),
-                    options,
-                },
-                &mut ui,
-            )
-            .unwrap();
-        state.reply(&mut ui).await.unwrap();
-        assert_eq!(state.game.as_ref().unwrap().names[1], "KataGo · Modern 3d");
-        state.action(Intent::Play { point: 288 }, &mut ui).unwrap();
-        state.reply(&mut ui).await.unwrap();
-        assert!(state.recovering && state.busy());
-        state.reply(&mut ui).await.unwrap();
-        assert!(state.disconnected());
-        state.action(Intent::Pass, &mut ui).unwrap();
-        assert_eq!(state.game.as_ref().unwrap().board.history(), &[Some(288)]);
-        state.action(Intent::Reconnect, &mut ui).unwrap();
-        state.reply(&mut ui).await.unwrap();
-        let game = state.game.as_ref().unwrap();
-        assert!(game.my_turn());
-        assert_eq!(game.board.history(), &[Some(288), Some(72)]);
-        state
-            .action(Intent::RequestUndo { number: 2 }, &mut ui)
-            .unwrap();
-        state.reply(&mut ui).await.unwrap();
-        assert_eq!(state.game.as_ref().unwrap().board.history().len(), 2);
-        state.reply(&mut ui).await.unwrap();
-        assert!(state.game.as_ref().unwrap().board.history().is_empty());
-        state.action(Intent::Pass, &mut ui).unwrap();
-        state.reply(&mut ui).await.unwrap();
-        let game = state.game.unwrap();
-        assert_eq!(game.phase, Phase::Finished);
-        assert_eq!(game.result, "Black wins · Resignation");
-        assert_eq!(game.board.history(), &[None]);
+        let dir = TestDir::new();
+        let mut s = Session::with_settings(false, dir.settings());
+        s.intent(Intent::Remote, 0);
+        s.intent(
+            serde_json::from_value(json!({
+                "action":"startremote", "host":"127.0.0.1", "port":address.port(),
+                "options":options, "size":size.side()
+            }))
+            .unwrap(),
+            0,
+        );
+        s.engine_reply().await;
+        let status = s.ui.last().unwrap();
+        assert_eq!(status["white"], "KataGo · Modern 3d");
+        let empty =
+            json!({"kind":"board","cells":vec![0; size.area()],"size":size.side(),"last":-1});
+        assert!(s.ui.contains(&empty));
+        let mut restored = Session::with_settings(false, dir.settings());
+        restored.intent(Intent::Remote, 0);
+        let setup = restored.ui.last().unwrap();
+        assert_eq!(setup["size"], size.side());
+        assert_eq!(setup["options"], json!(options));
+        assert_eq!(setup["port"], address.port());
+
+        let point = size.area() - 1;
+        s.ui.clear();
+        s.intent(Intent::Play { point: size.area() }, 0);
+        assert_eq!(s.ui.last().unwrap()["moveNo"], 0);
+        s.intent(Intent::Play { point }, 0);
+        s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["busy"], true);
+        s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["disconnected"], true);
+        s.intent(Intent::Pass, 0);
+        assert_eq!(s.ui.last().unwrap()["moveNo"], 1);
+        s.intent(Intent::Reconnect, 0);
+        s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["canPlay"], true);
+        assert!(s.ui.contains(&json!({"kind":"delta","changes":[[0,2]],"last":0})));
+        s.intent(Intent::RequestUndo { number: 2 }, 0);
+        s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["moveNo"], 2);
+        s.engine_reply().await;
+        assert!(s.ui.contains(&empty));
+        assert_eq!(s.ui.last().unwrap()["moveNo"], 0);
+
+        s.intent(Intent::Play { point }, 0);
+        s.engine_reply().await;
+        s.intent(Intent::Pass, 0);
+        s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["busy"], true);
+        s.engine_reply().await;
+        let score = &s.ui.last().unwrap()["score"];
+        assert_eq!(score["markers"].as_array().unwrap().len(), size.area());
+        assert_eq!(score["markers"][point], 3);
+        s.intent(Intent::Mark { point: size.area() }, 0);
+        assert_eq!(s.ui.last().unwrap()["score"]["markers"][point], 3);
+        s.intent(Intent::Mark { point }, 0);
+        assert_eq!(s.ui.last().unwrap()["proposal"], "");
+        assert_eq!(
+            s.ui.last().unwrap()["score"]["rows"][0]["total"],
+            size.area() as f64
+        );
+        s.intent(Intent::Mark { point: 0 }, 0);
+        assert_eq!(
+            s.ui.last().unwrap()["score"]["rows"][0]["total"],
+            (size.area() - 1) as f64
+        );
+        s.intent(Intent::Reject, 0);
+        s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["result"], "Black wins · Resignation");
+        assert!(s.requests.is_empty());
     };
     timeout(Duration::from_secs(3), async {
         tokio::join!(server, client)

@@ -1,3 +1,4 @@
+use goban_core::BoardSize;
 use serde::{Deserialize, Serialize};
 use std::{io, net::SocketAddrV4, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -10,28 +11,29 @@ use tokio::{
 const FILES: &[u8] = b"ABCDEFGHJKLMNOPQRST";
 pub const KOMI: f64 = 7.5;
 
-fn vertex(point: Option<usize>) -> String {
+fn vertex(size: BoardSize, point: Option<usize>) -> String {
+    let n = size.side();
     match point {
-        Some(p) => format!("{}{}", FILES[p % 19] as char, 19 - p / 19),
+        Some(p) => format!("{}{}", FILES[p % n] as char, n - p / n),
         None => "pass".into(),
     }
 }
 
-fn point(s: &str) -> io::Result<usize> {
+fn point(size: BoardSize, s: &str) -> io::Result<usize> {
     let (&file, rank) = s
         .as_bytes()
         .split_first()
         .ok_or(io::ErrorKind::InvalidData)?;
-    let x = FILES
+    let x = FILES[..size.side()]
         .iter()
         .position(|&f| f == file.to_ascii_uppercase())
         .ok_or(io::ErrorKind::InvalidData)?;
     let y = std::str::from_utf8(rank)
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
-        .filter(|n| (1..=19).contains(n))
+        .filter(|n| (1..=size.side()).contains(n))
         .ok_or(io::ErrorKind::InvalidData)?;
-    Ok((19 - y) * 19 + x)
+    Ok((size.side() - y) * size.side() + x)
 }
 
 fn executable() -> io::Result<PathBuf> {
@@ -108,13 +110,14 @@ impl Remote {
 // A search owns either the GNU Go child or both halves of a TCP connection.
 // Dropping a cancelled operation must discard any partial command/reply.
 pub struct Gtp {
+    pub size: BoardSize,
     _child: Option<Child>,
     input: Box<dyn AsyncWrite + Unpin>,
     output: BufReader<Box<dyn AsyncRead + Unpin>>,
 }
 
 impl Gtp {
-    pub async fn start(level: u8) -> io::Result<Self> {
+    pub async fn start(level: u8, size: BoardSize) -> io::Result<Self> {
         let mut child = Command::new(executable()?)
             .args([
                 "--mode",
@@ -135,6 +138,7 @@ impl Gtp {
             unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, 10) };
         }
         let mut gtp = Self {
+            size,
             input: Box::new(child.stdin.take().unwrap()),
             output: BufReader::new(Box::new(child.stdout.take().unwrap())),
             _child: Some(child),
@@ -143,12 +147,13 @@ impl Gtp {
         Ok(gtp)
     }
 
-    pub async fn connect(remote: Remote) -> io::Result<(Self, String)> {
+    pub async fn connect(remote: Remote, size: BoardSize) -> io::Result<(Self, String)> {
         timeout(Duration::from_secs(10), async {
             let socket = TcpStream::connect(remote.address).await?;
             socket.set_nodelay(true)?;
             let (read, write) = socket.into_split();
             let mut gtp = Self {
+                size,
                 input: Box::new(write),
                 output: BufReader::new(Box::new(read)),
                 _child: None,
@@ -266,7 +271,8 @@ impl Gtp {
     }
 
     async fn initialize(&mut self) -> io::Result<()> {
-        self.command("boardsize 19").await?;
+        self.command(&format!("boardsize {}", self.size.side()))
+            .await?;
         self.command("clear_board").await?;
         self.command(&format!("komi {KOMI}")).await?;
         Ok(())
@@ -297,7 +303,8 @@ impl Gtp {
 
     pub async fn play(&mut self, color: u8, p: Option<usize>) -> io::Result<()> {
         let side = if color == 1 { 'b' } else { 'w' };
-        self.command(&format!("play {side} {}", vertex(p))).await?;
+        self.command(&format!("play {side} {}", vertex(self.size, p)))
+            .await?;
         Ok(())
     }
 
@@ -311,7 +318,7 @@ impl Gtp {
         } else if text.eq_ignore_ascii_case("resign") {
             Ok(EngineMove::Resign)
         } else {
-            point(text).map(Some).map(EngineMove::Play)
+            point(self.size, text).map(Some).map(EngineMove::Play)
         }
     }
 
@@ -324,7 +331,7 @@ impl Gtp {
     pub async fn dead_stones(&mut self) -> io::Result<Vec<usize>> {
         self.command("final_status_list dead").await?[1..]
             .split_whitespace()
-            .map(point)
+            .map(|s| point(self.size, s))
             .collect()
     }
 }
@@ -335,18 +342,26 @@ mod tests {
 
     #[test]
     fn gtp_uses_bottom_origin_and_skips_i() {
-        for (p, v) in [
-            (0, "A19"),
-            (18, "T19"),
-            (342, "A1"),
-            (360, "T1"),
-            (179, "J10"),
+        for (size, top, right, past_file, past_rank) in [
+            (BoardSize::Nine, "A9", "J1", "K1", "A10"),
+            (BoardSize::Thirteen, "A13", "N1", "O1", "A14"),
+            (BoardSize::Nineteen, "A19", "T1", "U1", "A20"),
         ] {
-            assert_eq!(vertex(Some(p)), v);
-            assert_eq!(point(v).unwrap(), p);
-        }
-        for v in ["I1", "A0", "T20", "", "resign"] {
-            assert!(point(v).is_err());
+            for (p, v) in [
+                (0, top),
+                (size.area() - 1, right),
+                (size.area() - size.side(), "A1"),
+                (size.area() - size.side() + 8, "J1"),
+            ] {
+                assert_eq!(vertex(size, Some(p)), v);
+                assert_eq!(point(size, v).unwrap(), p);
+            }
+            for v in [past_file, past_rank, "I1", "A0", "", "resign"] {
+                assert_eq!(
+                    point(size, v).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+            }
         }
     }
 }
