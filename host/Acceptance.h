@@ -284,6 +284,7 @@ class Acceptance {
             const int index = cmd["point"].toInt();
             if (index == -1) {
                 button("Pass");
+                button("Confirm pass");
                 return;
             }
             tap(geometry(expectedSize(cmd)).point(index));

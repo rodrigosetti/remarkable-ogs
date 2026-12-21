@@ -18,7 +18,7 @@ Rectangle {
     property string screen: session.screen
     property bool inGame: ['play','scoring','result'].includes(screen)
     readonly property bool recovering: !!session.remote && !!session.disconnected && (screen === 'play' || screen === 'scoring')
-    property bool confirming: false
+    property var confirming: null
     readonly property var undo: screen === 'play' ? session.undo : null
     property var black: ({text:'--:--',periods:0,overtime:false})
     property var white: ({text:'--:--',periods:0,overtime:false})
@@ -31,7 +31,9 @@ Rectangle {
     function receive(msg) {
         switch (msg.kind) {
         case 'status':
-            if (msg.screen !== screen || !msg.canAct || msg.undo || msg.disconnected) confirming = false
+            if (msg.screen !== screen || !msg.canAct || msg.undo || msg.disconnected ||
+                    (confirming && confirming.action === 'pass' && (!msg.canPlay || msg.handicapLeft)))
+                confirming = null
             board.showScore(msg.score)
             session = msg; break
         case 'board': board.sync(msg.cells, msg.last, msg.size); break
@@ -117,8 +119,8 @@ Rectangle {
             }
             Row {
                 x: 48; y: 1752; spacing: 24; visible: screen === 'play' && !root.confirming && !root.undo && !root.recovering
-                Action { width: 264; label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = true }
-                Action { label: 'Pass'; enabled: board.playable && !session.handicapLeft && board.preview < 0; onClicked: root.send({action:'pass'}) }
+                Action { width: 264; label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = {action:'resign', confirmed:true} }
+                Action { label: 'Pass'; enabled: board.playable && !session.handicapLeft && board.preview < 0; onClicked: root.confirming = {action:'pass'} }
                 Action {
                     width: 344; visible: board.preview < 0
                     label: session.local ? 'Undo' : 'Request undo'; enabled: !!session.canUndo
@@ -144,9 +146,17 @@ Rectangle {
                 }
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: root.confirming
-                Action { width: 642; label: 'Keep playing'; onClicked: root.confirming = false }
-                Action { width: 642; label: 'Confirm resignation'; primary: true; onClicked: { root.confirming = false; root.send({action:'resign', confirmed:true}) } }
+                x: 48; y: 1752; spacing: 24; visible: !!root.confirming
+                Action { width: 642; label: 'Keep playing'; onClicked: root.confirming = null }
+                Action {
+                    width: 642; primary: true
+                    label: root.confirming && root.confirming.action === 'pass' ? 'Confirm pass' : 'Confirm resignation'
+                    onClicked: {
+                        const intent = root.confirming
+                        root.confirming = null
+                        root.send(intent)
+                    }
+                }
             }
             Row {
                 x: 48; y: 1752; spacing: 24; visible: screen === 'scoring' && !root.recovering

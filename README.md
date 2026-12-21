@@ -60,7 +60,9 @@ In a live game **your clock is always below**; the board does not rotate. Press 
 
 For an online undo, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
 
-Use **Pass** separately. **Resign** requires confirmation. After two passes, solid squares show Black territory and outlined squares show White territory. Crosses mark dead stones only. Tap stones to change the proposal and update the count. Chinese and AGA count stones plus territory; Japanese counts territory plus prisoners. Totals include komi and any handicap compensation. The online count is an estimate until OGS supplies the score. OGS decides the winner, margin and final territory. A dash means a score component is unavailable.
+Tap **Pass → Confirm pass** to skip your turn or **Resign → Confirm resignation** to concede. Tap **Keep playing** to cancel either action.
+
+After two passes, solid squares show Black territory and outlined squares show White territory. Crosses mark dead stones only. Tap stones to change the proposal and update the count. Chinese and AGA count stones plus territory; Japanese counts territory plus prisoners. Totals include komi and any handicap compensation. The online count is an estimate until OGS supplies the score. OGS decides the winner, margin and final territory. A dash means a score component is unavailable.
 
 Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accept score** accepts the displayed proposal; wait for the server's result, then choose **Lobby**. A question mark means clock time is uncertain. During reconnection moves are locked. A missing move is never resent automatically. **Closing Goban does not resign, pause the clock or guarantee cancellation of a search.** Cancel a search explicitly.
 
@@ -138,7 +140,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |
 | `make acceptance` | Play full 9×9, 13×13 and 19×19 games between two offscreen Qt clients with GNU Go choosing both sides. Before the 19×19 resume, switch one client from offline 9×9 to remote GTP 13×13 and back to offline 9×9 without restarting. No traffic to OGS. |
 | `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
-| `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `scoring.png`. |
+| `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `confirm-pass.png`, `scoring.png`. |
 | `make profile` | Same 120-second simulation, then a five-second real-time offline sample with a running clock. |
 | `make example` | Upstream Rust example, button to reply and exit. |
 | `make emulator` | Stage and launch the native practice package in upstream AppLoad. `GOBAN_SMOKE=1 make emulator` drives pass → scoring → unload offscreen. |

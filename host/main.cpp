@@ -140,6 +140,11 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     click(54, 288);
     require(read("preview") == -1, "offline move lock");
     send({{"action", "connection"}, {"online", true}});
+    click(510, 1800);
+    photo("confirm-pass");
+    click(54, 288);
+    require(read("preview") == -1, "board locked during pass confirmation");
+    click(360, 1800); // Keep playing
     for (int divisor : {1, 2}) {
         view.resize(1404 / divisor, 1872 / divisor);
         settle(80);
@@ -171,6 +176,7 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     require(QTest::qWaitFor([&] { return stone(60) == 2 && stone(79) == 0; }, 2000),
             "practice undo restores capture");
     click(510, 1800);
+    click(1040, 1800); // Confirm pass
     require(QTest::qWaitFor([&] { return screen() == "scoring"; }, 2000), "two passes");
     click(54 + 14 * 72, 288 + 15 * 72);
     settle(120);

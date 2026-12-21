@@ -153,7 +153,7 @@ void Acceptance::offline() {
         // capture Black's lone stone, so don't rely on Black surviving to scoring.
         auto passToScoring = [&] {
             while (field("screen").toString() == "play" && ply < 2 * (size * size + 2)) {
-                button("Pass");
+                dispatch({{"action", "move"}, {"point", -1}});
                 ready(ply + 2);
             }
             screen("scoring");
