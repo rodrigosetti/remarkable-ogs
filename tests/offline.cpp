@@ -18,7 +18,12 @@ static void visibleText(const QImage &image, QQuickItem *text) {
 }
 
 void Acceptance::offline() {
-    const bool white = side == "white"; // Fresh host and backend, same settings directory.
+    const bool white = side == "white";
+    const int size = qEnvironmentVariableIntValue("GOBAN_TEST_SIZE");
+    const int savedSize = qEnvironmentVariableIntValue("GOBAN_TEST_SAVED_SIZE");
+    const int savedLevel = qEnvironmentVariableIntValue("GOBAN_TEST_SAVED_LEVEL");
+    side.prepend(QString::number(size) + "-");
+    auto sizeLabel = [](int n) { return QString("%1×%1").arg(n); };
     auto photo = [&](const QString &name) {
         auto image = view.grabWindow();
         check(image.size() == QSize(1404, 1872), "screenshot dimensions");
@@ -36,21 +41,34 @@ void Acceptance::offline() {
         if (!name.isEmpty())
             visibleText(photo(name), digits);
     };
+    auto selection = [&](int expected, const QString &name) {
+        const auto image = photo(name);
+        for (int n : {9, 13, 19}) {
+            auto *choice = control(sizeLabel(n), "label");
+            check(dark(image, choice->mapToScene(QPointF(12, 12)).toPoint()) == (n == expected),
+                  "wrong highlighted board size");
+        }
+    };
     signin();
     photo("signin");
     button("offlineGame", "objectName");
     screen("offline");
-    if (white) {
-        level(0, "remembered");
-    } else {
-        level(3, "default");
+    level(savedLevel);
+    selection(savedSize, "saved");
+    if (!white) {
+        const int uncommitted = savedSize == 19 ? 9 : 19;
+        button(sizeLabel(uncommitted));
+        selection(uncommitted, "uncommitted");
         button("offlineBack", "objectName");
         signin();
         // Positioners lay out the restored controls on the next rendered frame.
         photo("back");
         button("offlineGame", "objectName");
         screen("offline");
-        level(3, "reopened");
+        level(savedLevel);
+        selection(savedSize, "reopened");
+    }
+    if (savedLevel == 3) {
         for (int n = 4; n <= 10; ++n) {
             button("levelUp", "objectName");
             level(n);
@@ -61,6 +79,9 @@ void Acceptance::offline() {
             level(n);
         }
     }
+    if (size != savedSize)
+        button(sizeLabel(size));
+    selection(size, "selected");
     button("chooseWhite", "objectName");
     if (!white)
         button("chooseBlack", "objectName");
@@ -76,16 +97,19 @@ void Acceptance::offline() {
     };
     auto position = [&](const QString &name, int lastColor) {
         const auto image = photo(name);
-        const auto grid = geometry();
+        const auto grid = geometry(size);
         check(dark(image, grid.point(0, 36, 0)), "missing board grid");
         QByteArray cells(grid.count(), '0');
+        int markers = 0;
         for (int i = 0; i < grid.count(); ++i) {
             const int color = grid.stone(image, i);
             cells[i] += color;
-            if (lastColor && color)
-                check(dark(image, grid.point(i)) == ((color == 1) != (color == lastColor)),
-                      "wrong last-move marker");
+            if (lastColor && color && dark(image, grid.point(i)) != (color == 1)) {
+                check(color == lastColor, "wrong last-move marker color");
+                ++markers;
+            }
         }
+        check(!lastColor || markers == 1, "expected one last-move marker");
         return cells;
     };
     ready(white ? 1 : 0);
@@ -97,32 +121,38 @@ void Acceptance::offline() {
           "wrong offline game, level or colors");
     control(engine, "text");
     control("You", "text");
+    control("Chinese  /  Untimed  /  Komi 7.5", "text");
     check(!find(root, "text", "--:--"), "clock placeholder in untimed game");
     until([&] { return root->property("paints").toInt() > 0; }, "board never painted");
     const auto opening = position("opening", white ? 1 : 0);
+    check(opening.count('1') == int(white) && opening.count('0') == size * size - int(white),
+          "wrong opening position");
+    // Play in the lower half unless the engine already opened there.
+    int point = (size - 4) * size + size - 4;
+    if (white && opening.indexOf('1') / size >= size / 2)
+        point = 3 * size + 3;
+    auto play = [&] {
+        dispatch({{"action", "move"}, {"point", point}, {"size", size}});
+        ready(int(white) + 2);
+    };
+    play();
+    const auto reply = position("reply", white ? 1 : 2);
+    check(reply[point] == (white ? '2' : '1') &&
+              reply.count('1') == 1 + int(white) && reply.count('2') == 1,
+          "missing human stone or GNU Go reply");
+    button("Undo");
+    ready(int(white));
+    check(position("restored", white ? 1 : 0) == opening, "undo did not restore the opening");
+    play();
     if (white) {
-        check(opening.count('1') == 1 && !opening.contains('2'), "missing GNU Go opening");
         button("Resign");
         photo("confirm");
         button("Confirm resignation");
     } else {
-        check(opening.count('0') == 361, "nonempty initial board");
-        auto play = [&] {
-            dispatch({{"action", "move"}, {"point", 60}});
-            ready(2);
-        };
-        play();
-        const auto reply = position("reply", 2);
-        check(reply[60] == '1' && reply.count('1') == 1 && reply.count('2') == 1,
-              "missing human stone or GNU Go reply");
-        button("Undo");
-        ready(0);
-        check(position("restored", 0) == opening, "undo did not remove both stones");
-        play();
         // Only the engine adds stones now. Its last move must be a pass; it can
         // capture Black's lone stone, so don't rely on Black surviving to scoring.
         auto passToScoring = [&] {
-            while (field("screen").toString() == "play" && ply < 726) {
+            while (field("screen").toString() == "play" && ply < 2 * (size * size + 2)) {
                 button("Pass");
                 ready(ply + 2);
             }
@@ -137,7 +167,7 @@ void Acceptance::offline() {
         visibleText(counted, total);
         visibleText(counted, control("blackTotal", "objectName"));
         const int group = cells.indexOf('2');
-        const auto grid = geometry();
+        const auto grid = geometry(size);
         int empty = 0;
         while (empty < grid.count() && (cells[empty] != '0' || grid.territory(counted, empty) != 2))
             ++empty;

@@ -21,18 +21,31 @@ if [[ $1 = acceptance || $1 = acceptance-beta || $1 = offline-acceptance || $1 =
         suite="acceptance-${1%-acceptance}"
         app="$PWD/.work/$suite"
         bash scripts/stage.sh "$app" "$PWD/target/debug/goban"
-        settings=$(mktemp -d)
+        settings=$(mktemp -d "$PWD/$build/settings.XXXXXX")
         trap 'rm -rf "$settings"' EXIT
         export GOBAN_OFFLINE_DIR="$settings" GOBAN_PAIRING=0 GOBAN_TEST_DIR="dist/$suite"
         mkdir -p "$GOBAN_TEST_DIR"
-        rm -f "$GOBAN_TEST_DIR"/{black,white}-failure.png
         if [[ $1 = remote-acceptance ]]; then
+            rm -f "$GOBAN_TEST_DIR"/{black,white}-failure.png
             python3 -B tests/remote.py "$build/goban-host" "$app"
             exit 0
         fi
-        for side in black white; do
-            GOBAN_TEST_PLAYER=$side "$build/goban-host" "$1" "$app"
-        done
+        rm -f "$GOBAN_TEST_DIR"/{9,13,19}-{black,white}-failure.png
+        offline() {
+            GOBAN_TEST_PLAYER=$1 GOBAN_TEST_SIZE=$2 GOBAN_TEST_SAVED_SIZE=$3 GOBAN_TEST_SAVED_LEVEL=$4 \
+                "$build/goban-host" offline-acceptance "$app"
+        }
+        export GOBAN_OFFLINE_DIR="$settings/fresh"
+        offline black 9 19 3
+        offline white 9 9 0
+
+        export GOBAN_OFFLINE_DIR="$settings/legacy"
+        mkdir "$GOBAN_OFFLINE_DIR"
+        printf '0\n' >"$GOBAN_OFFLINE_DIR/gnugo-level"
+        offline black 13 19 0
+        offline white 13 13 0
+        offline black 19 13 0
+        offline white 19 19 0
         echo "PASS offline GNU Go — $GOBAN_TEST_DIR"
         exit 0
     fi

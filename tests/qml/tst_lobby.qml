@@ -16,7 +16,7 @@ Item {
         function init() { requests.clear() }
 
         function test_offlineLevelLimitsAndRetry() {
-            const saved = {screen:'offline',local:false,online:false,connection:'Offline',note:'',busy:false,level:0}
+            const saved = {screen:'offline',local:false,online:false,connection:'Offline',note:'',busy:false,level:0,size:19}
             lobby.session = saved
             waitForRendering(lobby)
             const down = findChild(lobby, 'levelDown')
@@ -28,9 +28,12 @@ Item {
             for (let i = 0; i < 11; ++i) mouseClick(up)
             compare(level.text, '10')
             mouseClick(findChild(lobby, 'chooseWhite'))
+            const selector = findChild(lobby, 'offlineBoardSize')
+            const small = selector.children.filter(item => item.label === '9×9')[0]
+            mouseClick(small)
             const start = findChild(lobby, 'startOffline')
             mouseClick(start)
-            compare(requests.signalArguments[0][0], {action:'startoffline',level:10,color:2})
+            compare(requests.signalArguments[0][0], {action:'startoffline',level:10,color:2,size:9})
 
             lobby.session = Object.assign({}, saved, {note:'Could not start GNU Go. '.repeat(30)})
             waitForRendering(lobby)
@@ -39,7 +42,7 @@ Item {
             verify(error.mapToItem(lobby, error.width, error.height).y <= lobby.height)
             mouseClick(down)
             mouseClick(start)
-            compare(requests.signalArguments[1][0], {action:'startoffline',level:9,color:2})
+            compare(requests.signalArguments[1][0], {action:'startoffline',level:9,color:2,size:9})
         }
 
         function test_remoteRetryPreservesSettingsAndFitsTablet() {

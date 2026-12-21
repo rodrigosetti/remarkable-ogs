@@ -5,8 +5,12 @@ Column {
     required property var session
     signal action(var intent)
     property int level
-    Component.onCompleted: level = session.level
-    spacing: 44
+    property int size: 19
+    Component.onCompleted: {
+        level = session.level
+        size = session.size
+    }
+    spacing: 36
     enabled: !session.busy
 
     Column {
@@ -14,10 +18,15 @@ Column {
         Text { text: 'Offline game'; font.pixelSize: 60; font.bold: true }
         Text {
             width: parent.width; font.pixelSize: 38; wrapMode: Text.Wrap
-            text: '19 × 19    /    Chinese rules    /    7.5 komi    /    Untimed'
+            text: 'Chinese rules    /    7.5 komi    /    Untimed'
         }
     }
     Rectangle { width: parent.width; height: 3; color: 'black' }
+    BoardSizeSelector {
+        objectName: 'offlineBoardSize'
+        selected: setup.size
+        onChoose: size => setup.size = size
+    }
     Row {
         spacing: 24
         Column {
@@ -49,7 +58,7 @@ Column {
         }
         Action {
             objectName: 'startOffline'; width: 728; height: 130; label: 'Start game'; primary: true
-            onClicked: setup.action({action:'startoffline',level:setup.level,color:choice.side})
+            onClicked: setup.action({action:'startoffline',level:setup.level,color:choice.side,size:setup.size})
         }
     }
     Text {
