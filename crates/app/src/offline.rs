@@ -6,7 +6,7 @@ use crate::{
     gtp::{EngineMove, Gtp, Remote},
     session::Intent,
 };
-use goban_core::{Board, encode};
+use goban_core::Board;
 use serde_json::Value;
 use std::{
     env, fs,
@@ -235,8 +235,8 @@ impl Offline {
                 let winner = 3 - game.mine;
                 self.resignation(winner);
             }
-            Mark { point } if game.phase == Phase::Scoring && point < 361 => {
-                let (stones, remove) = game.mark_group(point);
+            Mark { point } if game.phase == Phase::Scoring && point < game.board.size().area() => {
+                let (stones, remove) = game.mark_group(point)?;
                 game.local_mark(&stones, remove)?;
             }
             Accept { proposal } if game.phase == Phase::Scoring && proposal == game.proposal => {
@@ -382,12 +382,13 @@ impl Offline {
                 self.passed = point.is_none();
             }
             Reply::Undone => {
-                let mut board = if self.remote() {
-                    Board::aga()
-                } else {
-                    Board::chinese()
-                };
+                let remote = self.remote();
                 let game = self.game.as_mut().unwrap();
+                let mut board = if remote {
+                    Board::aga(game.board.size())
+                } else {
+                    Board::chinese(game.board.size())
+                };
                 let moves = game.board.history();
                 board.replay(&moves[..moves.len() - 2])?;
                 self.passed = board.history().last() == Some(&None);
@@ -396,12 +397,9 @@ impl Offline {
             }
             Reply::Dead(dead) => {
                 let game = self.game.as_mut().unwrap();
-                let proposal = dead
-                    .into_iter()
-                    .map(|p| encode(Some(p)))
-                    .collect::<String>();
+                let proposal = game.board.size().encode_points(dead)?;
                 game.change_proposal(&proposal)?;
-                game.begin_scoring();
+                game.begin_scoring()?;
             }
         }
         Ok("")

@@ -1,6 +1,5 @@
 use crate::game::{FIXTURE, Game, Phase};
 use crate::offline::{Offline, Opponent};
-use goban_core::encode;
 use goban_ogs::{Event, Request};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -465,11 +464,12 @@ impl Session {
                 if self.local {
                     game.practice(point, now, &mut self.ui)?;
                 } else {
-                    self.submitted = Some((game.board.history().len(), point));
+                    let wire = game.board.size().encode(point)?;
+                    self.submitted = Some((ply, point));
                     self.command(
                         Operation::Move,
                         "game/move",
-                        json!({"game_id":id,"move":encode(point)}),
+                        json!({"game_id":id,"move":wire}),
                         now,
                     );
                 }
@@ -508,15 +508,17 @@ impl Session {
             }
             Resign { confirmed: true } if !scoring => {
                 if self.local {
-                    game.finish(&json!({"winner":9,"outcome":"Resignation"}));
+                    game.finish(&json!({"winner":9,"outcome":"Resignation"}))?;
                 } else {
                     self.command(Operation::Resign, "game/resign", json!({"game_id":id}), now);
                 }
             }
             Mark { point }
-                if scoring && point < 361 && (self.local || game.board.cells()[point] != 0) =>
+                if scoring
+                    && point < game.board.size().area()
+                    && (self.local || game.board.cells()[point] != 0) =>
             {
-                let (stones, removed) = game.mark_group(point);
+                let (stones, removed) = game.mark_group(point)?;
                 if self.local {
                     game.local_mark(&stones, removed)?;
                 } else {
@@ -808,7 +810,7 @@ impl Session {
                         if undo_pending {
                             self.pending = None;
                         }
-                        g.begin_scoring();
+                        g.begin_scoring()?;
                         self.note.clear();
                     }
                     "phase" if data == "play" && g.phase == Phase::Scoring => {

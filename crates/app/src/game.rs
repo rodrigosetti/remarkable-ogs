@@ -1,5 +1,5 @@
 use crate::score::{Score, Scoring};
-use goban_core::{Board, Clock, Display, decode, encode, unpack};
+use goban_core::{Board, BoardSize, Clock, Display};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -41,16 +41,6 @@ pub struct Game {
     shown: [Option<Display>; 2],
 }
 
-pub(crate) fn points(s: &str) -> Result<BTreeSet<usize>, String> {
-    if !s.is_ascii() || s.len() % 2 != 0 {
-        return Err("Invalid score proposal".into());
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| decode(&s[i..i + 2])?.ok_or_else(|| "Pass in score proposal".into()))
-        .collect()
-}
-
 fn duration(seconds: &Value) -> String {
     match seconds.as_u64() {
         Some(s) if s > 0 && s % 3600 == 0 => format!("{}h", s / 3600),
@@ -68,9 +58,9 @@ impl Game {
         }
         Self {
             board: if remote {
-                Board::aga()
+                Board::aga(BoardSize::Nineteen)
             } else {
-                Board::chinese()
+                Board::chinese(BoardSize::Nineteen)
             },
             phase: Phase::Play,
             mine,
@@ -106,6 +96,9 @@ impl Game {
     }
 
     pub fn new(data: &Value, user: u64, server: i64, now: u64) -> Result<Self, String> {
+        if data["width"] != 19 || data["height"] != 19 {
+            return Err("Only 19×19 games are supported".into());
+        }
         let board = Board::from_data(data)?;
         let players = &data["players"];
         let tc = &data["time_control"];
@@ -167,7 +160,7 @@ impl Game {
             _ => return Err("Unsupported game phase".into()),
         };
         let proposal = data["removed"].as_str().unwrap_or_default().to_owned();
-        let removed = points(&proposal)?;
+        let removed = board.size().decode_points(&proposal)?;
         let accepted =
             ["black", "white"].map(|k| players[k]["accepted_stones"].as_str() == Some(&proposal));
         let mut game = Self {
@@ -198,9 +191,9 @@ impl Game {
             &data["undo_requested_move_count"],
         );
         if phase == Phase::Finished {
-            game.finish(data);
+            game.finish(data)?;
         } else if phase == Phase::Scoring {
-            game.begin_scoring();
+            game.begin_scoring()?;
         }
         Ok(game)
     }
@@ -256,7 +249,7 @@ impl Game {
         Ok(())
     }
 
-    pub fn finish(&mut self, data: &Value) {
+    pub fn finish(&mut self, data: &Value) -> Result<(), String> {
         let winner = match &data["winner"] {
             Value::String(s) if s == "black" => "Black wins",
             Value::String(s) if s == "white" => "White wins",
@@ -284,6 +277,7 @@ impl Game {
                 self.scoring
                     .count(&self.board, &self.removed, &data["score"])
             })
+            .transpose()?
             .filter(|score| {
                 // A margin-only result must not be paired with a contradictory
                 // estimate. Open borders and seki can change the final count.
@@ -294,15 +288,20 @@ impl Game {
                     || (winner == "White wins" && margin == Some(-diff))
             });
         self.phase = Phase::Finished;
+        Ok(())
     }
 
     pub fn snapshot(&self, ui: &mut Vec<Value>) {
         ui.push(json!({"kind":"board", "cells":self.board.cells(), "last":self.board.history().last().copied().flatten().map_or(-1,|p|p as i32)}));
     }
 
-    pub fn begin_scoring(&mut self) {
+    pub fn begin_scoring(&mut self) -> Result<(), String> {
+        self.score = Some(
+            self.scoring
+                .count(&self.board, &self.removed, &Value::Null)?,
+        );
         self.phase = Phase::Scoring;
-        self.score = Some(self.scoring.count(&self.board, &self.removed, &Value::Null));
+        Ok(())
     }
 
     pub fn finish_local(&mut self) {
@@ -323,37 +322,37 @@ impl Game {
     }
 
     pub fn change_proposal(&mut self, s: &str) -> Result<(), String> {
-        let next = points(s)?;
+        let next = self.board.size().decode_points(s)?;
         if next != self.removed {
             self.accepted = [false; 2];
             self.removed = next;
             if self.phase == Phase::Scoring {
-                self.begin_scoring();
+                self.begin_scoring()?;
             }
         }
         self.proposal = s.to_owned();
         Ok(())
     }
 
-    pub fn mark_group(&self, p: usize) -> (String, bool) {
+    pub fn mark_group(&self, p: usize) -> Result<(String, bool), String> {
         let group = self.board.group(p);
         let stones = if group.is_empty() {
-            encode(Some(p))
+            self.board.size().encode(Some(p))?
         } else {
-            group.into_iter().map(|i| encode(Some(i))).collect()
+            self.board.size().encode_points(group)?
         };
-        (stones, !self.removed.contains(&p))
+        Ok((stones, !self.removed.contains(&p)))
     }
 
     pub fn accept(&mut self, data: &Value) -> Result<(), String> {
         if data["phase"] == "finished" {
             if let Some(s) = data["removed"].as_str().or_else(|| data["stones"].as_str()) {
-                self.removed = points(s)?;
+                self.removed = self.board.size().decode_points(s)?;
                 self.proposal = s.to_owned();
             }
-            self.finish(data);
+            self.finish(data)?;
         } else if let Some(s) = data["stones"].as_str()
-            && points(s)? == self.removed
+            && self.board.size().decode_points(s)? == self.removed
         {
             for (i, id) in self.ids.iter().enumerate() {
                 if data["player_id"] == *id || data["player_id"] == 0 {
@@ -411,7 +410,7 @@ impl Game {
         ui: &mut Vec<Value>,
     ) -> Result<bool, String> {
         let n = data["move_number"].as_u64().ok_or("Missing move number")? as usize;
-        let point = unpack(&data["move"])?;
+        let point = self.board.size().unpack(&data["move"])?;
         if n > 0 && self.board.history().get(n - 1) == Some(&point) {
             return Ok(false);
         }
@@ -455,21 +454,21 @@ impl Game {
         });
         self.apply(reply, now, ui)?;
         if point.is_none() {
-            self.begin_scoring();
+            self.begin_scoring()?;
         }
         Ok(())
     }
 
     pub fn local_mark(&mut self, stones: &str, remove: bool) -> Result<(), String> {
-        for p in points(stones)? {
+        let size = self.board.size();
+        for p in size.decode_points(stones)? {
             if remove {
                 self.removed.insert(p);
             } else {
                 self.removed.remove(&p);
             }
         }
-        self.proposal = self.removed.iter().map(|&p| encode(Some(p))).collect();
-        self.begin_scoring();
-        Ok(())
+        self.proposal = size.encode_points(self.removed.iter().copied())?;
+        self.begin_scoring()
     }
 }

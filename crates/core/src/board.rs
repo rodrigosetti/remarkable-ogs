@@ -1,64 +1,138 @@
 use serde_json::Value;
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashSet};
 
-const SIZE: usize = 19;
-const AREA: usize = SIZE * SIZE;
 const BLACK: u8 = 1;
 const WHITE: u8 = 2;
-const BAD_POINT: &str = "Invalid 19×19 move coordinate";
+const BAD_POINT: &str = "Invalid move coordinate";
+const BAD_SIZE: &str = "Only 9×9, 13×13 and 19×19 games are supported";
+const MAX_AREA: usize = BoardSize::Nineteen.area();
 
-/// OGS wire coordinates are x then y, from the upper left, including 'i'.
-pub fn encode(point: Option<usize>) -> String {
-    let Some(p) = point else { return "..".into() };
-    assert!(p < AREA, "{BAD_POINT}");
-    let mut text = String::with_capacity(2);
-    text.push((b'a' + (p % SIZE) as u8) as char);
-    text.push((b'a' + (p / SIZE) as u8) as char);
-    text
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoardSize {
+    Nine = 9,
+    Thirteen = 13,
+    #[default]
+    Nineteen = 19,
 }
 
-pub fn decode(s: &str) -> Result<Option<usize>, String> {
-    decode_pair(s.as_bytes())
+fn unsigned(value: &Value) -> Option<usize> {
+    usize::try_from(value.as_u64()?).ok()
 }
 
-fn decode_pair(pair: &[u8]) -> Result<Option<usize>, String> {
-    match pair {
-        b".." => Ok(None),
-        [x @ b'a'..=b's', y @ b'a'..=b's'] => {
-            Ok(Some(usize::from(y - b'a') * SIZE + usize::from(x - b'a')))
+impl BoardSize {
+    pub fn new(side: usize) -> Result<Self, String> {
+        match side {
+            9 => Ok(Self::Nine),
+            13 => Ok(Self::Thirteen),
+            19 => Ok(Self::Nineteen),
+            _ => Err(BAD_SIZE.into()),
         }
-        _ => Err(BAD_POINT.into()),
     }
-}
 
-/// Packed moves may have a time delta, color slot and extra metadata after x,y.
-pub fn unpack(mv: &Value) -> Result<Option<usize>, String> {
-    let (x, y) = match mv {
-        Value::String(s) => return decode(s),
-        Value::Array(_) if mv[4]["edited"] != true => (&mv[0], &mv[1]),
-        Value::Object(_) if mv["edited"] != true => (&mv["x"], &mv["y"]),
-        _ => return Err("Unsupported OGS move format".into()),
-    };
-    match (x.as_i64(), y.as_i64()) {
-        (Some(-1), Some(-1)) => Ok(None),
-        (Some(x @ 0..=18), Some(y @ 0..=18)) => Ok(Some(y as usize * SIZE + x as usize)),
-        _ => Err(BAD_POINT.into()),
+    pub fn from_dimensions(width: usize, height: usize) -> Result<Self, String> {
+        if width != height {
+            return Err(BAD_SIZE.into());
+        }
+        Self::new(width)
     }
-}
 
-fn pairs(
-    text: &str,
-    mut visit: impl FnMut(Option<usize>) -> Result<(), String>,
-) -> Result<(), String> {
-    for pair in text.as_bytes().chunks(2) {
-        visit(decode_pair(pair)?)?;
+    pub const fn side(self) -> usize {
+        self as usize
     }
-    Ok(())
+
+    pub const fn area(self) -> usize {
+        self.side() * self.side()
+    }
+
+    /// Row-major from the upper left. Check both axes before flattening.
+    pub fn point(self, x: usize, y: usize) -> Result<usize, String> {
+        if x >= self.side() || y >= self.side() {
+            return Err(BAD_POINT.into());
+        }
+        Ok(y * self.side() + x)
+    }
+
+    fn neighbors(self, p: usize) -> impl Iterator<Item = usize> {
+        let n = self.side();
+        let x = p % n;
+        [
+            (x > 0).then(|| p - 1),
+            (x + 1 < n).then_some(p + 1),
+            p.checked_sub(n),
+            (p + n < self.area()).then_some(p + n),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// OGS wire coordinates are x then y, including 'i'.
+    pub fn encode(self, point: Option<usize>) -> Result<String, String> {
+        match point {
+            None => Ok("..".into()),
+            Some(p) => self.encode_points([p]),
+        }
+    }
+
+    pub fn encode_points(self, points: impl IntoIterator<Item = usize>) -> Result<String, String> {
+        let points = points.into_iter();
+        let mut text = String::with_capacity(2 * points.size_hint().0.min(self.area()));
+        for p in points {
+            if p >= self.area() {
+                return Err(BAD_POINT.into());
+            }
+            text.push((b'a' + (p % self.side()) as u8) as char);
+            text.push((b'a' + (p / self.side()) as u8) as char);
+        }
+        Ok(text)
+    }
+
+    pub fn decode(self, s: &str) -> Result<Option<usize>, String> {
+        self.decode_pair(s.as_bytes())
+    }
+
+    fn decode_pair(self, pair: &[u8]) -> Result<Option<usize>, String> {
+        match pair {
+            b".." => Ok(None),
+            [x @ b'a'..=b'z', y @ b'a'..=b'z'] => self
+                .point(usize::from(x - b'a'), usize::from(y - b'a'))
+                .map(Some),
+            _ => Err(BAD_POINT.into()),
+        }
+    }
+
+    /// Packed moves may have a time delta, color slot and extra metadata after x,y.
+    pub fn unpack(self, mv: &Value) -> Result<Option<usize>, String> {
+        let (x, y) = match mv {
+            Value::String(s) => return self.decode(s),
+            Value::Array(_) if mv[4]["edited"] != true => (&mv[0], &mv[1]),
+            Value::Object(_) if mv["edited"] != true => (&mv["x"], &mv["y"]),
+            _ => return Err("Unsupported OGS move format".into()),
+        };
+        if x == -1 && y == -1 {
+            return Ok(None);
+        }
+        self.point(unsigned(x).ok_or(BAD_POINT)?, unsigned(y).ok_or(BAD_POINT)?)
+            .map(Some)
+    }
+
+    fn pairs(self, text: &str) -> impl Iterator<Item = Result<Option<usize>, String>> {
+        text.as_bytes()
+            .chunks(2)
+            .map(move |pair| self.decode_pair(pair))
+    }
+
+    pub fn decode_points(self, text: &str) -> Result<BTreeSet<usize>, String> {
+        self.pairs(text)
+            .map(|p| p?.ok_or_else(|| "Pass in score proposal".into()))
+            .collect()
+    }
 }
 
 // Two bits per point keep the full superko history exact. Chinese rules
 // key on stones alone (turn 0); AGA also compares the next player.
-type Position = [u64; AREA.div_ceil(32)];
+// Unused bits stay zero for the lifetime of a game.
+type Position = [u64; MAX_AREA.div_ceil(32)];
 const SUPERKO: &str = "Superko: that move repeats an earlier position";
 
 #[derive(Debug, Clone)]
@@ -69,8 +143,8 @@ struct Positions {
 }
 
 impl Positions {
-    fn new(cells: &[u8; AREA], turn: u8, situational: bool) -> Self {
-        let mut current = [0; AREA.div_ceil(32)];
+    fn new(cells: &[u8], turn: u8, situational: bool) -> Self {
+        let mut current = [0; MAX_AREA.div_ceil(32)];
         for (p, &stone) in cells.iter().enumerate() {
             current[p / 32] |= u64::from(stone) << (2 * (p % 32));
         }
@@ -107,7 +181,8 @@ pub struct Count {
 
 #[derive(Debug, Clone)]
 pub struct Board {
-    cells: [u8; AREA],
+    size: BoardSize,
+    cells: Box<[u8]>,
     turn: u8,
     ko: Option<usize>,
     positions: Option<Positions>,
@@ -118,9 +193,10 @@ pub struct Board {
 }
 
 impl Board {
-    fn empty(turn: u8, handicap_left: u8) -> Self {
+    fn empty(size: BoardSize, turn: u8, handicap_left: u8) -> Self {
         Self {
-            cells: [0; AREA],
+            size,
+            cells: vec![0; size.area()].into_boxed_slice(),
             turn,
             ko: None,
             positions: None,
@@ -131,35 +207,38 @@ impl Board {
         }
     }
 
-    pub fn chinese() -> Self {
-        Self::area_game(false)
+    pub fn chinese(size: BoardSize) -> Self {
+        Self::area_game(size, false)
     }
 
-    pub fn aga() -> Self {
-        Self::area_game(true)
+    pub fn aga(size: BoardSize) -> Self {
+        Self::area_game(size, true)
     }
 
-    fn area_game(situational: bool) -> Self {
-        let mut board = Self::empty(BLACK, 0);
+    fn area_game(size: BoardSize, situational: bool) -> Self {
+        let mut board = Self::empty(size, BLACK, 0);
         board.positions = Some(Positions::new(&board.cells, BLACK, situational));
         board
     }
 
     /// Count after virtual removal. A dead stone is a prisoner and its
     /// intersection can score, but its cross takes priority over a square.
-    pub fn count(&self, marks: &std::collections::BTreeSet<usize>) -> Count {
+    pub fn count(&self, marks: &BTreeSet<usize>) -> Result<Count, String> {
+        if marks.last().is_some_and(|&p| p >= self.size.area()) {
+            return Err(BAD_POINT.into());
+        }
         let mut count = Count {
             territory: [0; 2],
             stones: [0; 2],
             prisoners: self.prisoners,
-            owners: vec![0; AREA],
+            owners: vec![0; self.size.area()],
         };
-        let mut cells = self.cells;
+        let mut cells = Cow::Borrowed(self.cells());
         for &p in marks {
             if cells[p] != 0 {
                 count.prisoners[usize::from(2 - cells[p])] += 1;
+                cells.to_mut()[p] = 0;
             }
-            cells[p] = 0;
         }
         let mut region = Groups::new();
         for (p, &color) in cells.iter().enumerate() {
@@ -173,7 +252,7 @@ impl Board {
                 while cursor < region.len {
                     let q = region.queue[cursor];
                     cursor += 1;
-                    for n in neighbors(q) {
+                    for n in self.size.neighbors(q) {
                         borders |= cells[n];
                         if cells[n] == 0 && !region.seen[n] {
                             region.push(n);
@@ -193,13 +272,14 @@ impl Board {
                 }
             }
         }
-        count
+        Ok(count)
     }
 
     pub fn from_data(data: &Value) -> Result<Self, String> {
-        if data["width"] != SIZE || data["height"] != SIZE {
-            return Err("Only 19×19 games are supported".into());
-        }
+        let size = BoardSize::from_dimensions(
+            unsigned(&data["width"]).ok_or(BAD_SIZE)?,
+            unsigned(&data["height"]).ok_or(BAD_SIZE)?,
+        )?;
         let rules = data["rules"].as_str().unwrap_or("unspecified");
         if !matches!(rules, "japanese" | "chinese" | "aga") {
             return Err(format!(
@@ -247,43 +327,45 @@ impl Board {
             None => BLACK,
             _ => return Err("Invalid initial player".into()),
         };
-        let mut board = Self::empty(turn, if free { handicap } else { 0 });
+        let mut board = Self::empty(size, turn, if free { handicap } else { 0 });
         if let Some(state) = data.get("initial_state") {
             let state = state.as_object().ok_or("Invalid initial position")?;
             for (name, color) in [("black", BLACK), ("white", WHITE)] {
                 if let Some(stones) = state.get(name) {
-                    pairs(stones.as_str().ok_or("Invalid initial stones")?, |point| {
-                        let p = point.ok_or("Pass in initial position")?;
+                    for point in size.pairs(stones.as_str().ok_or("Invalid initial stones")?) {
+                        let p = point?.ok_or("Pass in initial position")?;
                         if board.cells[p] != 0 {
                             return Err("Overlapping initial stones".into());
                         }
                         board.cells[p] = color;
-                        Ok(())
-                    })?;
+                    }
                 }
             }
         } else if fixed {
             // OGS places the third stone at lower right. Odd counts from five
             // add the center to the preceding even layout.
+            let low = if size == BoardSize::Nine { 2 } else { 3 };
+            let high = size.side() - 1 - low;
+            let mid = size.side() / 2;
             let stars = [
-                (15, 3),
-                (3, 15),
-                (15, 15),
-                (3, 3),
-                (3, 9),
-                (15, 9),
-                (9, 3),
-                (9, 15),
+                (high, low),
+                (low, high),
+                (high, high),
+                (low, low),
+                (low, mid),
+                (high, mid),
+                (mid, low),
+                (mid, high),
             ];
             let center = matches!(handicap, 5 | 7 | 9);
             for (x, y) in stars
                 .into_iter()
                 .take(handicap as usize - usize::from(center))
             {
-                board.cells[y * SIZE + x] = BLACK;
+                board.cells[size.point(x, y)?] = BLACK;
             }
             if center {
-                board.cells[9 * SIZE + 9] = BLACK;
+                board.cells[size.point(mid, mid)?] = BLACK;
             }
             board.turn = WHITE;
         }
@@ -295,12 +377,14 @@ impl Board {
             Some(Value::Array(moves)) => {
                 board.history.reserve(moves.len());
                 for mv in moves {
-                    board.apply(unpack(mv)?, |_, _| {})?;
+                    board.apply(size.unpack(mv)?, |_, _| {})?;
                 }
             }
             Some(Value::String(s)) => {
                 board.history.reserve(s.len() / 2);
-                pairs(s, |point| board.apply(point, |_, _| {}))?;
+                for point in size.pairs(s) {
+                    board.apply(point?, |_, _| {})?;
+                }
             }
             None => (),
             _ => return Err("Invalid move history".into()),
@@ -308,6 +392,9 @@ impl Board {
         Ok(board)
     }
 
+    pub fn size(&self) -> BoardSize {
+        self.size
+    }
     pub fn cells(&self) -> &[u8] {
         &self.cells
     }
@@ -331,11 +418,11 @@ impl Board {
     }
 
     pub fn group(&self, index: usize) -> Vec<usize> {
-        if index >= AREA || self.cells[index] == 0 {
+        if index >= self.size.area() || self.cells[index] == 0 {
             return Vec::new();
         }
         let mut groups = Groups::new();
-        groups.scan(&self.cells, index, AREA);
+        groups.scan(self, index, self.size.area());
         groups.stones().to_vec()
     }
 
@@ -416,7 +503,7 @@ impl Board {
                 Ok(None)
             };
         };
-        if p >= AREA {
+        if p >= self.size.area() {
             return Err(BAD_POINT.into());
         }
         if self.cells[p] != 0 {
@@ -428,14 +515,14 @@ impl Board {
 
         let mut has_liberty = false;
         let mut surrounded = true;
-        for n in neighbors(p) {
+        for n in self.size.neighbors(p) {
             let color = self.cells[n];
             if color == 0 {
                 has_liberty = true;
                 surrounded = false;
             } else if !groups.seen[n] {
                 let start = groups.len;
-                let alive = groups.scan(&self.cells, n, p);
+                let alive = groups.scan(self, n, p);
                 if color == self.turn {
                     surrounded = false;
                     has_liberty |= alive;
@@ -459,30 +546,18 @@ impl Board {
     }
 }
 
-fn neighbors(p: usize) -> impl Iterator<Item = usize> {
-    let x = p % SIZE;
-    [
-        (x > 0).then(|| p - 1),
-        (x + 1 < SIZE).then_some(p + 1),
-        p.checked_sub(SIZE),
-        (p + SIZE < AREA).then_some(p + SIZE),
-    ]
-    .into_iter()
-    .flatten()
-}
-
 /// Bounded flood-fill scratch space, also used to retain the captured chains.
 struct Groups {
-    seen: [bool; AREA],
-    queue: [usize; AREA],
+    seen: [bool; MAX_AREA],
+    queue: [usize; MAX_AREA],
     len: usize,
 }
 
 impl Groups {
     fn new() -> Self {
         Self {
-            seen: [false; AREA],
-            queue: [0; AREA],
+            seen: [false; MAX_AREA],
+            queue: [0; MAX_AREA],
             len: 0,
         }
     }
@@ -496,12 +571,13 @@ impl Groups {
         self.len += 1;
     }
 
-    fn scan(&mut self, cells: &[u8], start: usize, blocked: usize) -> bool {
+    fn scan(&mut self, board: &Board, start: usize, blocked: usize) -> bool {
+        let cells = board.cells();
         let mut cursor = self.len;
         self.push(start);
         let mut alive = false;
         while cursor < self.len {
-            for n in neighbors(self.queue[cursor]) {
+            for n in board.size.neighbors(self.queue[cursor]) {
                 if cells[n] == 0 {
                     alive |= n != blocked;
                 } else if !self.seen[n] && cells[n] == cells[start] {

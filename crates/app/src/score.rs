@@ -1,4 +1,3 @@
-use crate::game::points;
 use goban_core::Board;
 use serde::Serialize;
 use serde_json::Value;
@@ -50,8 +49,13 @@ impl Scoring {
         })
     }
 
-    pub fn count(&self, board: &Board, removed: &BTreeSet<usize>, server: &Value) -> Score {
-        let count = board.count(removed);
+    pub fn count(
+        &self,
+        board: &Board,
+        removed: &BTreeSet<usize>,
+        server: &Value,
+    ) -> Result<Score, String> {
+        let count = board.count(removed)?;
         let sides = [&server["black"], &server["white"]];
         let official = sides.iter().all(|s| s["total"].is_number());
         let rows = [0, 1].map(|i| {
@@ -85,7 +89,10 @@ impl Scoring {
         });
         let mut markers = count.owners;
         if let [Some(black), Some(white)] = sides.map(|s| s["scoring_positions"].as_str())
-            && let (Ok(black), Ok(white)) = (points(black), points(white))
+            && let (Ok(black), Ok(white)) = (
+                board.size().decode_points(black),
+                board.size().decode_points(white),
+            )
         {
             // Area scoring positions can include the living stones themselves.
             markers.fill(0);
@@ -111,12 +118,12 @@ impl Scoring {
                 markers[p] = 3;
             }
         }
-        Score {
+        Ok(Score {
             rows,
             japanese: self.japanese,
             official,
             markers,
-        }
+        })
     }
 }
 
