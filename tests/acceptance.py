@@ -165,7 +165,8 @@ class Client:
     async def ui(self, action, **fields):
         self.child.stdin.write((json.dumps(dict(action=action, size=self.size, **fields)) + "\n").encode())
         if action != "quit":
-            reply = await asyncio.wait_for(self.child.stdout.readline(), 9)
+            # Remote setup includes a cold engine handshake and the setup taps.
+            reply = await asyncio.wait_for(self.child.stdout.readline(), 20 if action == "remote" else 9)
             check(reply == b"ok\n", f"Qt failed {action}: {reply!r}")
 
     async def emit(self, kind, data):

@@ -22,11 +22,11 @@ class Acceptance {
     QJSValue field(const char *key) const {
         return root->property("session").value<QJSValue>().property(key);
     }
-    template <class Predicate> void until(Predicate ready, const char *message) {
+    template <class Predicate> void until(Predicate ready, const char *message, int timeoutMs = 4000) {
         QElapsedTimer timer;
         timer.start();
         while (!ready()) {
-            if (timer.elapsed() > 4000)
+            if (timer.elapsed() > timeoutMs)
                 throw std::runtime_error(message);
             QTest::qWait(1);
         }

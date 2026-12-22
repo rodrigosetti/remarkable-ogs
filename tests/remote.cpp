@@ -49,13 +49,17 @@ void Acceptance::remoteSetup(const QJsonObject &cmd) {
     rankOrYear(cmd["value"]);
     selections("setup", cmd["selected"].toArray());
     button("startRemote", "objectName");
+    // Cold KataGo startup can take longer than a UI transition. Allow the
+    // backend's 10-second GTP handshake to finish before checking the outcome.
+    until([&] {
+        return field("screen").toString() == "play" ||
+               (!field("busy").toBool() && !field("note").toString().isEmpty());
+    }, "remote setup did not finish", 11000);
     if (cmd["refusal"].toBool()) {
         const int size = expectedSize(cmd);
         const auto message = QString("The engine refused a %1×%1 board.").arg(size);
-        until([&] {
-            return field("screen").toString() == "remote" && !field("busy").toBool() &&
-                   field("note").toString().startsWith(message);
-        }, "missing size refusal");
+        if (field("screen").toString() != "remote" || !field("note").toString().startsWith(message))
+            throw std::runtime_error("missing size refusal");
         auto *error = control("remoteError", "objectName");
         if (!error->property("text").toString().startsWith(message) ||
             error->property("truncated").toBool() ||
@@ -68,7 +72,8 @@ void Acceptance::remoteSetup(const QJsonObject &cmd) {
         screen("signin");
         return;
     }
-    screen("play");
+    if (field("screen").toString() != "play")
+        throw std::runtime_error("remote setup did not open a game");
     const auto mine = field("mine").toInt();
     const auto color = cmd["color"].toInt();
     const auto name = cmd["name"].toString();

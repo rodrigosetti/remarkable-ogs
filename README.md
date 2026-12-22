@@ -260,6 +260,13 @@ and a loopback API. It does not contact GitHub or OGS.
 
 ### Automated game acceptance
 
+In GitHub Actions, **Full game acceptance** runs nightly at 04:23 UTC. To
+run it on demand, open **Actions → Full game acceptance → Run workflow**.
+It runs loopback, offline and remote acceptance in three separate Ubuntu jobs,
+without a GPU or OGS account. If a suite fails, its synthetic failure
+screenshots and any result JSON are retained for three days. This workflow
+does not publish releases or create tags.
+
 Install `gnugo` (tested with GNU Go 3.8) and `uv` in addition to the Mac build tools (`brew install gnugo uv`). Run the acceptance targets separately. None loads `.env` or uses your OGS sign-in. `acceptance-offline` and `acceptance-remote` run the normal app with isolated settings. The OGS protocol tests use `uv` for the pinned WebSocket dependency and an acceptance build that connects only to loopback and cannot run in live mode.
 
 For `make acceptance-remote`, use Python 3.11+. On macOS, install Homebrew KataGo as above. On Ubuntu 24.04 x86-64, after the headless setup, run:
