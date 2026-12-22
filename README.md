@@ -211,16 +211,16 @@ make acceptance-correspondence
 
 `bootstrap` fetches AppLoad at the commit pinned in `scripts/bootstrap.sh` and detects Ubuntu's Qt 6 with `qmake6`. Cargo uses the checked-in `Cargo.lock`; uv installs the pinned WebSocket dependency for correspondence. Allow network access for the first dependency downloads. The checks select Qt's real offscreen platform and software scene graph, use disposable account and settings directories, and do not contact OGS. Board acceptance uses GNU Go on all three sizes; correspondence uses only loopback HTTP and WebSocket peers. See `dist/screenshots/signin.png` and `dist/acceptance-correspondence/result.json` for artifacts.
 
- This exercises the native Qt host, not upstream AppLoad's Linux emulator or the tablet.
- 
-+GitHub Actions runs **Ubuntu checks** on pull requests (including forks) and
-+pushes to `main`. It runs the same checks plus `make test-release-eligibility`,
-+without OGS configuration or release secrets. A tag workflow can call
-+`.github/workflows/checks.yml` from the same revision without passing inputs
-+or inheriting secrets; the checks use the calling event's SHA and never create
-+a release.
-+
- ### Release eligibility
+This exercises the native Qt host, not upstream AppLoad's Linux emulator or the tablet.
+
+GitHub Actions runs **Ubuntu checks** on pull requests and `main` pushes. A
+new version-tag push runs the same checks on the peeled commit, then builds
+the OGS-enabled package using the repository variable `OGS_CLIENT_ID`.
+The variable is needed only for packaging; neither checks nor the release
+writer receive it. A separate job can create a draft, never a tag or a
+published release.
+
+### Release eligibility
 
 Run `python3 scripts/release-eligibility.py` with a fresh, full checkout of
 `origin/main` and the repository tags (no stale local refs). The script reads
@@ -229,7 +229,7 @@ the Actions `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_REPOSITORY` and
 GitHub omits drafts from the listing for callers without push access. The
 check only makes GET requests.
 
-The script writes `decision`, `reason`, `sha`, `tag` and `draft_id` to stdout
+The script writes `decision`, `reason`, `sha`, `tag`, `tag_oid` and `draft_id` to stdout
 as JSON and to `GITHUB_OUTPUT` when set. Only `eligible` may authorize
 creating a draft. `recover` identifies one matching draft by ID and is not
 permission to create another. `skip` is a safe no-op; `error` exits nonzero
@@ -239,9 +239,24 @@ release or a full commit pin that agrees with the tag. An untagged draft needs
 a full commit pin; a missing published tag or a mutable tag with only a branch
 target blocks the check. Never resolve a branch target to guess past history.
 
-A draft workflow must serialize writers, refresh refs and rerun eligibility
-immediately before any draft write, checking `sha` against the built commit.
-The check does not create or publish releases.
+Draft writes are serialized across tags. The writer refreshes refs and
+reruns eligibility before each write, checking the tag object and the
+built commit. Only a matching automation draft can resume uploads; existing
+assets are verified, never replaced. If uploading failed, rerun the failed
+jobs to reuse the original package artifact. If it expired or the digest
+differs, automation stops rather than replacing anything. If GitHub left an
+incomplete `starter` asset, confirm the release is still the matching draft,
+remove only the incomplete asset, then rerun the failed jobs. Publish only
+after a human has verified the draft and both assets.
+
+The workflow definition runs from the tag's revision. Version-tag pushes
+must be restricted to trusted maintainers tagging reviewed mainline commits.
+Do not move or delete release tags or edit a draft while its writer is running:
+GitHub does not offer atomic ref and draft preconditions for release writes.
+
+`make test-release-eligibility test-release-draft` exercises eligibility,
+draft creation and interrupted uploads against disposable Git repositories
+and a loopback API. It does not contact GitHub or OGS.
 
 ### Automated game acceptance
 

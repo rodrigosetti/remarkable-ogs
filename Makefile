@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: doctor bootstrap build dev live emulator example linux-smoke test test-release-eligibility profile screenshots package-rm2 package-rm2-release
+.PHONY: doctor bootstrap build dev live emulator example linux-smoke test test-release-eligibility test-release-draft profile screenshots package-rm2 package-rm2-release
 .PHONY: acceptance acceptance-correspondence acceptance-beta acceptance-board acceptance-offline acceptance-remote katago
 
 doctor:
@@ -25,6 +25,9 @@ linux-smoke: bootstrap
 
 test-release-eligibility:
 	python3 tests/release_eligibility.py
+
+test-release-draft:
+	python3 tests/release_draft.py
 
 test: build
 	cargo test --locked --workspace

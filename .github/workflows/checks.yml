@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
   workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -27,23 +31,14 @@ jobs:
       RUSTUP_HOME: ${{ github.workspace }}/.work/rustup
       UV_CACHE_DIR: ${{ github.workspace }}/.work/uv-cache
     steps:
-      - name: Check out event revision
+      - name: Check out the required revision
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
 
-      - name: Install Ubuntu dependencies
-        run: bash scripts/setup-ubuntu.sh
-
-      - name: Install Rust and uv
-        run: |
-          mkdir -p .work
-          curl -fsSLo .work/rustup-init.sh https://sh.rustup.rs
-          sh .work/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.100.0
-          curl -fsSLo .work/uv-install.sh https://astral.sh/uv/0.13.5/install.sh
-          UV_UNMANAGED_INSTALL="$PWD/.work/bin" sh .work/uv-install.sh
-          printf '%s\n' /usr/games "$CARGO_HOME/bin" "$PWD/.work/bin" >> "$GITHUB_PATH"
+      - name: Install Ubuntu dependencies, Rust and uv
+        run: bash scripts/setup-ci.sh
 
       - name: Restore Cargo crate downloads
         id: cargo-cache
@@ -67,9 +62,9 @@ jobs:
         id: correspondence
         run: make acceptance-correspondence
 
-      - name: Test release eligibility
+      - name: Test release eligibility and draft recovery
         id: eligibility
-        run: make test-release-eligibility
+        run: make test-release-eligibility test-release-draft
 
       - name: Save Cargo crate downloads from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -89,5 +84,5 @@ jobs:
           | `make test` | ${{ steps.test.outcome }} |
           | `make acceptance-board` | ${{ steps.board.outcome }} |
           | `make acceptance-correspondence` | ${{ steps.correspondence.outcome }} |
-          | `make test-release-eligibility` | ${{ steps.eligibility.outcome }} |
+          | `make test-release-eligibility test-release-draft` | ${{ steps.eligibility.outcome }} |
           EOF

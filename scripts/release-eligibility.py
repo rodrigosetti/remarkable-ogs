@@ -155,6 +155,7 @@ def check(result):
     oid = resolve(ref)
     if oid is None:
         raise LookupFailure("missing_candidate_tag")
+    result["tag_oid"] = oid
     sha = commit(oid)
     if sha is None:
         raise LookupFailure("invalid_candidate_tag")
@@ -192,7 +193,7 @@ def check(result):
 
 
 def main():
-    result = dict(decision="", reason="", sha="", tag="", draft_id="")
+    result = dict(decision="", reason="", sha="", tag="", tag_oid="", draft_id="")
     try:
         result["decision"], result["reason"] = check(result)
     except LookupFailure as exc:
