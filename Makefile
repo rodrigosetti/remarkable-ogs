@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: doctor bootstrap build dev live emulator example linux-smoke test profile screenshots package-rm2
+.PHONY: doctor bootstrap build dev live emulator example linux-smoke test test-release-eligibility test-release-draft profile screenshots package-rm2 package-rm2-release
 .PHONY: acceptance acceptance-correspondence acceptance-beta acceptance-board acceptance-offline acceptance-remote katago
 
 doctor:
@@ -23,6 +23,12 @@ linux-smoke: bootstrap
 	@bash scripts/linux-example.sh example
 	@bash scripts/linux-example.sh goban
 
+test-release-eligibility:
+	python3 tests/release_eligibility.py
+
+test-release-draft:
+	python3 tests/release_draft.py
+
 test: build
 	cargo test --locked --workspace
 	@source scripts/qt.sh; QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$$qtbin/qmltestrunner" -input tests/qml
@@ -43,12 +49,16 @@ acceptance-offline: build
 	@bash scripts/host.sh offline-acceptance
 
 acceptance-remote: build
-	@command -v gnugo >/dev/null && command -v katago >/dev/null || { echo 'Install gnugo and katago first'; exit 1; }
+	@command -v gnugo >/dev/null || { echo 'Install gnugo first'; exit 1; }
 	@bash scripts/host.sh remote-acceptance
 
 screenshots: build
 	@bash scripts/host.sh probe
-profile: screenshots
+profile:
+	@[[ $$(uname -s) = Darwin ]] || { echo 'Profiling requires macOS' >&2; exit 1; }
+	@$(MAKE) screenshots
 	@bash scripts/host.sh profile
 package-rm2:
 	@bash scripts/package.sh
+package-rm2-release:
+	@bash scripts/package.sh --release

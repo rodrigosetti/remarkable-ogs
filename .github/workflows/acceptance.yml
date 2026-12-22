@@ -1,0 +1,88 @@
+name: Full game acceptance
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  acceptance:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # Each suite gets its own checkout, Cargo target and native Qt host.
+      matrix:
+        suite: [acceptance, acceptance-offline, acceptance-remote]
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.work/cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.work/rustup
+      UV_CACHE_DIR: ${{ github.workspace }}/.work/uv-cache
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Install Ubuntu dependencies, Rust and uv
+        run: bash scripts/setup-ci.sh
+
+      - name: Restore Cargo crate downloads
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .work/cargo/registry/cache
+          key: goban-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Bootstrap AppLoad and Qt
+        run: make bootstrap
+
+      - name: Restore KataGo models
+        id: models
+        if: matrix.suite == 'acceptance-remote'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            .work/katago/*.bin.gz
+            .work/katago/katago-*-eigen-linux-x64/*.bin.gz
+          key: goban-katago-models-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/katago.py') }}
+
+      - name: Install and verify CPU KataGo and HumanSL
+        if: matrix.suite == 'acceptance-remote'
+        run: |
+          sudo apt-get install -y --no-install-recommends squashfs-tools libzip4t64
+          python3 scripts/katago.py --setup
+
+      - name: Run full game acceptance suite
+        id: suite
+        timeout-minutes: 15
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: make "$SUITE"
+
+      - name: Upload synthetic failure evidence
+        if: failure() && steps.suite.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.suite }}-failure-${{ github.run_attempt }}
+          path: |
+            dist/${{ matrix.suite }}/**/*-failure.png
+            dist/${{ matrix.suite }}/**/result.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Save verified models from main
+        if: matrix.suite == 'acceptance-remote' && github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            .work/katago/*.bin.gz
+            .work/katago/katago-*-eigen-linux-x64/*.bin.gz
+          key: ${{ steps.models.outputs.cache-primary-key }}

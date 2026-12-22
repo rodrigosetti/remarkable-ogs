@@ -12,6 +12,27 @@ FISCHER = dict(speed="correspondence", system="fischer", initial_time=259200,
 UNTIMED = dict(speed="correspondence", system="none")
 
 
+def cells(size, *, black="", white="", last=""):
+    """Expected stones from named points, without replaying the server history."""
+    board = ["0"] * (size * size)
+
+    def point(pair):
+        x, y = (ord(c) - ord("a") for c in pair)
+        assert 0 <= x < size and 0 <= y < size, pair
+        return y * size + x
+
+    for color, points in (("1", black), ("2", white)):
+        for i in range(0, len(points), 2):
+            index = point(points[i:i + 2])
+            assert board[index] == "0", points
+            board[index] = color
+    if last:
+        index = point(last)
+        assert board[index] != "0", last
+        board[index] = str(int(board[index]) + 2)
+    return "".join(board)
+
+
 def roster():
     fixture = json.loads(Path("tests/fixtures/game.json").read_text())
 
@@ -27,13 +48,19 @@ def roster():
         game(60, "Cedar", 9, ("aa", "ii"), private=True, paused_since=NOW - 3600000, pauses_left_7=1),
         game(61, "Birch [1d]", 9, ("cc", "ga", "hh"), ranked=True, white_hours=75),
         game(62, LONG_NAME, 13, ("aa", "mm", "..", ".."), phase="stone removal", removed="aa"),
-        game(63, "Maple", 19, ("dd", "pp"), control=UNTIMED),
-        game(64, "Aspen", 13, ("kk", "cc"), pause_control={"system": True}, paused_since=NOW),
-        game(65, "Willow"), game(66, "Elm"), game(67, "Pine"), game(68, "Ash", 11),
+        game(63, "Maple", 19, ("dp", "pp"), control=UNTIMED),
+        game(64, "Aspen", 13, ("kk", "cc"), initial_state={"black": "dj", "white": "jd"},
+             pause_control={"system": True}, paused_since=NOW),
+        game(65, "Willow"), game(66, "Elm", moves=(), handicap=2, initial_player="white"),
+        # Black surrounds the white corner stone at aa with ab and ba.
+        game(67, "Pine", moves=("ab", "aa", "ba")), game(68, "Ash", 11),
         game(69, "Alder"), game(70, "Finished", phase="finished"),
         game(71, "Live", 19, control=fixture["time_control"]),
     ]
     games = {g["game_id"]: g for g in games}
+    # Exercise OGS's implicit fixed handicap layout with no move marker.
+    del games[66]["initial_state"]
+    games[66]["clock"]["current_player"] = 9
     games[61]["clock"]["paused_since"] = NOW - 3600000
     games[61]["players"]["black"].update(username=LONG_NAME, rank=13)
     for number in (61, 62, 71):
@@ -55,6 +82,15 @@ async def exercise(client):
     ui = client.ui
     games = roster()
     positions = 0
+    thumbnails = 0
+    cedar = cells(9, black="aa", white="ii", last="ii")
+    birch = cells(9, black="cchh", white="ga", last="hh")
+    scoring = cells(13, black="aa", white="mm")
+    maple = cells(19, black="dp", white="pp", last="pp")
+    aspen = cells(13, black="djkk", white="jdcc", last="cc")
+    one_move = cells(9, black="dd", last="dd")
+    handicap = cells(9, black="gccg")
+    capture = cells(9, black="abba", last="ba")
 
     async def button(label):
         await ui("button", label=label)
@@ -64,6 +100,11 @@ async def exercise(client):
 
     async def row(index, name, *labels, enabled=True):
         await ui("row", index=index, texts=[name, *labels], enabled=enabled)
+
+    async def previews(rows, photo=None):
+        nonlocal thumbnails
+        await ui("thumbnails", rows=rows, **({"photo": photo} if photo else {}))
+        thumbnails += sum(position is not None for position in rows.values())
 
     async def event(name, data):
         await client.ws.send(json.dumps([name, data]))
@@ -78,21 +119,23 @@ async def exercise(client):
         request = await client.exchange(button(label), fetch=True)
         request.set_result(data)
 
-    async def open_game(i):
+    async def open_game(i, *, point=None):
         game = games[i]
         client.size = game["width"]
         opponent = LONG_WHITE if i == 62 else game["players"]["white"]["username"]
         await ui("inspect", label="Refresh")
-        await client.exchange(ui("open", opponent=opponent),
+        await client.exchange(ui("open", opponent=opponent, **({"point": point} if point else {})),
                               "game/connect", dict(game_id=i, chat=False))
         await emit(i, "gamedata", game)
 
-    async def back(i):
+    async def back(i, *, before_refresh=None, photo=None):
         request = await client.exchange(ui("back"), "game/disconnect", dict(game_id=i), ack=False, fetch=True)
+        if before_refresh is not None:
+            await previews(before_refresh, photo)
         request.set_result(snapshot(games))
         await ui("inspect", label="Refresh", absent=["Play", "Accept score", "Confirm resignation"])
 
-    async def board(i, photo, *, pending=None, uncertain=False, message=None, locked=False):
+    async def board(i, photo, *, pending=None, uncertain=False, message=None, locked=False, stones=None):
         nonlocal positions
         game = games[i]
         submitted = pending is not None
@@ -119,7 +162,7 @@ async def exercise(client):
         playable = mine and not submitted and not locked
         controls = {"Back to games": not submitted, "Resign": not submitted, "Play": False,
                     "Pass": playable, "Request undo": not submitted}
-        await ui("board", ply=len(moves), last=client.point(moves[-1]), stones=client.position(moves),
+        await ui("board", ply=len(moves), last=client.point(moves[-1]), stones=stones or client.position(moves),
                  mine=playable, photo=photo, header=header, message=message, controls=controls,
                  clocks=[[game["players"]["white"]["username"], white, ""],
                          [LONG_BLACK if i == 61 else "Black [17k]", black, ""]],
@@ -159,17 +202,24 @@ async def exercise(client):
     await row(2, "Maple", "Untimed")
     await row(3, "Aspen", "Paused")
     await row(4, "Birch [1d]", "Waiting", "Black   ·   9×9   ·   Move 3   ·   Rated", "3d 2h")
-    await show("Page 1 of 2", controls={"Previous": False, "Next": True}, photo="games")
+    await row(5, "Willow", "Waiting")
+    await row(6, "Elm", "Waiting")
+    await row(7, "Pine", "Waiting")
+    await show("Page 1 of 2", controls={"Previous": False, "Next": True})
+    await previews({0: cedar, 1: scoring, 2: maple, 3: aspen, 4: birch, 5: one_move, 6: handicap, 7: capture},
+                   "games")
     await button("Next")
     await row(0, "Ash", "Unsupported board size · Use OGS", enabled=False)
     await row(1, "Alder", "Waiting")
-    await show("Page 2 of 2", controls={"Previous": True, "Next": False}, photo="more",
+    await show("Page 2 of 2", controls={"Previous": True, "Next": False},
                absent=["Live [1d]", "Finished", "Open", "Resume"])
+    await previews({0: None, 1: one_move, 2: None}, "more")
     await button("Previous")
     await show("Page 1 of 2")
     await refresh("Refresh", None)
-    await ui("inspect", label="Retry", photo="stale")
+    await ui("inspect", label="Retry")
     await row(0, "Cedar", "Your turn")
+    await previews({0: cedar, 1: scoring, 2: maple}, "stale")
     await refresh("Retry", snapshot(games))
     await ui("inspect", label="Refresh")
     await button("Back")
@@ -189,21 +239,31 @@ async def exercise(client):
     await show("5 need attention   /   9 total", controls={"Refresh": False}, absent=["Elm"])
     request.set_result(snapshot(games))
     await ui("inspect", label="Refresh")
-    await show("5 need attention   /   9 total", absent=["Elm"], photo="merged")
+    await show("5 need attention   /   9 total", absent=["Elm"])
     await row(4, "Willow [1k]", "Your turn", "Black   ·   9×9   ·   Move 2   ·   Unrated")
+    # The move number advanced without a record. The racing older GET must
+    # not restore Willow's old board, or disturb the other four thumbnails.
+    await previews({0: cedar, 1: scoring, 2: maple, 3: aspen, 4: None}, "merged")
     append(games[65], "ff")
     del games[66]
+    willow = cells(9, black="dd", white="ff", last="ff")
+    await refresh("Refresh", snapshot(games))
+    await ui("inspect", label="Refresh")
+    await row(1, "Willow [1k]", "Your turn")
+    await previews({0: cedar, 1: willow, 2: scoring, 3: maple, 4: aspen}, "games-refreshed")
     # No active_game for Pine: only the reconnect overview can repair this row.
     request = await account(7, client.ws.close())
     append(games[67], "gg")
     request.set_result(snapshot(games))
-    await show("6 need attention   /   9 total", photo="reconnected")
+    await show("6 need attention   /   9 total")
+    await row(1, "Willow [1k]", "Your turn")
     await row(2, "Pine", "Your turn")
+    await previews({0: cedar, 1: willow, 2: cells(9, black="abba", white="gg", last="gg")}, "reconnected")
 
-    await open_game(60)
+    await open_game(60, point=[1272, 405])
     await board(60, "turn")
     await ui("preview", point=40, controls={"Play": True, "Pass": False, "Cancel": True, "Back to games": True})
-    await back(60)
+    await back(60, before_refresh={0: cedar}, photo="back-discarded-preview")
     await open_game(61)
     # Old same-size frames, plus an old payload on the current topic. A new
     # authoritative clock on Birch is the processing barrier before inspection.
@@ -224,7 +284,7 @@ async def exercise(client):
     await show("Black [17k]")
     await back(62)
     await open_game(64)
-    await board(64, "paused", locked=True)
+    await board(64, "paused", locked=True, stones=cells(13, black="djkk", white="jdcc"))
     await ui("deny-preview", point=84)
     await back(64)
 
@@ -241,6 +301,8 @@ async def exercise(client):
     await emit(63, "phase", "stone removal")
     await score(63, "after-pass")
     await back(63)
+    await row(4, "Maple", "Needs scoring")
+    await previews({4: cells(19, black="dpss", white="pp")}, "games-after-pass")
     await open_game(63)
     await score(63, "reopened-score")
     await back(63)
@@ -269,11 +331,24 @@ async def exercise(client):
         await button("Next" if committed else "Previous")
         await row(0, "Cedar", "Waiting" if committed else "Your turn",
                   f"Black   ·   9×9   ·   Move {3 if committed else 4}   ·   Unrated")
+        await previews({0: cells(9, black="aaee", white="ii" if committed else "iibb",
+                                 last="ee" if committed else "bb")},
+                       f"games-recovered-{move}")
         await open_game(60)
         await board(60, f"reopened-{move}")
         if committed:
             await broadcast(60, "bb")
             await board(60, "opponent-reply")
+
+    # OGS accepted a two-move undo. Its connect reply restores the old
+    # position, including the last confirmed stone that preceded the undo.
+    await client.exchange(emit(60, "undo_accepted", dict(move_number=4, undo_move_count=2)),
+                          "game/connect", dict(game_id=60, chat=False))
+    del games[60]["moves"][-2:]
+    await emit(60, "gamedata", games[60])
+    await board(60, "after-undo")
+    await back(60, before_refresh={0: cedar}, photo="games-after-undo")
+    await open_game(60)
 
     await emit(60, "removed_stones_accepted", dict(phase="finished", winner=7, outcome="Resignation"))
     await show("Black wins · Resignation", controls={"Back to games": True}, photo="daily-result")
@@ -289,16 +364,39 @@ async def exercise(client):
     await show("Signed in as White")
     await button("Correspondence")
     await show("Loading games…", absent=["Maple", "Birch", "Open"], controls={"Refresh": False})
-    other = games[69]
-    other.update(game_id=91, black_player_id=8,
+    await previews({0: None})
+    # The new account first gets an incomplete record for a reused game ID;
+    # it must not borrow Alder's position from the previous sign-in.
+    other = dict(games[69], black_player_id=8, moves=["fi"],
                  players=dict(black=dict(id=8, username="Spruce", ranking=13), white=dict(id=9, username="White")))
-    other["clock"].update(game_id=91, black_player_id=8)
-    request.set_result(snapshot({91: other}))
-    await show("1 need attention   /   1 total", absent=["Maple", "Birch", "Next"], photo="new-account")
+    other["clock"] = dict(other["clock"], black_player_id=8)
+    incomplete = {key: value for key, value in other.items() if key != "moves"}
+    request.set_result(snapshot({69: incomplete}))
+    await show("1 need attention   /   1 total", absent=["Maple", "Birch", "Next"])
+    await row(0, "Spruce [17k]", "Your turn", "White   ·   9×9   ·   Move —   ·   Unrated")
+    await previews({0: None}, "new-account-incomplete")
+    await refresh("Refresh", snapshot({69: other}))
     await row(0, "Spruce [17k]", "Your turn", "White   ·   9×9   ·   Move 1   ·   Unrated")
+    await previews({0: cells(9, black="fi", last="fi")}, "new-account")
+
+    # A phase-only account event must hide the dotted play thumbnail even
+    # before the in-flight overview returns, and that reply must not restore it.
+    request = await client.exchange(button("Refresh"), fetch=True)
+    await event("active_game", dict(id=69, phase="stone removal"))
+    await row(0, "Spruce [17k]", "Needs scoring")
+    await previews({0: None})
+    request.set_result(snapshot({69: other}))
+    await ui("inspect", label="Refresh")  # Wait for Refresh to be enabled again.
+    await row(0, "Spruce [17k]", "Needs scoring")
+    await previews({0: None})
+    scoring_other = dict(other, phase="stone removal", moves=["fi", "..", ".."])
+    await refresh("Refresh", snapshot({69: scoring_other}))
+    await ui("inspect", label="Refresh")
+    await previews({0: cells(9, black="fi")}, "phase-refreshed")
+
     await button("Back")
     await button("Back to main lobby")
     await ui("inspect", label="Sign in with OGS")
     await ui("quit")
-    return dict(positions_checked=positions, overview_gets=client.gets, subscriptions=client.opens,
-                moves_received=client.moves, recovery=["confirmed", "not confirmed"])
+    return dict(positions_checked=positions, thumbnails_checked=thumbnails, overview_gets=client.gets,
+                subscriptions=client.opens, moves_received=client.moves, recovery=["confirmed", "not confirmed"])

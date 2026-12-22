@@ -10,7 +10,11 @@ if [[ ! -d .work/appload/.git ]]; then
 fi
 [[ $(git -C .work/appload rev-parse HEAD) = "$rev" ]] || { echo 'AppLoad checkout differs from pin; move .work/appload aside' >&2; exit 1; }
 if ! bash scripts/qt.sh >/dev/null 2>&1; then
-    [[ $(uname) = Darwin ]] || { echo 'Install Qt 6 with Qt Quick, qmake, rcc, qmltestrunner'; exit 1; }
+    if [[ $(uname) != Darwin ]]; then
+        echo 'Ubuntu 24.04: run bash scripts/setup-ubuntu.sh to install the Qt 6 host dependencies.' >&2
+        bash scripts/qt.sh
+        exit 1
+    fi
     uvx --from aqtinstall aqt install-qt mac desktop 6.9.3 clang_64 -O "$PWD/.work/qt"
 fi
 bash scripts/qt.sh

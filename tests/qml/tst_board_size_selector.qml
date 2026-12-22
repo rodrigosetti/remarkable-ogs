@@ -18,8 +18,13 @@ Item {
         }
         function test_choices() {
             verifySelection(2)
-            const buttons = selector.children.filter(item => item.label !== undefined)
-            compare(buttons.map(button => button.label), ['9×9', '13×13', '19×19'])
+            const labels = []
+            for (let i = 0; i < selector.children.length; ++i) {
+                const label = selector.children[i].label
+                if (label !== undefined)
+                    labels.push(label)
+            }
+            compare(labels, ['9×9', '13×13', '19×19'])
             for (let i = 0; i < 3; ++i) {
                 mouseClick(surface, 164 * i + 76, 25)
                 const size = [9, 13, 19][i]

@@ -11,6 +11,7 @@ Item {
     readonly property bool quickMatch: live && roster.state === 'empty'
     readonly property int margin: 60
     readonly property int span: width - 2 * margin
+    readonly property int rowHeight: 173
 
     function page(number) { action({action:'games', live:live, page:number}) }
     function remaining(row, now) {
@@ -70,56 +71,145 @@ Item {
             }
         }
     }
-    Column {
-        x: games.margin; y: 318; width: games.span
-        Repeater {
-            model: games.roster.rows
-            Item {
-                id: entry
-                required property int index
-                required property var modelData
-                readonly property var row: modelData
-                objectName: 'gameRow' + index
-                width: games.span; height: 173
-                enabled: games.available && !!row.canOpen
-                Rectangle { width: parent.width; height: 3; color: 'black' }
-                PlayerLabel {
-                    x: 0; y: 17; width: 685; height: 58; font.pixelSize: 45; font.bold: true
-                    player: entry.row.opponent || 'Unknown opponent'
-                    rank: entry.row.opponent ? entry.row.opponentRank || '' : ''
+    Item {
+        id: list
+        x: games.margin; y: 318; width: games.span; height: rows.length * games.rowHeight
+        readonly property var rows: games.roster.rows
+        property var entries: []
+        property bool ready: false
+
+        // IPC replaces the page as a whole. Reuse delegates by ID across the eight slots.
+        function sync() {
+            const next = []
+            for (let slot = 0; slot < rows.length; ++slot) {
+                const row = rows[slot]
+                const entry = entries.find(item => item.row.id === row.id)
+                if (entry) {
+                    entry.row = row
+                    entry.slot = slot
+                    next.push(entry)
+                } else {
+                    next.push(gameRow.createObject(list, {row: row, slot: slot}))
                 }
-                Text {
-                    x: 704; y: 21; width: 330; font.pixelSize: 38; font.bold: !!entry.row.action
-                    text: entry.row.action === 'move' ? 'Your turn' : entry.row.action === 'score' ? 'Needs scoring' : 'Waiting'
-                }
-                Text {
-                    y: 93; width: 685; font.pixelSize: 35; elide: Text.ElideRight
-                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28
-                    text: (entry.row.mine === 1 ? 'Black' : entry.row.mine === 2 ? 'White' : '—') + '   ·   '
-                        + (entry.row.width || '—') + '×' + (entry.row.height || '—') + '   ·   Move '
-                        + (entry.row.moveNo == null ? '—' : entry.row.moveNo) + '   ·   '
-                        + (entry.row.ranked == null ? 'Rating unknown' : entry.row.ranked ? 'Rated' : 'Unrated')
-                }
-                Text {
-                    x: 704; y: 93; width: entry.row.canOpen ? 330 : 580; font.pixelSize: 35; textFormat: Text.PlainText
-                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28; elide: Text.ElideRight
-                    text: entry.row.canOpen ? games.remaining(entry.row, games.now) : (entry.row.needsOgs || 'Incomplete game') + ' · Use OGS'
-                }
-                Rectangle {
-                    visible: games.live && !!entry.row.canOpen; anchors.right: parent.right; y: 32; height: 108; width: 224
-                    border.width: entry.enabled ? 4 : 1; color: tap.pressed ? 'black' : 'white'
-                    Text {
-                        anchors.centerIn: parent; font.pixelSize: 38; font.bold: entry.enabled
-                        color: tap.pressed ? 'white' : 'black'; text: 'Resume'
+            }
+            for (const entry of entries) {
+                if (next[entry.slot] === entry) continue
+                entry.slot = -1 // Retire the slot name before deferred deletion.
+                entry.visible = false
+                entry.destroy()
+            }
+            entries = next
+        }
+
+        onRowsChanged: if (ready) sync()
+        Component.onCompleted: { ready = true; sync() }
+    }
+    Component {
+        id: gameRow
+        Item {
+            id: entry
+            required property int slot
+            required property var row
+            objectName: 'gameRow' + slot
+            y: slot * height; width: games.span; height: games.rowHeight
+            enabled: games.available && !!row.canOpen
+            Rectangle { width: parent.width; height: 3; color: 'black' }
+            PlayerLabel {
+                x: 0; y: 17; width: 685; height: 58; font.pixelSize: 45; font.bold: true
+                player: entry.row.opponent || 'Unknown opponent'
+                rank: entry.row.opponent ? entry.row.opponentRank || '' : ''
+            }
+            Text {
+                x: 704; y: 21; width: 330; font.pixelSize: 38; font.bold: !!entry.row.action
+                text: entry.row.action === 'move' ? 'Your turn' : entry.row.action === 'score' ? 'Needs scoring' : 'Waiting'
+            }
+            Text {
+                y: 93; width: 685; font.pixelSize: 35; elide: Text.ElideRight
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28
+                text: (entry.row.mine === 1 ? 'Black' : entry.row.mine === 2 ? 'White' : '—') + '   ·   '
+                    + (entry.row.width || '—') + '×' + (entry.row.height || '—') + '   ·   Move '
+                    + (entry.row.moveNo == null ? '—' : entry.row.moveNo) + '   ·   '
+                    + (entry.row.ranked == null ? 'Rating unknown' : entry.row.ranked ? 'Rated' : 'Unrated')
+            }
+            Text {
+                objectName: 'gameTiming'
+                x: 704; y: 93; height: 70
+                width: entry.row.canOpen ? 330 : (preview.active ? preview.x - x - 20 : entry.width - x)
+                font.pixelSize: 35; textFormat: Text.PlainText
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28; elide: Text.ElideRight
+                wrapMode: !entry.row.canOpen && preview.active ? Text.Wrap : Text.NoWrap
+                maximumLineCount: 2
+                text: entry.row.canOpen ? games.remaining(entry.row, games.now) : (entry.row.needsOgs || 'Incomplete game') + ' · Use OGS'
+            }
+            Loader {
+                id: preview
+                objectName: 'gamePreviewLoader'
+                active: !games.live && !!entry.row.preview
+                anchors.right: parent.right; y: 15; width: 144; height: width
+                sourceComponent: Canvas {
+                    objectName: 'gamePreview'
+                    readonly property string cells: entry.row.preview || ''
+                    onCellsChanged: requestPaint()
+                    onPaint: {
+                        const size = Math.sqrt(cells.length)
+                        const pitch = width / (size + 0.5)
+                        const inset = 0.75 * pitch
+                        const length = (size - 1) * pitch
+                        const g = getContext('2d')
+                        g.fillStyle = 'white'
+                        g.fillRect(0, 0, width, height)
+                        g.fillStyle = 'black'
+                        for (let n = 0; n < size; ++n) {
+                            const p = inset + n * pitch - 0.5
+                            g.fillRect(p, inset - 0.5, 1, length + 1)
+                            g.fillRect(inset - 0.5, p, length + 1, 1)
+                        }
+
+                        function disk(x, y, radius) {
+                            g.beginPath()
+                            g.arc(x, y, radius, 0, Math.PI * 2)
+                            g.fill()
+                        }
+
+                        const radius = 0.45 * pitch
+                        for (let i = 0; i < cells.length; ++i) {
+                            const cell = cells[i]
+                            if (cell === '0') continue
+                            const x = inset + (i % size) * pitch
+                            const y = inset + Math.floor(i / size) * pitch
+                            const white = cell === '2' || cell === '4'
+                            g.fillStyle = 'black'
+                            disk(x, y, radius)
+                            if (white) {
+                                g.fillStyle = 'white'
+                                disk(x, y, radius - 1.2)
+                            }
+                            if (cell === '3' || cell === '4') {
+                                g.fillStyle = white ? 'black' : 'white'
+                                disk(x, y, 0.19 * pitch)
+                            }
+                        }
                     }
                 }
-                MouseArea {
-                    id: tap
-                    anchors.fill: parent
-                    // A page slot can acquire a different game while the finger is down.
-                    property var pressedId
-                    onPressed: pressedId = entry.row.id
-                    onClicked: if (pressedId === entry.row.id) games.action({action:'open', id:pressedId})
+            }
+            Rectangle {
+                visible: games.live && !!entry.row.canOpen; anchors.right: parent.right; y: 32; height: 108; width: 224
+                border.width: entry.enabled ? 4 : 1; color: tap.pressed ? 'black' : 'white'
+                Text {
+                    anchors.centerIn: parent; font.pixelSize: 38; font.bold: entry.enabled
+                    color: tap.pressed ? 'white' : 'black'; text: 'Resume'
+                }
+            }
+            MouseArea {
+                id: tap
+                anchors.fill: parent
+                property var pressedId
+                property int pressedSlot
+                onPressed: { pressedId = entry.row.id; pressedSlot = entry.slot }
+                onClicked: {
+                    // Reorder can move the pressed delegate and put another game under the finger.
+                    if (pressedId === entry.row.id && pressedSlot === entry.slot)
+                        games.action({action:'open', id:pressedId})
                 }
             }
         }

@@ -1,5 +1,5 @@
 //! Account discovery is independent of the one subscribed board. Keep only
-//! list fields here: no positions, moves, credentials or raw socket events.
+//! list fields and compact confirmed thumbnails, never histories or raw events.
 use crate::game::{Game, Phase, Speed};
 use goban_core::{BoardSize, Clock};
 use goban_ogs::{ActiveGame, Overview, OverviewError, Player, PlayerRank};
@@ -22,12 +22,17 @@ struct Fetch {
     id: u64,
     // Absence of a touched ID is a tombstone, even for a previously unseen game.
     touched: BTreeSet<u64>,
+    positions: BTreeSet<u64>,
 }
 
 impl Roster {
     pub fn disconnect(&mut self) {
         self.pending = None;
         self.stale = true;
+        // We can no longer know whether a move or undo happened off socket.
+        for row in self.rows.values_mut() {
+            row.preview = None;
+        }
     }
 
     pub fn begin(&mut self, id: u64) -> bool {
@@ -37,6 +42,7 @@ impl Roster {
         self.pending = Some(Fetch {
             id,
             touched: BTreeSet::new(),
+            positions: BTreeSet::new(),
         });
         self.failed = false;
         true
@@ -63,7 +69,23 @@ impl Roster {
                 // Socket state wins, but a sparse GameListEntry still needs the
                 // snapshot's terms, player details and explicit clock speed.
                 if let Some(current) = self.rows.get_mut(&id) {
-                    current.fill(Row::overview(game, server));
+                    if game.phase == "finished" {
+                        current.preview = None;
+                        continue;
+                    }
+                    let mut snapshot = Row::overview(game, server);
+                    if !fetch.positions.contains(&id) {
+                        // A metadata-only patch doesn't establish which position
+                        // is current if the snapshot disagrees with the row.
+                        current.preview = if current.position_conflicts(&snapshot)
+                            || current.unverifiable_turn(&snapshot)
+                        {
+                            None
+                        } else {
+                            snapshot.preview.take()
+                        };
+                    }
+                    current.fill(snapshot);
                 }
             } else if game.phase == "finished" {
                 self.rows.remove(&id);
@@ -71,7 +93,13 @@ impl Roster {
                 self.replace(id, Row::overview(game, server));
             }
         }
-        if !self.stale {
+        if self.stale {
+            for (id, row) in &mut self.rows {
+                if !keep.contains(id) {
+                    row.preview = None;
+                }
+            }
+        } else {
             self.rows.retain(|id, _| keep.contains(id));
         }
         true
@@ -80,6 +108,20 @@ impl Roster {
     fn touch(&mut self, id: u64) {
         if let Some(fetch) = &mut self.pending {
             fetch.touched.insert(id);
+        }
+    }
+
+    fn touch_position(&mut self, id: u64) {
+        if let Some(fetch) = &mut self.pending {
+            fetch.touched.insert(id);
+            fetch.positions.insert(id);
+        }
+    }
+
+    pub fn invalidate_position(&mut self, id: u64) {
+        self.touch_position(id);
+        if let Some(row) = self.rows.get_mut(&id) {
+            row.preview = None;
         }
     }
 
@@ -102,7 +144,15 @@ impl Roster {
             self.finish(id);
         } else {
             self.touch(id);
-            self.replace(id, Row::wire(data));
+            let mut row = Row::wire(data);
+            if let Some(old) = self.rows.get_mut(&id) {
+                if row.position_conflicts(old) || row.unverifiable_turn(old) {
+                    self.touch_position(id);
+                } else {
+                    row.preview = old.preview.take();
+                }
+            }
+            self.replace(id, row);
         }
     }
 
@@ -125,7 +175,7 @@ impl Roster {
         {
             self.finish(id);
         } else if self.rows.contains_key(&id) || row.players.iter().any(|p| p.id == Some(user)) {
-            self.touch(id);
+            self.touch_position(id);
             self.replace(id, row);
         }
     }
@@ -137,7 +187,7 @@ impl Roster {
             .map_or_else(PlayerRank::default, |p| p.rank)
     }
 
-    pub fn board(&mut self, id: u64, game: &Game, server: i64, now: u64) {
+    pub fn board(&mut self, id: u64, game: &Game, server: i64, now: u64, confirmed: bool) {
         if game.phase == Phase::Finished {
             self.finish(id);
             return;
@@ -153,7 +203,18 @@ impl Roster {
         } else {
             "stone removal"
         });
-        row.moves = Some(game.board.history().len() as u64);
+        let correspondence = row.correspondence();
+        // A clock can report the next turn before its move arrives. Back may
+        // disconnect before that broadcast, so don't expose the old board.
+        let clock_ahead = correspondence && game.phase == Phase::Play && game.awaiting_turn();
+        if confirmed || !correspondence {
+            row.moves = Some(game.board.history().len() as u64);
+        }
+        if clock_ahead {
+            row.preview = None;
+        } else if confirmed && correspondence {
+            row.preview = Some(game.board.thumbnail());
+        }
         for (player, accepted) in row.players.iter_mut().zip(game.accepted) {
             player.accepted = Some(accepted);
             player.bot = Some(false);
@@ -172,7 +233,11 @@ impl Roster {
                 None
             };
         }
-        self.touch(id);
+        if confirmed || clock_ahead {
+            self.touch_position(id);
+        } else {
+            self.touch(id);
+        }
     }
 
     pub fn select(&mut self, page: usize, destination: Option<Speed>) {
@@ -232,6 +297,7 @@ impl Roster {
                 "width":row.width, "height":row.height, "ranked":row.ranked, "private":row.private,
                 "moveNo":row.moves, "phase":row.phase, "action":action, "needsOgs":reason,
                 "paused":row.paused, "untimed":row.untimed(), "deadlineMs":row.expiration(),
+                "preview":if show_live { None } else { row.preview.as_deref() },
             })).collect::<Vec<_>>();
         let state = if self.failed && count == 0 {
             "error"
@@ -311,6 +377,7 @@ struct Row {
     per_move: Option<f64>,
     phase: Option<&'static str>,
     moves: Option<u64>,
+    preview: Option<String>,
     turn: Option<u64>,
     paused: Option<bool>,
     deadline: Option<i64>,
@@ -368,6 +435,7 @@ impl Row {
         row.team = game.rengo;
         row.bot = game.bot_game;
         row.moves = game.move_number.map(u64::from);
+        row.preview = game.preview;
         row.per_move = game.time_per_move;
         // Banks are anchored at last_move. Project there to keep the absolute
         // deadline stable even before the first pong corrects device time.
@@ -436,6 +504,7 @@ impl Row {
             moves: data["move_number"]
                 .as_u64()
                 .or_else(|| data["moves"].as_array().map(|m| m.len() as u64)),
+            preview: None,
             turn: data["player_to_move"]
                 .as_u64()
                 .or_else(|| clock["current_player"].as_u64())
@@ -452,6 +521,28 @@ impl Row {
             deadline: expiration(&data["clock_expiration"])
                 .or_else(|| expiration(&clock["expiration"])),
         }
+    }
+
+    // Missing fields in a socket patch don't imply a new position. Conflicting
+    // evidence invalidates even when a sequence of patches returns to the
+    // same move count (undo followed by a different move).
+    fn position_conflicts(&self, other: &Self) -> bool {
+        fn differs<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
+            a.zip(b).is_some_and(|(a, b)| a != b)
+        }
+        differs(self.phase, other.phase)
+            || differs(self.moves, other.moves)
+            || differs(self.turn, other.turn)
+            || differs(self.width, other.width)
+            || differs(self.height, other.height)
+            || differs(self.rules, other.rules)
+            || differs(self.players[0].id, other.players[0].id)
+            || differs(self.players[1].id, other.players[1].id)
+    }
+
+    // A sparse turn with no ply cannot be compared to a clockless snapshot.
+    fn unverifiable_turn(&self, other: &Self) -> bool {
+        self.turn.is_some() && self.moves.is_none() && other.turn.is_none()
     }
 
     // Fill missing fields only. A new move/phase must never inherit the old

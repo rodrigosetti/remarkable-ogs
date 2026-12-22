@@ -165,7 +165,8 @@ class Client:
     async def ui(self, action, **fields):
         self.child.stdin.write((json.dumps(dict(action=action, size=self.size, **fields)) + "\n").encode())
         if action != "quit":
-            reply = await asyncio.wait_for(self.child.stdout.readline(), 9)
+            # Remote setup includes a cold engine handshake and the setup taps.
+            reply = await asyncio.wait_for(self.child.stdout.readline(), 20 if action == "remote" else 9)
             check(reply == b"ok\n", f"Qt failed {action}: {reply!r}")
 
     async def emit(self, kind, data):
@@ -236,7 +237,7 @@ class DailyClient(Client):
         check(name == self.command, f"unexpected {name}, expected {self.command}")
         self.command = None
         if name == "game/connect":
-            check(self.subscription is None, "second board subscription")
+            check(self.subscription in (None, data["game_id"]), "second board subscription")
             self.subscription = data["game_id"]
             self.opens.append(self.subscription)
         elif name in ("game/disconnect", "game/move"):
@@ -625,7 +626,7 @@ async def scenario(directory, size, record, settings, saved=None, preference=Non
         for player in (7,) if daily else PLAYERS:
             device = await stack.enter_async_context(process(
                 ".work/host/goban-host", "acceptance", ".work/acceptance",
-                GOBAN_TEST_DIR=str(directory), GOBAN_TEST_PLAYER=str(player), GOBAN_PAIRING="0",
+                GOBAN_TEST_DIR=str(directory), GOBAN_TEST_PLAYER=str(player),
                 GOBAN_TEST_SCENARIO="correspondence" if daily else "live",
                 GOBAN_TEST_NOW=str(NOW) if daily else "",
                 GOBAN_OFFLINE_DIR=str(settings / str(player)),

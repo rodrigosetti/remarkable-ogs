@@ -9,6 +9,7 @@
 #include <QQuickItem>
 #include <QQuickView>
 #include <QTest>
+#include <cmath>
 #include <stdexcept>
 
 // Read QML labels for synchronization; inspect rendered pixels for the board.
@@ -21,11 +22,11 @@ class Acceptance {
     QJSValue field(const char *key) const {
         return root->property("session").value<QJSValue>().property(key);
     }
-    template <class Predicate> void until(Predicate ready, const char *message) {
+    template <class Predicate> void until(Predicate ready, const char *message, int timeoutMs = 4000) {
         QElapsedTimer timer;
         timer.start();
         while (!ready()) {
-            if (timer.elapsed() > 4000)
+            if (timer.elapsed() > timeoutMs)
                 throw std::runtime_error(message);
             QTest::qWait(1);
         }
@@ -120,6 +121,87 @@ class Acceptance {
         }, "wrong visible players, clock digits or clock details");
     }
     static bool dark(const QImage &image, QPoint p) { return qGray(image.pixel(p)) < 128; }
+    QString checkThumbnails(const QImage &image, const QJsonObject &rows) {
+        constexpr int side = 144;
+        if (image.size() != QSize(1404, 1872))
+            return "thumbnail screenshot dimensions";
+        for (auto it = rows.begin(); it != rows.end(); ++it) {
+            const int slot = it.key().toInt();
+            const int left = image.width() - 60 - side, top = 333 + 173 * slot;
+            const auto cells = it.value().toString();
+            const auto fail = [&](const QString &message) {
+                return QString("thumbnail row %1: %2").arg(slot).arg(message);
+            };
+            if (slot < 0 || slot >= 8)
+                return fail("outside page");
+            if (it.value().isNull()) {
+                // Without a board, a Use OGS reason may occupy its lower half.
+                for (int y = top; y < top + side / 2; ++y)
+                    for (int x = left; x < left + side; ++x)
+                        if (dark(image, {x, y}))
+                            return fail("expected no board");
+                continue;
+            }
+
+            const int size = std::lround(std::sqrt(cells.size()));
+            if ((size != 9 && size != 13 && size != 19) || cells.size() != size * size)
+                return fail("invalid board expectation");
+            // Work from the viewport, not QML item properties or its preview binding.
+            const qreal pitch = side / (size + 0.5);
+            const auto mid = [pitch](int i) { return pitch * (i + 0.75); };
+            const int lineCrossing = std::floor(mid(0) + pitch / 2);
+            for (int i = 0; i < size; ++i) {
+                const int line = std::floor(mid(i));
+                bool horizontal = false, vertical = false;
+                for (int offset : {-1, 0, 1}) {
+                    horizontal |= qGray(image.pixel(left + lineCrossing, top + line + offset)) < 220;
+                    vertical |= qGray(image.pixel(left + line + offset, top + lineCrossing)) < 220;
+                }
+                if (!horizontal || !vertical)
+                    return fail(QString("missing %1×%1 grid line %2").arg(size).arg(i));
+            }
+            // Sample the center for marker polarity and an off-axis annulus for
+            // the stone rim. The annulus misses grid lines and the marker, even on 19×19.
+            for (int i = 0; i < cells.size(); ++i) {
+                const int cell = cells.at(i).digitValue();
+                const qreal cx = left + mid(i % size), cy = top + mid(i / size);
+                const int x = std::floor(cx), y = std::floor(cy), reach = std::ceil(pitch / 2);
+                bool rim = false;
+                for (int dy = -reach; dy <= reach && !rim; ++dy) {
+                    for (int dx = -reach; dx <= reach && !rim; ++dx) {
+                        const qreal sx = x + dx + 0.5 - cx, sy = y + dy + 0.5 - cy;
+                        const qreal r2 = sx * sx + sy * sy;
+                        if (std::abs(sx) < 1.2 || std::abs(sy) < 1.2 ||
+                            r2 < 0.28 * 0.28 * pitch * pitch || r2 > 0.50 * 0.50 * pitch * pitch)
+                            continue;
+                        rim = qGray(image.pixel(x + dx, y + dy)) < 155;
+                    }
+                }
+                if (cell < 0 || cell > 4 || rim != (cell != 0) ||
+                    (cell && dark(image, {x, y}) != (cell == 1 || cell == 4)))
+                    return fail(QString("wrong stone or marker at (%1,%2), expected %3")
+                                    .arg(i % size).arg(i / size).arg(cell));
+            }
+        }
+        return {};
+    }
+    void thumbnails(const QJsonObject &cmd) {
+        screen("correspondence");
+        const auto rows = cmd["rows"].toObject();
+        QImage image;
+        QString failure;
+        try {
+            until([&] {
+                image = view.grabWindow();
+                failure = checkThumbnails(image, rows);
+                return failure.isEmpty();
+            }, "wrong thumbnail pixels");
+        } catch (const std::runtime_error &) {
+            throw std::runtime_error(failure.toStdString());
+        }
+        if (cmd.contains("photo"))
+            save(image, cmd["photo"].toString());
+    }
     void selectedSize(int size) {
         const auto image = view.grabWindow();
         for (int n : {9, 13, 19}) {
@@ -364,6 +446,8 @@ class Acceptance {
             until([&] { return field("busy").toBool(); }, "resume was not submitted");
         } else if (action == "row") {
             row(cmd);
+        } else if (action == "thumbnails") {
+            thumbnails(cmd);
         } else if (action == "inspect") {
             if (cmd.contains("text"))
                 control(cmd["text"].toString(), "text");
@@ -374,7 +458,12 @@ class Acceptance {
                 save(view.grabWindow(), cmd["photo"].toString());
         } else if (action == "open") {
             screen("correspondence");
-            button(cmd["opponent"].toString(), "text");
+            if (cmd.contains("point")) {
+                const auto p = cmd["point"].toArray();
+                tap({p.at(0).toInt(), p.at(1).toInt()});
+            } else {
+                button(cmd["opponent"].toString(), "text");
+            }
             until([&] { return field("busy").toBool(); }, "open was not submitted");
         } else if (action == "pending") {
             until([&] { return field("pending").toBool(); }, "submission not pending");

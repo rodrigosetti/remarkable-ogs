@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 for tool in "${QMAKE:-}" "$PWD/.work/qt/6.9.3/macos/bin/qmake" qmake6 qmake; do
-    if [[ -n $tool ]] && command -v "$tool" >/dev/null && [[ $($tool -query QT_VERSION) = 6.* ]]; then
+    if [[ -n $tool ]] && command -v "$tool" >/dev/null && [[ $("$tool" -query QT_VERSION) = 6.* ]]; then
         qmake=$(command -v "$tool")
         break
     fi

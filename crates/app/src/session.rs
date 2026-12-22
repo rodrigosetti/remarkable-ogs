@@ -211,6 +211,15 @@ pub struct Session {
     anchor: Option<(i64, u64)>,
 }
 
+fn login_options() -> goban_ogs::LoginOptions {
+    // The loopback worker has no phone pairing or saved accounts.
+    if cfg!(feature = "acceptance") {
+        Default::default()
+    } else {
+        goban_ogs::login_options()
+    }
+}
+
 impl Session {
     pub fn new(local: bool) -> Self {
         Self::with_settings(local, Settings::new())
@@ -220,7 +229,7 @@ impl Session {
         let login_options = if local {
             Default::default()
         } else {
-            goban_ogs::login_options()
+            login_options()
         };
         Self {
             ui: vec![],
@@ -922,7 +931,7 @@ impl Session {
             sub.failed = false;
             let id = sub.id;
             self.roster.gamedata(id, data, self.user);
-            self.roster.board(id, &game, self.server_ms(now), now);
+            self.roster.board(id, &game, self.server_ms(now), now, true);
             self.route((game.phase != Phase::Finished).then_some(id));
         }
         self.game = Some(game);
@@ -961,7 +970,7 @@ impl Session {
         if self.leaving {
             if matches!(event, Event::LoginRequired(_)) {
                 self.leaving = false;
-                self.login_options = goban_ogs::login_options();
+                self.login_options = login_options();
                 if self.offline.is_none() {
                     self.status();
                 }
@@ -1021,7 +1030,7 @@ impl Session {
                 self.login = true;
                 self.signing_in = false;
                 self.pairing = None;
-                self.login_options = goban_ogs::login_options();
+                self.login_options = login_options();
                 self.note = note;
             }
             Event::Disconnected => self.lost(),
@@ -1196,6 +1205,7 @@ impl Session {
                         self.note.clear();
                     }
                     "phase" if data == "play" && g.phase == Phase::Scoring => {
+                        self.roster.invalidate_position(id);
                         self.recover();
                     }
                     "phase" if data == "finished" => {
@@ -1245,7 +1255,10 @@ impl Session {
                         self.note = "Undo canceled.".into();
                     }
                     // Only a fresh snapshot can restore captures, ko history and both clocks.
-                    "undo_accepted" => self.join(id, sub.origin, now),
+                    "undo_accepted" => {
+                        self.roster.invalidate_position(id);
+                        self.join(id, sub.origin, now);
+                    }
                     _ => return Ok(false),
                 }
                 if resolved {
@@ -1257,7 +1270,7 @@ impl Session {
                     "move" | "clock" | "phase" | "removed_stones" | "removed_stones_accepted"
                 ) && let Some(game) = &self.game
                 {
-                    self.roster.board(id, game, server, now);
+                    self.roster.board(id, game, server, now, kind == "move");
                 }
             }
         }

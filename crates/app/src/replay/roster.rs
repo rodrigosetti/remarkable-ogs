@@ -22,6 +22,7 @@ fn snapshot(id: u64) -> ActiveGame {
         rengo: None,
         bot_game: None,
         move_number: Some(3),
+        preview: Some(format!("312{}", "0".repeat(166))),
         time_per_move: Some(86400.),
         time_control: json!({"speed":"correspondence", "system":"byoyomi", "main_time":0, "periods":5, "period_time":30}),
         clock: json!({"last_move":1000, "black_player_id":7,"white_player_id":9,"current_player":7,
@@ -194,6 +195,7 @@ fn newer_move_finish_and_proposal_acceptance_win_over_inflight_snapshot() {
     assert_eq!(first["moveNo"], 4);
     assert_eq!(first["opponent"], "Other");
     assert!(first["deadlineMs"].is_null());
+    assert!(list(&s)["rows"][1]["preview"].is_null());
     for (accepted, attention) in [(false, 1), (true, 0), (false, 1)] {
         active(
             &mut s,
@@ -209,6 +211,178 @@ fn newer_move_finish_and_proposal_acceptance_win_over_inflight_snapshot() {
     active(&mut s, json!({"id":3,"phase":"play","player_to_move":9}));
     assert_eq!(list(&s)["attention"], 0);
     assert!(s.requests.is_empty());
+}
+
+#[test]
+fn sparse_thumbnail_updates_do_not_resurrect_an_inflight_position() {
+    let (mut s, req) = start();
+    s.input(json!({"action":"games","page":0}), 0);
+    // Clock/rank detail arriving first is not evidence of a changed board.
+    active(&mut s, json!({"id":1,"clock_expiration":30000}));
+    overview(&mut s, 1, req, vec![snapshot(1)]);
+    let preview = snapshot(1).preview.unwrap();
+    assert_eq!(list(&s)["rows"][0]["preview"], preview);
+    active(
+        &mut s,
+        json!({"id":1,"paused":true,"white":{"id":9,"username":"Renamed"}}),
+    );
+    assert_eq!(list(&s)["rows"][0]["preview"], preview);
+
+    s.intent(Intent::Refresh, 2);
+    let req = request(&mut s, 1);
+    active(&mut s, json!({"id":1,"move_number":2,"player_to_move":9}));
+    assert!(list(&s)["rows"][0]["preview"].is_null());
+    active(&mut s, json!({"id":1,"move_number":3,"player_to_move":7}));
+    // Same ply count, but the third move may have changed after the undo.
+    overview(&mut s, 1, req, vec![snapshot(1)]);
+    assert!(list(&s)["rows"][0]["preview"].is_null());
+    assert_eq!(list(&s)["rows"][0]["canOpen"], true);
+    assert!(s.requests.is_empty());
+
+    s.intent(Intent::Refresh, 3);
+    let req = request(&mut s, 1);
+    let mut fresh = snapshot(1);
+    fresh.preview = Some(format!("0123{}", "0".repeat(165)));
+    let updated = fresh.preview.clone().unwrap();
+    overview(&mut s, 1, req, vec![fresh]);
+    assert_eq!(list(&s)["rows"][0]["preview"], updated);
+    active(
+        &mut s,
+        json!({"id":1,"white":{"id":11,"username":"Different opponent"}}),
+    );
+    assert_eq!(list(&s)["rows"][0]["opponent"], "Different opponent");
+    assert!(list(&s)["rows"][0]["preview"].is_null());
+}
+
+#[test]
+fn sparse_scoring_phase_hides_the_previous_thumbnail_immediately() {
+    let (mut s, req) = start();
+    s.input(json!({"action":"games","page":0}), 0);
+    let game = snapshot(1);
+    let preview = game.preview.clone().unwrap();
+    overview(&mut s, 1, req, vec![game]);
+
+    active(&mut s, json!({"id":1,"phase":"play","paused":true}));
+    assert_eq!(list(&s)["rows"][0]["preview"], preview);
+    active(&mut s, json!({"id":1,"phase":"stone removal"}));
+    let row = &list(&s)["rows"][0];
+    assert_eq!(row["action"], "score");
+    assert_eq!(row["canOpen"], true);
+    assert!(row["preview"].is_null(), "stale play thumbnail: {row}");
+}
+
+#[test]
+fn sparse_scoring_phase_rejects_an_older_inflight_thumbnail() {
+    let (mut s, req) = start();
+    s.input(json!({"action":"games","page":0}), 0);
+    overview(&mut s, 1, req, vec![snapshot(1)]);
+    s.intent(Intent::Refresh, 2);
+    let req = request(&mut s, 1);
+    active(&mut s, json!({"id":1,"phase":"stone removal"}));
+    overview(&mut s, 1, req, vec![snapshot(1)]);
+    let row = &list(&s)["rows"][0];
+    assert_eq!(row["action"], "score");
+    assert!(row["preview"].is_null(), "older overview thumbnail: {row}");
+
+    s.intent(Intent::Refresh, 3);
+    let req = request(&mut s, 1);
+    let mut scoring = snapshot(1);
+    scoring.phase = "stone removal".into();
+    scoring.move_number = Some(5);
+    let preview = format!("112{}", "0".repeat(166));
+    scoring.preview = Some(preview.clone());
+    overview(&mut s, 1, req, vec![scoring]);
+    active(&mut s, json!({"id":1,"phase":"stone removal"}));
+    assert_eq!(list(&s)["rows"][0]["preview"], preview);
+}
+
+#[test]
+fn sparse_turn_without_ply_cannot_confirm_a_clockless_snapshot() {
+    let (mut s, req) = start();
+    active(&mut s, json!({"id":1,"player_to_move":9}));
+    let mut clockless = snapshot(1);
+    clockless.clock = Value::Null;
+    overview(&mut s, 1, req, vec![clockless]);
+    assert!(list(&s)["rows"][0]["preview"].is_null());
+}
+
+#[test]
+fn clock_ahead_of_move_hides_thumbnail_when_leaving_the_board() {
+    let game = super::correspondence::daily();
+    let mut s = super::correspondence::open(&game, 7);
+    let mut clock = game["clock"].clone();
+    clock["current_player"] = json!(9);
+    clock["last_move"] = json!(1000);
+    s.event(event(1, json!(["game/42/clock", clock])), 1);
+    s.intent(Intent::BackToGames, 2);
+    assert_eq!(list(&s)["rows"][0]["moveNo"], 0);
+    assert_eq!(list(&s)["rows"][0]["canOpen"], true);
+    assert!(list(&s)["rows"][0]["preview"].is_null());
+}
+
+#[test]
+fn confirmed_thumbnails_survive_back_and_hide_during_undo_resync() {
+    let (mut s, req) = start();
+    let mut game = super::correspondence::daily();
+    let mut initial = snapshot(42);
+    initial.width = 9;
+    initial.height = 9;
+    initial.rules = Some(game["rules"].as_str().unwrap().into());
+    initial.ranked = game["ranked"].as_bool();
+    initial.time_control = game["time_control"].clone();
+    initial.clock = game["clock"].clone();
+    initial.move_number = Some(0);
+    initial.preview = Some("0".repeat(81));
+    overview(&mut s, 1, req, vec![initial]);
+
+    s.input(json!({"action":"games","page":0}), 0);
+    s.input(json!({"action":"open","id":42}), 0);
+    assert_eq!(outbound(&mut s)[0], "game/connect");
+    sync(&mut s, 1, game.clone());
+    s.requests.clear();
+    let mv = |num, pt: &str| event(1, json!(["game/42/move",{"move_number":num,"move":pt}]));
+    s.intent(Intent::Play { point: 0 }, 1);
+    assert_eq!(outbound(&mut s)[1]["move"], "aa");
+    s.event(mv(1, "aa"), 2);
+    s.event(mv(2, "bb"), 3);
+    s.intent(Intent::BackToGames, 4);
+    let req = request(&mut s, 1);
+    assert_eq!(
+        list(&s)["rows"][0]["preview"],
+        format!("1{}4{}", "0".repeat(9), "0".repeat(70))
+    );
+    s.requests.clear();
+
+    s.input(json!({"action":"open","id":42}), 5);
+    assert_eq!(outbound(&mut s)[0], "game/connect");
+    game["moves"] = json!(["aa", "bb"]);
+    sync(&mut s, 1, game);
+    s.requests.clear();
+    s.event(event(1, json!(["game/42/undo_accepted", 2])), 6);
+    assert_eq!(outbound(&mut s)[0], "game/connect");
+    s.intent(Intent::BackToGames, 7); // Leave before the undo snapshot arrives.
+    assert!(list(&s)["rows"][0]["preview"].is_null());
+    assert!(
+        !s.requests
+            .iter()
+            .any(|r| matches!(r, Request::Overview { .. }))
+    );
+    s.requests.clear();
+    overview(&mut s, 1, req, vec![snapshot(42)]);
+    assert!(list(&s)["rows"][0]["preview"].is_null());
+
+    s.intent(Intent::Refresh, 8);
+    let req = request(&mut s, 1);
+    let mut undone = snapshot(42);
+    undone.width = 9;
+    undone.height = 9;
+    undone.move_number = Some(1);
+    undone.preview = Some(format!("3{}", "0".repeat(80)));
+    overview(&mut s, 1, req, vec![undone]);
+    assert_eq!(
+        list(&s)["rows"][0]["preview"],
+        format!("3{}", "0".repeat(80))
+    );
 }
 
 #[test]
@@ -332,6 +506,7 @@ fn refresh_retry_partial_reconnect_omissions_and_account_isolation() {
     let old = request(&mut s, 1);
     s.event(Event::Disconnected, 7);
     assert_eq!(list(&s)["state"], "stale");
+    assert!(list(&s)["rows"][0]["preview"].is_null());
     let next = connect(&mut s, 2);
     overview(&mut s, 1, old, vec![snapshot(77)]);
     assert_eq!(ids(&s), [2, 1]);
@@ -347,6 +522,7 @@ fn refresh_retry_partial_reconnect_omissions_and_account_isolation() {
     assert!(ids(&s).is_empty());
     overview(&mut s, 3, relogin, vec![snapshot(4)]);
     assert_eq!(ids(&s), [4]);
+    assert!(list(&s)["rows"][0]["preview"].is_string());
     s.event(
         Event::Connected {
             generation: 4,
