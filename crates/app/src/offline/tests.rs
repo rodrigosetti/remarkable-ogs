@@ -134,6 +134,7 @@ fn setup_sizes_are_independent_of_legacy_level_and_address() {
                 generation: 1,
                 id: 7,
                 username: "Player".into(),
+                rank: Default::default(),
             },
             0,
         );

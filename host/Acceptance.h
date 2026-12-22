@@ -36,8 +36,23 @@ class Acceptance {
     QQuickItem *find(QQuickItem *item, const char *key, const QString &text, bool disabled = false) {
         if (!item->isVisible() || (!disabled && !item->isEnabled()) || item->opacity() == 0)
             return nullptr;
-        if (item->property(key).toString() == text && item->width() > 0 && item->height() > 0)
-            return item;
+        if (item->width() > 0 && item->height() > 0) {
+            const auto rendered = item->property(key).toString();
+            if (QStringView(u"text") == QLatin1StringView(key) &&
+                item->property("fullText").isValid() && item->property("fullText").toString() == text) {
+                const auto suffix = item->property("suffix").toString();
+                // Validate the rendered label even when the fixture supplies the full name.
+                if (rendered.endsWith(suffix) && !item->property("truncated").toBool() &&
+                    item->property("contentWidth").toReal() <= item->width()) {
+                    const auto visibleName = rendered.chopped(suffix.size());
+                    if (rendered == text || (visibleName.endsWith(QChar(0x2026)) &&
+                                             text.startsWith(visibleName.chopped(1))))
+                        return item;
+                }
+            } else if (rendered == text) {
+                return item;
+            }
+        }
         for (auto *child : item->childItems())
             if (auto *match = find(child, key, text, disabled))
                 return match;

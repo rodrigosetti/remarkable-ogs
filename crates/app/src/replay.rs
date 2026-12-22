@@ -19,6 +19,7 @@ fn connected(generation: u64) -> Event {
         generation,
         id: 7,
         username: "Player".into(),
+        rank: Default::default(),
     }
 }
 fn data() -> Value {

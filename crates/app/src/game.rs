@@ -1,5 +1,6 @@
 use crate::score::{Score, Scoring};
 use goban_core::{Board, BoardSize, Clock, Display, PauseReason, duration};
+use goban_ogs::PlayerRank;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -49,6 +50,7 @@ pub struct Game {
     pub phase: Phase,
     pub mine: u8,
     pub names: [String; 2],
+    pub ranks: [PlayerRank; 2],
     pub terms: String,
     pub result: String,
     pub clock: Option<Clock>,
@@ -82,6 +84,7 @@ impl Game {
             phase: Phase::Play,
             mine,
             names,
+            ranks: Default::default(),
             terms: format!("{rules}  /  Untimed  /  Komi {}", crate::gtp::KOMI),
             result: String::new(),
             clock: None,
@@ -235,6 +238,7 @@ impl Game {
             board,
             mine,
             names,
+            ranks: ["black", "white"].map(|color| PlayerRank::from_player(&players[color])),
             terms,
             result: String::new(),
             phase,

@@ -8,6 +8,8 @@ use serde::{
 };
 use serde_json::{Value, value::RawValue};
 
+use crate::PlayerRank;
+
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_GAMES: usize = 512;
 
@@ -39,6 +41,8 @@ impl fmt::Debug for Overview {
 pub struct Player {
     pub id: u64,
     pub username: String,
+    #[serde(flatten)]
+    pub rank: PlayerRank,
     pub bot: Option<bool>,
     pub accepted: Option<bool>,
 }

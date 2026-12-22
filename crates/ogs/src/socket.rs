@@ -17,7 +17,7 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    Event, Failure, OverviewError, Request,
+    Event, Failure, OverviewError, PlayerRank, Request,
     heartbeat::{Heartbeat, Stamp},
     overview,
 };
@@ -94,11 +94,17 @@ pub(super) struct Connection {
     socket: Socket,
     id: u64,
     username: String,
+    rank: PlayerRank,
     early: Vec<Value>,
 }
 
 impl Connection {
-    pub async fn open(mut socket: Socket, jwt: &str, expected_id: u64) -> Result<Self, Failure> {
+    pub async fn open(
+        mut socket: Socket,
+        jwt: &str,
+        expected_id: u64,
+        rank: PlayerRank,
+    ) -> Result<Self, Failure> {
         let auth = Authenticate {
             jwt,
             client: "Goban",
@@ -140,6 +146,7 @@ impl Connection {
                     socket,
                     id,
                     username,
+                    rank: rank.or(PlayerRank::from_player(&frame[1])),
                     early,
                 });
             }
@@ -159,6 +166,7 @@ impl Connection {
             mut socket,
             id,
             username,
+            rank,
             early,
         } = self;
         // A new socket has no subscribed board until its own gamedata arrives.
@@ -169,6 +177,7 @@ impl Connection {
             generation,
             id,
             username,
+            rank,
         })
         .await
         .map_err(|_| Failure::Network)?;
@@ -261,7 +270,7 @@ pub async fn serve(
     rx: &mut Receiver<Request>,
     tx: &Sender<Event>,
 ) -> anyhow::Result<SocketExit> {
-    let connection = Connection::open(socket, jwt, expected_id).await?;
+    let connection = Connection::open(socket, jwt, expected_id, PlayerRank::default()).await?;
     let fixture = overview_port.and_then(|port| {
         let client = reqwest::Client::builder()
             .no_proxy()

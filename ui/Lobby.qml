@@ -57,11 +57,11 @@ Item {
                 onAction: intent => lobby.action(intent)
             }
         }
-        Text {
+        PlayerLabel {
             visible: session.screen !== 'offline'
-            width: parent.width; font.pixelSize: 45; wrapMode: Text.Wrap; textFormat: Text.PlainText
-            maximumLineCount: 2; elide: Text.ElideRight
-            text: session.screen === 'signin' ? 'Online-Go.com' : session.local ? 'Offline practice' : 'Signed in as ' + session.user
+            width: parent.width; font.pixelSize: 45
+            player: session.screen === 'signin' ? 'Online-Go.com' : session.local ? 'Offline practice' : 'Signed in as ' + session.user
+            rank: session.screen === 'signin' || session.local ? '' : session.userRank || ''
         }
         Text {
             visible: session.screen !== 'offline' && text.length > 0

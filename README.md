@@ -70,7 +70,7 @@ Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accep
 
 1. [Build Goban with an OGS client ID](#build-for-remarkable-2) and install it on the tablet.
 2. [Pair with your phone](#sign-in-on-remarkable-without-a-computer).
-3. Check the account name in the lobby. Nothing is queued on launch or login. Tap **Back to main lobby** to disconnect from OGS and choose **Offline game** or **Remote engine**. This keeps the saved account on the tablet.
+3. Check the account name in the lobby. Goban shows known OGS ranks after account and player names, for example `Alice [17k]`. Engine levels and style settings are not player ranks. Nothing is queued on launch or login. Tap **Back to main lobby** to disconnect from OGS and choose **Offline game** or **Remote engine**. This keeps the saved account on the tablet.
 
 Both flows support human one-on-one games on square **9×9**, **13×13** and **19×19** boards with Japanese, Chinese or AGA rules. Opening an existing game uses its actual size without changing your Quick Match preference. For free handicap placement, Black places the indicated stones before White plays. Continue unsupported games on OGS.
 

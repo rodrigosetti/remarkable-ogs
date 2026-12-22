@@ -22,6 +22,7 @@ pub(super) fn open(d: &Value, id: u64) -> Session {
             generation: 1,
             id,
             username: "Player".into(),
+            rank: Default::default(),
         },
         0,
     );

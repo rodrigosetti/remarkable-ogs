@@ -89,6 +89,7 @@ Rectangle {
             PlayerClock {
                 id: topClock; x: 48; y: back.visible ? 81 : 66
                 side: 3 - session.mine; player: side === 1 ? session.black : session.white
+                rank: (side === 1 ? session.blackRank : session.whiteRank) || ''
                 clock: side === 1 ? root.black : root.white
                 hideClock: !!session.untimed && !!session.local
                 system: session.clockSystem || ''; increment: session.increment || ''
@@ -119,6 +120,7 @@ Rectangle {
             PlayerClock {
                 id: bottomClock; x: 48; y: 1638
                 side: session.mine; player: side === 1 ? session.black : session.white
+                rank: (side === 1 ? session.blackRank : session.whiteRank) || ''
                 clock: side === 1 ? root.black : root.white
                 hideClock: !!session.untimed && !!session.local
                 system: session.clockSystem || ''; increment: session.increment || ''

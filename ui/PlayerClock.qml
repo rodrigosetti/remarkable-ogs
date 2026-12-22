@@ -3,6 +3,7 @@ import QtQuick
 Item {
     id: panel
     property string player
+    property string rank
     property int side
     property bool turn
     property bool uncertain
@@ -14,13 +15,11 @@ Item {
     property int changes: 0
     height: 112; width: 1308
     Stone { side: panel.side; anchors.verticalCenter: parent.verticalCenter }
-    Text {
+    PlayerLabel {
         x: 96; width: panel.score ? panel.width - x - breakdown.width - 20 : panel.hideClock ? panel.width - x : 480
         anchors.verticalCenter: parent.verticalCenter
         font.pixelSize: panel.score ? 39 : 48; font.bold: panel.turn
-        fontSizeMode: Text.Fit; minimumPixelSize: 27
-        elide: Text.ElideRight; textFormat: Text.PlainText
-        text: panel.player
+        player: panel.player; rank: panel.rank
     }
     Loader {
         id: breakdown

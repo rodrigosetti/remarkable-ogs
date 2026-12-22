@@ -586,7 +586,10 @@ async def scenario(directory, size, record, settings, saved=None, preference=Non
         client.ws = ws
         auth = json.loads(await ws.recv())
         check(auth[0] == "authenticate" and auth[1]["jwt"] == "loopback", "unexpected authentication")
-        await ws.send(json.dumps([auth[2], {"id": player, "username": "Black" if player == 7 else "White"}]))
+        user = {"id": player, "username": "Black" if player == 7 else "White"}
+        if daily and player == 7:
+            user["ranking"] = 13
+        await ws.send(json.dumps([auth[2], user]))
         async for message in ws:
             frame = json.loads(message)
             if frame[0] == "net/ping":

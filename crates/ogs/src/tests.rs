@@ -70,11 +70,12 @@ async fn authenticates_before_delivery_and_never_replays_stale_generations() {
         assert_eq!(auth[2], 1);
         let active = json!(["active_game", {"id": 9}]);
         push(&mut peer, active.clone()).await;
-        push(&mut peer, json!([1,{"id": 23, "username": "Player"}])).await;
+        push(&mut peer, json!([1,{"id": 23, "username": "Player", "ranking": 13}])).await;
         let ping = read(&mut peer).await;
         assert_eq!(ping[0], "net/ping");
         assert!(
-            matches!(events.recv().await, Some(Event::Connected { generation: 7, id: 23, username }) if username == "Player")
+            matches!(events.recv().await, Some(Event::Connected { generation: 7, id: 23, username, rank })
+                if username == "Player" && rank.label().as_deref() == Some("17k"))
         );
         assert!(
             matches!(events.recv().await, Some(Event::Frame { generation: 7, frame }) if frame == active)

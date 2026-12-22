@@ -7,7 +7,7 @@ use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use serde::Deserialize;
 
 use crate::{
-    Event, Failure, OverviewError, Request, browser,
+    Event, Failure, OverviewError, PlayerRank, Request, browser,
     store::{self, STORAGE_ERROR, Store},
 };
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -68,6 +68,8 @@ struct User {
     id: i64,
     #[serde(default)]
     anonymous: bool,
+    #[serde(flatten)]
+    rank: PlayerRank,
 }
 
 pub(super) struct Session {
@@ -227,7 +229,7 @@ impl Session {
 
     // A JWT is only for the current socket. Always fetch a new one after loss,
     // and do not switch players in the middle of a session, even on renewal.
-    pub async fn identity(&mut self) -> Result<(u64, String), Failure> {
+    pub async fn identity(&mut self) -> Result<(u64, String, PlayerRank), Failure> {
         let response = checked(
             self.http
                 .get(CONFIG)
@@ -251,13 +253,35 @@ impl Session {
         if *self.player.get_or_insert(id) != id {
             return Err(Failure::Login("OGS account changed. Please sign in again."));
         }
-        Ok((id, jwt))
+        Ok((id, jwt, user.rank))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_exposes_only_available_account_ranks() {
+        for (user, expected) in [
+            (serde_json::json!({"id":7,"ranking":13}), Some("17k")),
+            (
+                serde_json::json!({"id":7,"ranking":13,"ratings":{"overall":{"rating":2000,"deviation":70}}}),
+                Some("1d"),
+            ),
+            (
+                serde_json::json!({"id":7,"ranking":13,"ratings":{"overall":{"rating":2000,"deviation":160}}}),
+                None,
+            ),
+            (serde_json::json!({"id":7,"ranking":-1000}), None),
+            (serde_json::json!({"id":7,"ranking":"unknown"}), None),
+            (serde_json::json!({"id":7,"ranking":1037,"professional":true}), Some("1p")),
+            (serde_json::json!({"id":7}), None),
+        ] {
+            let config: Config = serde_json::from_value(serde_json::json!({"user":user})).unwrap();
+            assert_eq!(config.user.unwrap().rank.label().as_deref(), expected);
+        }
+    }
 
     #[test]
     fn overview_uses_current_bearer_only_until_renewal() {

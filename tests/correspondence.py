@@ -5,6 +5,8 @@ from pathlib import Path
 
 NOW = 1_800_000_000_000
 LONG_NAME = "A very long player name that must not overlap controls"
+LONG_WHITE = LONG_NAME + " [1d]"
+LONG_BLACK = LONG_NAME + " [17k]"
 FISCHER = dict(speed="correspondence", system="fischer", initial_time=259200,
                time_increment=86400, max_time=604800)
 UNTIMED = dict(speed="correspondence", system="none")
@@ -23,7 +25,7 @@ def roster():
 
     games = [
         game(60, "Cedar", 9, ("aa", "ii"), private=True),
-        game(61, "Birch", 9, ("cc", "ga", "hh"), ranked=True, white_hours=75),
+        game(61, "Birch [1d]", 9, ("cc", "ga", "hh"), ranked=True, white_hours=75),
         game(62, LONG_NAME, 13, ("aa", "mm", "..", ".."), phase="stone removal", removed="aa"),
         game(63, "Maple", 19, ("dd", "pp"), control=UNTIMED),
         game(64, "Aspen", 13, ("kk", "cc"), pause_control={"system": True}, paused_since=NOW),
@@ -31,7 +33,11 @@ def roster():
         game(69, "Alder"), game(70, "Finished", phase="finished"),
         game(71, "Live", 19, control=fixture["time_control"]),
     ]
-    return {g["game_id"]: g for g in games}
+    games = {g["game_id"]: g for g in games}
+    games[61]["players"]["black"].update(username=LONG_NAME, rank=13)
+    for number in (61, 62, 71):
+        games[number]["players"]["white"]["rank"] = 30
+    return games
 
 
 def snapshot(games):
@@ -74,8 +80,9 @@ async def exercise(client):
     async def open_game(i):
         game = games[i]
         client.size = game["width"]
+        opponent = LONG_WHITE if i == 62 else game["players"]["white"]["username"]
         await ui("inspect", label="Refresh")
-        await client.exchange(ui("open", opponent=game["players"]["white"]["username"]),
+        await client.exchange(ui("open", opponent=opponent),
                               "game/connect", dict(game_id=i, chat=False))
         await emit(i, "gamedata", game)
 
@@ -115,7 +122,8 @@ async def exercise(client):
                     "Pass": playable, "Request undo": not submitted}
         await ui("board", ply=len(moves), last=client.point(moves[-1]), stones=client.position(moves),
                  mine=playable, photo=photo, header=header, message=message, controls=controls,
-                 clocks=[[game["players"]["white"]["username"], white, detail], ["Black", black, detail]],
+                 clocks=[[game["players"]["white"]["username"], white, detail],
+                         [LONG_BLACK if i == 61 else "Black [17k]", black, detail]],
                  submitted=submitted, uncertain=uncertain)
         positions += 1
         if submitted:
@@ -139,7 +147,7 @@ async def exercise(client):
     await ui("inspect", label="Sign in with OGS", absent=["Correspondence"])
     request = await account(7, button("Sign in with OGS"))
     request.set_result([])
-    await show("Signed in as Black")
+    await show("Signed in as Black [17k]")
     await button("Correspondence")
     await show("No current correspondence games.", photo="empty")
     await refresh("Refresh", None)
@@ -147,10 +155,10 @@ async def exercise(client):
     await refresh("Retry", snapshot(games))
     await show("4 need attention   /   10 total", absent=["Live", "Finished"])
     await row(0, "Cedar", "Your turn", "Black   ·   9×9   ·   Move 2   ·   Unrated", "2d 13h", "Open")
-    await row(1, LONG_NAME, "Needs scoring")
+    await row(1, LONG_WHITE, "Needs scoring")
     await row(2, "Maple", "Untimed")
     await row(3, "Aspen", "Paused")
-    await row(4, "Birch", "Waiting", "Black   ·   9×9   ·   Move 3   ·   Rated", "3d 2h")
+    await row(4, "Birch [1d]", "Waiting", "Black   ·   9×9   ·   Move 3   ·   Rated", "3d 2h")
     await show("Page 1 of 2", controls={"Previous": False, "Next": True}, photo="games")
     await button("Next")
     await row(0, "Ash", "Unsupported board size · Use OGS", enabled=False)
@@ -166,21 +174,21 @@ async def exercise(client):
     await button("Back")
     await show("1 to resume", photo="mixed-lobby")
     await button("Play live")
-    await row(0, "Live", "Resume")
-    await show("1 to resume", absent=["Cedar", "Find rated game"])
+    await row(0, "Live [1d]", "Resume")
+    await show("1 to resume", absent=["Cedar", "Find rated game"], photo="live")
     await button("Back")
     await button("Correspondence")
 
     # Wait for both account events to render *before* returning the older GET.
     request = await client.exchange(button("Refresh"), fetch=True)
     await show("Loading games…", controls={"Refresh": False})
-    await event("active_game", dict(id=65, move_number=2, player_to_move=7))
+    await event("active_game", dict(id=65, move_number=2, player_to_move=7, white=dict(id=9, rank=29)))
     await event("active_game", dict(id=66, phase="finished"))
     await show("5 need attention   /   9 total", controls={"Refresh": False}, absent=["Elm"])
     request.set_result(snapshot(games))
     await ui("inspect", label="Refresh")
     await show("5 need attention   /   9 total", absent=["Elm"], photo="merged")
-    await row(4, "Willow", "Your turn", "Black   ·   9×9   ·   Move 2   ·   Unrated")
+    await row(4, "Willow [1k]", "Your turn", "Black   ·   9×9   ·   Move 2   ·   Unrated")
     append(games[65], "ff")
     del games[66]
     # No active_game for Pine: only the reconnect overview can repair this row.
@@ -209,6 +217,8 @@ async def exercise(client):
     await back(61)
     await open_game(62)
     await score(62, "daily-score")
+    await show(LONG_WHITE)
+    await show("Black [17k]")
     await back(62)
     await open_game(64)
     await board(64, "paused", locked=True)
@@ -263,23 +273,25 @@ async def exercise(client):
 
     await emit(60, "removed_stones_accepted", dict(phase="finished", winner=7, outcome="Resignation"))
     await show("Black wins · Resignation", controls={"Back to games": True}, photo="daily-result")
+    await show("Black [17k]")
+    await show("Cedar")
     del games[60]
     await back(60)
     await show("5 need attention   /   8 total", absent=["Cedar", "Elm", "Next"], photo="finished-removed")
     await button("Back")
     await button("Back to main lobby")
-    await ui("inspect", label="Sign in with OGS", absent=["Signed in as Black", "Correspondence"])
+    await ui("inspect", label="Sign in with OGS", absent=["Signed in as Black [17k]", "Correspondence"])
     request = await account(9, button("Sign in with OGS"))
     await show("Signed in as White")
     await button("Correspondence")
     await show("Loading games…", absent=["Maple", "Birch", "Open"], controls={"Refresh": False})
     other = games[69]
     other.update(game_id=91, black_player_id=8,
-                 players=dict(black=dict(id=8, username="Spruce"), white=dict(id=9, username="White")))
+                 players=dict(black=dict(id=8, username="Spruce", ranking=13), white=dict(id=9, username="White")))
     other["clock"].update(game_id=91, black_player_id=8)
     request.set_result(snapshot({91: other}))
     await show("1 need attention   /   1 total", absent=["Maple", "Birch", "Next"], photo="new-account")
-    await row(0, "Spruce", "Your turn", "White   ·   9×9   ·   Move 1   ·   Unrated")
+    await row(0, "Spruce [17k]", "Your turn", "White   ·   9×9   ·   Move 1   ·   Unrated")
     await button("Back")
     await button("Back to main lobby")
     await ui("inspect", label="Sign in with OGS")

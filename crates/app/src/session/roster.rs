@@ -2,7 +2,7 @@
 //! list fields here: no positions, moves, credentials or raw socket events.
 use crate::game::{Game, Phase, Speed};
 use goban_core::{BoardSize, Clock};
-use goban_ogs::{ActiveGame, Overview, OverviewError, Player};
+use goban_ogs::{ActiveGame, Overview, OverviewError, Player, PlayerRank};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -130,6 +130,13 @@ impl Roster {
         }
     }
 
+    pub fn rank(&self, game_id: u64, player_id: u64) -> PlayerRank {
+        self.rows
+            .get(&game_id)
+            .and_then(|row| row.players.iter().find(|p| p.id == Some(player_id)))
+            .map_or_else(PlayerRank::default, |p| p.rank)
+    }
+
     pub fn board(&mut self, id: u64, game: &Game, server: i64, now: u64) {
         if game.phase == Phase::Finished {
             self.finish(id);
@@ -221,6 +228,7 @@ impl Roster {
             .map(|((_, _, id), row, mine, action, reason)| json!({
                 "id":id, "canOpen":self.destination.is_some_and(|speed| row.selection(user,speed).is_some()),
                 "mine":mine.map(|i| i+1), "opponent":mine.and_then(|i| row.players[1-i].name.as_deref()),
+                "opponentRank":mine.and_then(|i| row.players[1-i].rank.label()),
                 "width":row.width, "height":row.height, "ranked":row.ranked, "private":row.private,
                 "moveNo":row.moves, "phase":row.phase, "action":action, "needsOgs":reason,
                 "paused":row.paused, "untimed":row.untimed(), "deadlineMs":row.expiration(),
@@ -271,6 +279,7 @@ impl Selection {
 struct Side {
     id: Option<u64>,
     name: Option<String>,
+    rank: PlayerRank,
     bot: Option<bool>,
     accepted: Option<bool>,
 }
@@ -280,6 +289,7 @@ impl From<Player> for Side {
         Self {
             id: Some(p.id),
             name: Some(p.username),
+            rank: p.rank,
             bot: p.bot,
             accepted: p.accepted,
         }
@@ -387,6 +397,7 @@ impl Row {
                     .as_str()
                     .filter(|s| s.len() <= 256)
                     .map(str::to_owned),
+                rank: PlayerRank::from_player(p),
                 bot: p["bot"].as_bool(),
                 accepted: p["accepted_stones"]
                     .as_str()
@@ -457,8 +468,12 @@ impl Row {
             }
         }
         for (side, prev) in self.players.iter_mut().zip(old.players) {
+            if side.id.zip(prev.id).is_some_and(|(a, b)| a != b) {
+                continue;
+            }
             side.id = side.id.or(prev.id);
             side.name = side.name.take().or(prev.name);
+            side.rank = side.rank.or(prev.rank);
             side.bot = side.bot.or(prev.bot);
             if !phase_changed && !moved {
                 side.accepted = side.accepted.or(prev.accepted);

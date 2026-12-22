@@ -5,6 +5,7 @@ fn snapshot(id: u64) -> ActiveGame {
     let player = |id, name: &str| Player {
         id,
         username: name.into(),
+        rank: Default::default(),
         bot: Some(false),
         accepted: None,
     };
@@ -351,6 +352,7 @@ fn refresh_retry_partial_reconnect_omissions_and_account_isolation() {
             generation: 4,
             id: 9,
             username: "Other".into(),
+            rank: Default::default(),
         },
         11,
     );

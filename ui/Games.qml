@@ -83,10 +83,10 @@ Item {
                 width: games.span; height: 173
                 enabled: games.available && !!row.canOpen
                 Rectangle { width: parent.width; height: 3; color: 'black' }
-                Text {
+                PlayerLabel {
                     x: 0; y: 17; width: 685; height: 58; font.pixelSize: 45; font.bold: true
-                    textFormat: Text.PlainText; elide: Text.ElideRight; maximumLineCount: 1
-                    text: entry.row.opponent || 'Unknown opponent'
+                    player: entry.row.opponent || 'Unknown opponent'
+                    rank: entry.row.opponent ? entry.row.opponentRank || '' : ''
                 }
                 Text {
                     x: 704; y: 21; width: 330; font.pixelSize: 38; font.bold: !!entry.row.action

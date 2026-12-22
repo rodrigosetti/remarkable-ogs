@@ -1,6 +1,7 @@
 mod browser;
 mod heartbeat;
 mod overview;
+mod rank;
 mod session;
 mod socket;
 mod store;
@@ -16,6 +17,7 @@ use tokio::{
 };
 
 pub use overview::{ActiveGame, Overview, OverviewError, Player};
+pub use rank::PlayerRank;
 pub use socket::{SocketExit, serve};
 
 #[derive(Debug)]
@@ -41,6 +43,7 @@ pub enum Event {
         generation: u64,
         id: u64,
         username: String,
+        rank: PlayerRank,
     },
     Frame {
         generation: u64,
@@ -103,9 +106,9 @@ async fn play(
                 need_refresh = false;
                 refreshed = true;
             }
-            let (id, jwt) = session.identity().await?;
+            let (id, jwt, rank) = session.identity().await?;
             let socket = socket::connect(failures).await?;
-            let connection = Connection::open(socket, &jwt, id).await?;
+            let connection = Connection::open(socket, &jwt, id, rank).await?;
             drop(jwt);
             refreshed = false;
             disconnected = false;

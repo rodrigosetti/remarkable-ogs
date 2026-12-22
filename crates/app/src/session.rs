@@ -3,7 +3,7 @@ mod roster;
 use crate::game::{FIXTURE, Game, Phase, Speed};
 use crate::offline::{Offline, Opponent, Settings};
 use goban_core::BoardSize;
-use goban_ogs::{Event, Request};
+use goban_ogs::{Event, PlayerRank, Request};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::SystemTime;
@@ -193,6 +193,7 @@ pub struct Session {
     pub online: bool,
     user: u64,
     name: String,
+    rank: PlayerRank,
     generation: u64,
     login: bool,
     signing_in: bool,
@@ -233,6 +234,7 @@ impl Session {
             online: local,
             user: if local { 7 } else { 0 },
             name: String::new(),
+            rank: PlayerRank::default(),
             generation: 0,
             login: !local,
             signing_in: false,
@@ -443,13 +445,14 @@ impl Session {
             "options":(screen == "remote").then(|| settings.map(|s|s.options).unwrap_or_default()),
             "phone":self.phone,"saved":self.saved,"pairing":self.pairing,"leaving":self.leaving,
             "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join))
-                || (game.is_none() && self.subscription.is_some()),"user":self.name,
+                || (game.is_none() && self.subscription.is_some()),"user":self.name,"userRank":self.rank.label(),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
             "handicapLeft":game.map_or(0,|g|g.board.handicap_left()),
             "opponentPassed":opponent_passed,
             "canUndo":self.can_act() && game.is_some_and(|g|g.can_request_undo(local)),
             "undo":game.and_then(|g|g.undo),
             "black":game.map_or("",|g|g.names[0].as_str()),"white":game.map_or("",|g|g.names[1].as_str()),
+            "blackRank":game.and_then(|g|g.ranks[0].label()),"whiteRank":game.and_then(|g|g.ranks[1].label()),
             "canPlay":self.can_play(),"canAct":self.can_act(),"accepted":game.is_some_and(|g|g.accepted[mine as usize-1]),
             "score":game.and_then(|g|g.score.as_ref()),
             "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())});
@@ -534,6 +537,7 @@ impl Session {
         self.roster = roster::Roster::default();
         self.user = 0;
         self.name.clear();
+        self.rank = PlayerRank::default();
     }
     fn route(&mut self, id: Option<u64>) {
         self.requests.push(Request::Game {
@@ -904,6 +908,14 @@ impl Session {
             }
             self.submitted = None;
         }
+        for (id, rank) in game.ids.into_iter().zip(&mut game.ranks) {
+            if let Some(sub) = self.subscription {
+                *rank = rank.or(self.roster.rank(sub.id, id));
+            }
+            if id == self.user {
+                *rank = rank.or(self.rank);
+            }
+        }
         game.snapshot(&mut self.ui);
         game.sync_clocks(now, &mut self.ui);
         if let Some(sub) = &mut self.subscription {
@@ -968,6 +980,7 @@ impl Session {
                 generation,
                 id,
                 username,
+                rank,
             } if generation > self.generation => {
                 if self.user != 0 && self.user != id {
                     self.clear_account();
@@ -981,6 +994,7 @@ impl Session {
                 self.pairing = None;
                 self.user = id;
                 self.name = username;
+                self.rank = rank;
                 self.note.clear();
                 if let Some(sub) = self.subscription {
                     self.join(sub.id, sub.origin, now);
