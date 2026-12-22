@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: doctor bootstrap build dev live emulator example linux-smoke test test-release-eligibility profile screenshots package-rm2
+.PHONY: doctor bootstrap build dev live emulator example linux-smoke test test-release-eligibility profile screenshots package-rm2 package-rm2-release
 .PHONY: acceptance acceptance-correspondence acceptance-beta acceptance-board acceptance-offline acceptance-remote katago
 
 doctor:
@@ -57,3 +57,5 @@ profile:
 	@bash scripts/host.sh profile
 package-rm2:
 	@bash scripts/package.sh
+package-rm2-release:
+	@bash scripts/package.sh --release

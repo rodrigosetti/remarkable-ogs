@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ ${1:-} = --release ]]; then
+    if [[ ! ${OGS_CLIENT_ID:-} =~ [^[:space:]] ]]; then
+        echo 'Release packaging requires OGS_CLIENT_ID in the environment (public OAuth client ID).' >&2
+        exit 1
+    fi
+elif [[ -z ${OGS_CLIENT_ID:-} && -f .env ]]; then
+    source .env
+fi
+# The tablet has no shell launcher. Embed only the public OAuth client ID.
+export GOBAN_TABLET_CLIENT_ID="${OGS_CLIENT_ID:-}"
+if [[ -z $GOBAN_TABLET_CLIENT_ID ]]; then echo 'No OGS_CLIENT_ID: this build cannot sign in without a runtime client ID.' >&2; fi
 target=armv7-unknown-linux-musleabihf
 arm=$PWD/.work/arm
 export PATH="$arm/bin:$PATH"
@@ -17,10 +28,6 @@ export CARGO_ZIGBUILD_ZIG_PATH=$("$arm/bin/python" -c 'import ziglang, pathlib; 
 zigdir=$(dirname "$CARGO_ZIGBUILD_ZIG_PATH")
 export PATH="$zigdir:$PATH"
 bash scripts/gnugo.sh "$arm"
-# The tablet has no shell launcher. Embed only the public OAuth client ID.
-if [[ -z ${OGS_CLIENT_ID:-} && -f .env ]]; then source .env; fi
-export GOBAN_TABLET_CLIENT_ID="${OGS_CLIENT_ID:-}"
-if [[ -z $GOBAN_TABLET_CLIENT_ID ]]; then echo 'No OGS_CLIENT_ID: this build cannot sign in without a runtime client ID.' >&2; fi
 cargo zigbuild --locked -p goban-app --release --target "$target"
 mkdir -p dist/rm2
 stage=$(mktemp -d "$PWD/dist/rm2/stage.XXXXXX")
@@ -49,5 +56,6 @@ for name in entry gnugo; do
 done
 COPYFILE_DISABLE=1 tar -czf "$stage/goban.tar.gz" -C "$stage" goban
 tar -tvzf "$stage/goban.tar.gz"
+(cd "$stage"; shasum -a 256 goban.tar.gz > SHA256SUMS)
 rm -rf dist/rm2/goban
-mv "$stage/goban" "$stage/goban.tar.gz" dist/rm2/
+mv "$stage/goban" "$stage/goban.tar.gz" "$stage/SHA256SUMS" dist/rm2/

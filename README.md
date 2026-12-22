@@ -118,9 +118,9 @@ The local address is **not** an OGS redirect. Changing networks needs no registr
 
 ## Build for reMarkable 2
 
-The target is reMarkable 2. The Mac is a build and test host, not a supported player platform.
+The target is reMarkable 2. Ubuntu 24.04 (x86-64) and macOS are build hosts, not supported player platforms.
 
-Install Xcode with its command-line tools, Git, Make and stable Rust via [rustup](https://rustup.rs/). Use [uv](https://docs.astral.sh/uv/) to download Qt locally, or supply Qt 6 with Qt Quick, Qt Test, `qmake`, `rcc` and `qmltestrunner`.
+On Ubuntu, follow the [headless setup](#headless-checks-on-ubuntu-2404-x86-64) through `make bootstrap`. On macOS, install Xcode with its command-line tools, Git, Make and stable Rust via [rustup](https://rustup.rs/). Use [uv](https://docs.astral.sh/uv/) to download Qt locally, or supply Qt 6 with Qt Quick, Qt Test, `qmake`, `rcc` and `qmltestrunner`.
 
 ```sh
 git clone https://github.com/rodrigosetti/remarkable-ogs.git
@@ -140,9 +140,18 @@ The build needs `rustup`, `uv`, `cc`, GNU Make, `curl`, `shasum`, `sed`, `file`,
 make package-rm2
 ```
 
-The output is `dist/rm2/goban/` and `dist/rm2/goban.tar.gz`. The directory contains the manifest, icon, Qt resources, Rust backend and GNU Go engine. `make package-rm2` loads the packaged UI on the host, checks that both executables are static hard-float ARMv7 ELF binaries, and lists the archive. On a tablet already set up with XOVI and AppLoad, the app directory belongs at `/home/root/xovi/exthome/appload/goban/`. **The build does not install anything on the tablet or change its firmware.**
+Use `make package-rm2-release` for an OGS-enabled release build. It requires a nonblank, exported public `OGS_CLIENT_ID`, does not load `.env`, and does not print the ID. Plain `make package-rm2` still allows a local build without OGS sign-in.
 
-Identify a build from a clean checkout by recording `git rev-parse HEAD` and `shasum -a 256 dist/rm2/goban.tar.gz` alongside the archive path. Also record whether an OGS client ID was configured at build time, not its value. `make doctor` reports configuration presence without printing the value, and `make package-rm2` warns when no client ID is embedded. Configuration is not proof of sign-in.
+Both targets load the packaged UI on the host and check that both executables are static hard-float ARMv7 ELF binaries. They write `dist/rm2/goban/`, `dist/rm2/goban.tar.gz` and `dist/rm2/SHA256SUMS`. The release download set is **only** `goban.tar.gz` and `SHA256SUMS`. From the directory containing the downloaded files, verify the archive before extracting it:
+
+```sh
+shasum -a 256 -c SHA256SUMS
+tar -xzf goban.tar.gz
+```
+
+The extracted `goban/` contains the app and the GNU Go engine, corresponding source, build script and notices. On a tablet already set up with XOVI and AppLoad, the app directory belongs at `/home/root/xovi/exthome/appload/goban/`. **The build does not install anything on the tablet or change its firmware.**
+
+Identify a build from a clean checkout by recording `git rev-parse HEAD`, the archive checksum and whether an OGS client ID was configured, not its value. Configuration is not proof of sign-in.
 
 ## Development host
 
@@ -171,7 +180,8 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make example` | Upstream Rust example, button to reply and exit. |
 | `make emulator` | Stage and launch the native practice package in upstream AppLoad. `GOBAN_SMOKE=1 make emulator` drives pass → scoring → unload offscreen. |
 | `make linux-smoke` | Docker Linux builds the example and Goban; runs both inside AppLoad without external networking. Requires Docker with BuildKit. |
-| `make package-rm2` | Cross-build, load and verify the resource entry on the host, inspect the ELF and archive `dist/rm2/goban/` to `dist/rm2/goban.tar.gz`. |
+| `make package-rm2` | Cross-build, verify the packaged UI and ARM executables, and write `goban.tar.gz` and `SHA256SUMS` under `dist/rm2/`. |
+| `make package-rm2-release` | Run the same checks and require a public `OGS_CLIENT_ID` in the environment. |
 
 ### Headless checks on Ubuntu 24.04 (x86-64)
 
