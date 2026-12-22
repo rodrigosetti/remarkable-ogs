@@ -72,6 +72,95 @@ fn locked(s: &mut Session, uncertain: bool) {
 }
 
 #[test]
+fn resume_dismisses_only_outstanding_notices_for_the_confirmed_live_board() {
+    let mut s = account();
+    for notice in [
+        json!({"type":"gameStarted","game_id":42,"id":"start"}),
+        json!({"type":"gameStarted","game_id":51,"id":"other"}),
+        json!({"type":"gameStarted","game_id":42,"id":"gone"}),
+        json!({"type":"delete","id":"gone"}),
+        json!({"type":"challenge","game_id":42,"id":"challenge"}),
+    ] {
+        s.event(event(1, json!(["notification", notice])), 0);
+    }
+    resume(&mut s, &data());
+    assert_eq!(outbound(&mut s)[0], "game/connect");
+    sync(&mut s, 1, data());
+    let Some(Request::Send { frame, .. }) = s.requests.pop() else {
+        panic!("missing start dismissal")
+    };
+    assert_eq!(
+        frame,
+        json!(["notification/delete",{"notification_id":"start"}])
+    );
+    routed(&mut s, 1, Some(42));
+
+    let mut finished = data();
+    finished["phase"] = json!("finished");
+    finished["winner"] = json!(9);
+    finished["outcome"] = json!("Resignation");
+    sync(&mut s, 1, finished);
+    routed(&mut s, 1, None);
+    let ended = json!(["notification",{"type":"gameEnded","game_id":42,"id":"end"}]);
+    s.event(event(1, ended.clone()), 2);
+    assert_eq!(
+        outbound(&mut s),
+        json!(["notification/delete",{"notification_id":"end"}])
+    );
+    s.intent(Intent::Lobby, 3);
+    s.requests.clear();
+    s.event(event(1, ended), 4);
+    assert!(s.requests.is_empty());
+}
+
+#[test]
+fn live_notices_do_not_cross_connections_or_dismiss_correspondence() {
+    let notice = json!(["notification",{"type":"gameStarted","game_id":42,"id":"start"}]);
+    let mut s = account();
+    s.event(event(1, notice.clone()), 0);
+    resume(&mut s, &data());
+    assert_eq!(outbound(&mut s)[0], "game/connect");
+    s.event(Event::Disconnected, 1);
+    s.event(connected(2), 2);
+    assert_eq!(on_connection(&mut s)[0], "game/connect");
+    s.event(event(1, notice.clone()), 3);
+    sync(&mut s, 2, data());
+    routed(&mut s, 2, Some(42));
+
+    let mut s = open(&daily(), 7);
+    s.event(event(1, notice), 0);
+    s.event(
+        event(
+            1,
+            json!(["notification",{"type":"gameEnded","game_id":42,"id":"end"}]),
+        ),
+        1,
+    );
+    assert!(s.requests.is_empty());
+}
+
+#[test]
+fn late_start_notice_does_not_replace_a_pending_move() {
+    let mut s = game();
+    s.intent(Intent::Play { point: 79 }, 0);
+    let command = outbound(&mut s);
+    s.event(
+        event(
+            1,
+            json!(["notification",{"type":"gameStarted","game_id":42,"id":"late"}]),
+        ),
+        1,
+    );
+    assert_eq!(
+        outbound(&mut s),
+        json!(["notification/delete",{"notification_id":"late"}])
+    );
+    s.event(event(1, json!([command[2],null,{"code":"denied"}])), 2);
+    assert_eq!(status(&s)["pending"], false);
+    assert_eq!(status(&s)["canPlay"], true);
+}
+
+#[test]
 fn either_turn_back_preserves_other_rows_and_does_not_play() {
     for player in [7, 9] {
         let mut s = open(&daily(), player);

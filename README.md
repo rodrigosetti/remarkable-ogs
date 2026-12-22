@@ -90,6 +90,8 @@ For **40 minutes + 10 seconds per move**, arrange a custom live Fischer game on 
 
 For Fischer games, the line above the board shows the starting time, per-move increment and bank cap. Each player’s clock shows only the time remaining.
 
+Goban dismisses OGS start and end notifications for the live game you open, including on the result screen. It leaves other games and your email preferences alone. OGS decides whether to send email.
+
 ### Correspondence
 
 Tap **Correspondence** to see current games. **Your turn** and **Needs scoring** come before **Waiting**, with the nearest known deadline first within each group. Rows show your color, board size, move number, rating and remaining time when known. A board thumbnail shows the confirmed position and dots the last stone, unless the last move was a pass. If the current position is unknown, the row stays visible without a thumbnail. Use **Previous** and **Next** to change pages. OGS updates the list as games change; tap **Refresh** to check now, or **Retry** if the list is stale or could not load. A row marked **Use OGS** can’t be opened here; the row explains why, for example a bot or team game, unsupported terms or missing details.
