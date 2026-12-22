@@ -158,6 +158,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | Command | What it runs |
 | --- | --- |
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
+| `make test-release-eligibility` | Exercise the read-only release check with disposable Git histories and a loopback release API. Requires Git and Python 3.11+; no GitHub credentials or network access. |
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |
@@ -201,6 +202,29 @@ make acceptance-correspondence
 `bootstrap` fetches AppLoad at the commit pinned in `scripts/bootstrap.sh` and detects Ubuntu's Qt 6 with `qmake6`. Cargo uses the checked-in `Cargo.lock`; uv installs the pinned WebSocket dependency for correspondence. Allow network access for the first dependency downloads. The checks select Qt's real offscreen platform and software scene graph, use disposable account and settings directories, and do not contact OGS. Board acceptance uses GNU Go on all three sizes; correspondence uses only loopback HTTP and WebSocket peers. See `dist/screenshots/signin.png` and `dist/acceptance-correspondence/result.json` for artifacts.
 
 This exercises the native Qt host, not upstream AppLoad's Linux emulator or the tablet.
+
+### Release eligibility
+
+Run `python3 scripts/release-eligibility.py` with a fresh, full checkout of
+`origin/main` and the repository tags (no stale local refs). The script reads
+the Actions `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_REPOSITORY` and
+`GITHUB_API_URL`. Set `GH_TOKEN` to a token with push access to this repository:
+GitHub omits drafts from the listing for callers without push access. The
+check only makes GET requests.
+
+The script writes `decision`, `reason`, `sha`, `tag` and `draft_id` to stdout
+as JSON and to `GITHUB_OUTPUT` when set. Only `eligible` may authorize
+creating a draft. `recover` identifies one matching draft by ID and is not
+permission to create another. `skip` is a safe no-op; `error` exits nonzero
+when eligibility cannot be established. `sha` is the peeled candidate commit
+when resolved. Historical releases need either a tag protected by an immutable
+release or a full commit pin that agrees with the tag. An untagged draft needs
+a full commit pin; a missing published tag or a mutable tag with only a branch
+target blocks the check. Never resolve a branch target to guess past history.
+
+A draft workflow must serialize writers, refresh refs and rerun eligibility
+immediately before any draft write, checking `sha` against the built commit.
+The check does not create or publish releases.
 
 ### Automated game acceptance
 
