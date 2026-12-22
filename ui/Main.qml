@@ -101,7 +101,7 @@ Rectangle {
                 rank: (side === 1 ? session.blackRank : session.whiteRank) || ''
                 clock: side === 1 ? root.black : root.white
                 hideClock: !!session.untimed && !!session.local
-                system: session.clockSystem || ''; increment: session.increment || ''
+                system: session.clockSystem || ''
                 score: session.score
                 turn: session.turn === side && screen === 'play'; uncertain: !!session.clockUncertain && screen !== 'result'
             }
@@ -132,7 +132,7 @@ Rectangle {
                 rank: (side === 1 ? session.blackRank : session.whiteRank) || ''
                 clock: side === 1 ? root.black : root.white
                 hideClock: !!session.untimed && !!session.local
-                system: session.clockSystem || ''; increment: session.increment || ''
+                system: session.clockSystem || ''
                 score: session.score
                 turn: session.turn === side && screen === 'play'; uncertain: !!session.clockUncertain && screen !== 'result'
             }

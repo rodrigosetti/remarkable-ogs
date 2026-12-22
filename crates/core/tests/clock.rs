@@ -22,7 +22,6 @@ fn face(text: &str, periods: u32, overtime: bool) -> Display {
         text: text.into(),
         periods,
         overtime,
-        increment: None,
         moves_left: None,
     }
 }
@@ -114,7 +113,6 @@ fn fischer_uses_snapshot_banks_and_caps_each_increment_without_overtime() {
     let tc = json!({"system":"fischer","initial_time":14400,"time_increment":10,"max_time":14400});
     let mut clock = Clock::from_wire(&wire, &tc, SERVER, 0).unwrap();
     assert_eq!(clock.display(1, 1000).text, "03:59:59");
-    assert_eq!(clock.display(1, 1000).increment, Some(10));
     clock.played(2, 2000);
     assert_eq!(clock.display(1, 5000).text, "04:00:00");
     clock.played(1, 22000);
@@ -162,7 +160,7 @@ fn daily_fischer_increments_caps_skips_once_and_reanchors_after_sleep() {
         json!({"thinking_time":604800,"skip_bonus":true}),
     );
     let mut c = Clock::from_wire(&wire, &daily(), SERVER, 0).unwrap();
-    assert_eq!(c.display(1, 0).increment, Some(86400));
+    assert_eq!(c.display(1, 0).text, "3d 00h");
     c.played(2, DAY / 2);
     assert_eq!(c.project(1, DAY).total_ms, Some(3 * DAY + DAY / 2));
     c.played(1, DAY);

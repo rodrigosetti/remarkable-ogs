@@ -591,9 +591,8 @@ fn rated_search_plays_negotiated_rules_and_clocks_without_requeueing() {
             .display(2, 0);
         if use_fischer {
             assert!(terms.contains("Fischer 10m + 10s (max 1h)"));
-            assert_eq!(clock.increment, Some(10));
+            assert_eq!(clock.text, "10:00");
         } else {
-            assert_eq!(clock.increment, None);
             assert_eq!(clock.periods, 5);
         }
         assert_eq!(status["canPlay"], true);

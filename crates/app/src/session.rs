@@ -468,9 +468,8 @@ impl Session {
         if matches!(screen, "lobby" | "live" | "correspondence") && !local {
             self.roster.lobby(self.user, &mut status);
         }
-        if let Some(g) = game.filter(|g| g.clock.is_some()) {
+        if game.is_some_and(|g| g.clock.is_some()) {
             status["clockSystem"] = json!(system);
-            status["increment"] = json!(g.increment());
             status["clockUncertain"] =
                 json!(!self.online || self.op() == Some(Operation::Join) || awaiting_turn);
             if let Some((reason, locked)) = playing.and_then(Game::pause) {

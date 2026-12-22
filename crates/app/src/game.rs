@@ -111,10 +111,6 @@ impl Game {
         self.tc["system"].as_str()
     }
 
-    pub fn increment(&self) -> Option<String> {
-        self.tc["time_increment"].as_u64().map(duration)
-    }
-
     // A blocking reason takes precedence over any number of ordinary pauses.
     pub fn pause(&self) -> Option<(&'static str, bool)> {
         use PauseReason::*;

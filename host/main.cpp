@@ -219,12 +219,11 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     require(read("preview") == -1, "cancel after opponent pass");
     notice();
     QVariantMap status{{"kind", "status"}, {"screen", "play"}, {"connection", "Connected"},
-                       {"result", ""}, {"correspondence", true}, {"canBackToGames", true},
+                       {"result", ""}, {"correspondence", false}, {"canBackToGames", false},
                        {"mine", 2}, {"turn", 2}, {"moveNo", 40}, {"local", false}, {"online", true},
                        {"canPlay", true}, {"canAct", true}, {"clockSystem", "fischer"},
-                       {"increment", "1d"}, {"white", "An exceptionally long player name"},
-                       {"black", "Opponent"},
-                       {"terms", "Rated  /  AGA  /  Fischer 3d + 1d (max 7d)  /  H0  /  Komi 7.5"}};
+                       {"white", "An exceptionally long player name"}, {"black", "Opponent"},
+                       {"terms", "Rated  /  Japanese  /  Fischer 10m + 10s (max 1h)  /  H0  /  Komi 6.5"}};
     auto clocks = [&](QString name, QString text, QString detail) {
         const bool canadian = status["clockSystem"] == "canadian";
         const QVariantMap face{{"text", text}, {"overtime", canadian}, {"moves_left", 12}};
@@ -248,9 +247,12 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
         check("clockDigits", (status.value("clockUncertain").toBool() ? "? " : "") + text);
         photo(name);
     };
-    clocks("daily", "2d 14h", "FISCHER\n+1d");
+    clocks("fischer", "09:58", "");
+    status["correspondence"] = status["canBackToGames"] = true;
+    status["terms"] = "Rated  /  AGA  /  Fischer 3d + 1d (max 7d)  /  H0  /  Komi 7.5";
+    clocks("daily", "2d 14h", "");
     status["pause"] = "Vacation";
-    clocks("paused", "2d 14h", "FISCHER\n+1d");
+    clocks("paused", "2d 14h", "");
     status.remove("pause");
     status["clockSystem"] = "canadian";
     status["terms"] = "Unrated  /  Chinese  /  Canadian 3d + 12 stones / 180d  /  H0  /  Komi 7.5";

@@ -20,7 +20,6 @@ pub struct Display {
     pub text: String,
     pub periods: u32,
     pub overtime: bool,
-    pub increment: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moves_left: Option<u32>,
 }
@@ -476,10 +475,6 @@ impl Clock {
             periods: face.periods,
             moves_left: face.moves_left,
             overtime: face.overtime,
-            increment: match self.timing {
-                Timing::Fischer { increment_ms, .. } => Some(increment_ms / 1000),
-                _ => None,
-            },
         }
     }
 

@@ -102,14 +102,12 @@ async def exercise(client):
         if mine and moves[-1] == "..":
             turn += "   /   OPPONENT PASSED"
         header = f"Connected   /   {turn}   /   {len(moves)} moves"
-        detail = "FISCHER\n+1d"
         black, white = "2d 14h", "3d 15h"
         timing = "Fischer 3d + 1d (max 7d)"
         if i == 61:
             white = "3d 04h"
         if i == 63:
             black = white = timing = "Untimed"
-            detail = ""
         if uncertain:
             black, white = "? " + black, "? " + white
             message = "Action unconfirmed. Waiting for the OGS position; nothing will be resent."
@@ -123,8 +121,8 @@ async def exercise(client):
                     "Pass": playable, "Request undo": not submitted}
         await ui("board", ply=len(moves), last=client.point(moves[-1]), stones=client.position(moves),
                  mine=playable, photo=photo, header=header, message=message, controls=controls,
-                 clocks=[[game["players"]["white"]["username"], white, detail],
-                         [LONG_BLACK if i == 61 else "Black [17k]", black, detail]],
+                 clocks=[[game["players"]["white"]["username"], white, ""],
+                         [LONG_BLACK if i == 61 else "Black [17k]", black, ""]],
                  submitted=submitted, uncertain=uncertain,
                  **({"lock": "PLAY LOCKED   /   Paused: System"} if locked else {}))
         positions += 1

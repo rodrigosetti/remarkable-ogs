@@ -88,7 +88,7 @@ When there are no supported live games to resume, **Rated Quick Match** appears.
 
 For **40 minutes + 10 seconds per move**, arrange a custom live Fischer game on a supported board size on OGS and use **Resume**. Quick Match only offers [preset clocks](https://github.com/online-go/online-go.com/blob/main/src/views/Play/SPEED_OPTIONS.ts), not custom starting times.
 
-Fischer clocks show the per-move increment; the game terms include the bank cap.
+For Fischer games, the line above the board shows the starting time, per-move increment and bank cap. Each player’s clock shows only the time remaining.
 
 ### Correspondence
 

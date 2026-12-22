@@ -9,14 +9,15 @@ Item {
     property bool uncertain
     property bool hideClock
     property string system
-    property string increment
     property var clock
     property var score
     property int changes: 0
     height: 112; width: 1308
     Stone { side: panel.side; anchors.verticalCenter: parent.verticalCenter }
     PlayerLabel {
-        x: 96; width: panel.score ? panel.width - x - breakdown.width - 20 : panel.hideClock ? panel.width - x : 480
+        x: 96
+        width: panel.score ? panel.width - x - breakdown.width - 20 : panel.hideClock ? panel.width - x
+              : (detail.text ? detail.x : digits.x) - x - 24
         anchors.verticalCenter: parent.verticalCenter
         font.pixelSize: panel.score ? 39 : 48; font.bold: panel.turn
         player: panel.player; rank: panel.rank
@@ -28,6 +29,7 @@ Item {
         sourceComponent: ScoreLine { score: panel.score; side: panel.side }
     }
     Text {
+        id: detail
         objectName: 'clockDetail'
         visible: !panel.hideClock && !panel.score
         x: 600; width: 220; height: panel.height; verticalAlignment: Text.AlignVCenter
@@ -36,7 +38,6 @@ Item {
         text: {
             const c = panel.clock
             switch (panel.system) {
-            case 'fischer': return 'FISCHER\n+' + panel.increment
             case 'byoyomi': return (c.overtime ? 'BYO-YOMI' : 'MAIN') + '\n' + c.periods + (c.periods === 1 ? ' period' : ' periods')
             case 'canadian': return (c.overtime ? 'CANADIAN' : 'MAIN') + '\n' + c.moves_left + (c.moves_left === 1 ? ' stone' : ' stones')
             case 'simple': return 'PER MOVE'
@@ -46,6 +47,7 @@ Item {
         }
     }
     Text {
+        id: digits
         objectName: 'clockDigits'
         visible: !panel.hideClock && !panel.score
         x: 840; width: panel.width - x; height: panel.height

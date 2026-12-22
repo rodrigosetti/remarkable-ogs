@@ -123,10 +123,7 @@ fn both_colors_can_open_each_clock_but_only_move_on_their_turn() {
             assert_eq!(status["canPlay"], side == 1);
             assert_eq!(face(&s, side)["text"], digits);
             match status["clockSystem"].as_str().unwrap() {
-                "fischer" => {
-                    assert_eq!(status["increment"], "1d");
-                    assert_eq!(s.delay(0), Some(3_599_999));
-                }
+                "fischer" => assert_eq!(s.delay(0), Some(3_599_999)),
                 "byoyomi" => assert_eq!(face(&s, side)["periods"], 3),
                 "canadian" => assert_eq!(face(&s, side)["moves_left"], 4),
                 "none" => assert_eq!(s.delay(0), None),
