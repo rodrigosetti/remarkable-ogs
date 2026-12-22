@@ -437,8 +437,7 @@ impl Row {
                     data["pause_control"]
                         .as_object()
                         .map(|p| p.values().any(|v| v != false && !v.is_null()))
-                })
-                .or_else(|| data["paused_since"].as_i64().map(|n| n > 0)),
+                }),
             deadline: expiration(&data["clock_expiration"])
                 .or_else(|| expiration(&clock["expiration"])),
         }

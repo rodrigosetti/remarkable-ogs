@@ -22,7 +22,7 @@ def roster():
                     players=players, time_control=control, clock=clock, **fields)
 
     games = [
-        game(60, "Cedar", 9, ("aa", "ii"), private=True),
+        game(60, "Cedar", 9, ("aa", "ii"), private=True, paused_since=NOW - 3600000, pauses_left_7=1),
         game(61, "Birch", 9, ("cc", "ga", "hh"), ranked=True, white_hours=75),
         game(62, LONG_NAME, 13, ("aa", "mm", "..", ".."), phase="stone removal", removed="aa"),
         game(63, "Maple", 19, ("dd", "pp"), control=UNTIMED),
@@ -31,6 +31,7 @@ def roster():
         game(69, "Alder"), game(70, "Finished", phase="finished"),
         game(71, "Live", 19, control=fixture["time_control"]),
     ]
+    games[1]["clock"]["paused_since"] = NOW - 3600000
     return {g["game_id"]: g for g in games}
 
 
@@ -90,7 +91,7 @@ async def exercise(client):
         submitted = pending is not None
         moves = pending if submitted else game["moves"]
         mine = len(moves) % 2 == 0
-        turn = "PLAY LOCKED   /   Paused: System" if locked else "YOUR TURN" if mine else "THEIR TURN"
+        turn = "YOUR TURN" if mine else "THEIR TURN"
         if mine and moves[-1] == "..":
             turn += "   /   OPPONENT PASSED"
         header = f"Connected   /   {turn}   /   {len(moves)} moves"
@@ -116,7 +117,8 @@ async def exercise(client):
         await ui("board", ply=len(moves), last=client.point(moves[-1]), stones=client.position(moves),
                  mine=playable, photo=photo, header=header, message=message, controls=controls,
                  clocks=[[game["players"]["white"]["username"], white, detail], ["Black", black, detail]],
-                 submitted=submitted, uncertain=uncertain)
+                 submitted=submitted, uncertain=uncertain,
+                 **({"lock": "PLAY LOCKED   /   Paused: System"} if locked else {}))
         positions += 1
         if submitted:
             await ui("pending")  # actually tap disabled Back while the peer withholds the position
@@ -174,7 +176,7 @@ async def exercise(client):
     # Wait for both account events to render *before* returning the older GET.
     request = await client.exchange(button("Refresh"), fetch=True)
     await show("Loading games…", controls={"Refresh": False})
-    await event("active_game", dict(id=65, move_number=2, player_to_move=7))
+    await event("active_game", dict(id=65, move_number=2, player_to_move=7, paused_since=NOW - 3600000))
     await event("active_game", dict(id=66, phase="finished"))
     await show("5 need attention   /   9 total", controls={"Refresh": False}, absent=["Elm"])
     request.set_result(snapshot(games))
@@ -204,6 +206,7 @@ async def exercise(client):
     games[61]["clock"]["white_time"]["thinking_time"] = 76 * 3600
     await emit(61, "clock", games[61]["clock"])
     await board(61, "waiting")
+    await ui("deny-preview", point=40)
     await button("Resign")
     await ui("inspect", label="Keep playing")
     await back(61)
@@ -212,6 +215,7 @@ async def exercise(client):
     await back(62)
     await open_game(64)
     await board(64, "paused", locked=True)
+    await ui("deny-preview", point=84)
     await back(64)
 
     await open_game(63)

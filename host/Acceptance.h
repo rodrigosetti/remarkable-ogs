@@ -227,7 +227,14 @@ class Acceptance {
         }, "move count, pending state or playable side");
         if (cmd.contains("clocks")) {
             clocks(cmd);
-            control(cmd["header"].toString(), "text");
+            auto *header = control(cmd["header"].toString(), "text");
+            if (cmd.contains("lock")) {
+                auto *lock = control(cmd["lock"].toString(), "text");
+                if (header->property("truncated").toBool() ||
+                    header->y() + header->property("contentHeight").toReal() > lock->y() ||
+                    lock->x() + lock->width() > header->x() + header->width())
+                    throw std::runtime_error("turn or pause reason does not fit in the header");
+            }
             control(cmd["message"].toString(), "text");
             controls(cmd);
         }
@@ -392,6 +399,10 @@ class Acceptance {
                 !!find(root, "label", "Decline undo") == mine || field("canPlay").toBool())
                 throw std::runtime_error("incorrect undo controls");
             save(view.grabWindow(), count == 1 ? "undo" : "undo-pair");
+        } else if (action == "deny-preview") {
+            tap(geometry(expectedSize(cmd)).point(cmd["point"].toInt()));
+            if (root->property("preview").toInt() != -1)
+                throw std::runtime_error("a locked board allowed a preview");
         } else if (action == "move" || action == "preview") {
             const int index = cmd["point"].toInt();
             if (index == -1) {

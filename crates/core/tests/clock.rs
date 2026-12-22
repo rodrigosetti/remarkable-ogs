@@ -271,6 +271,31 @@ fn untimed_needs_neither_banks_nor_timestamp_and_has_no_deadline() {
 }
 
 #[test]
+fn historical_pause_timestamps_without_an_active_pause_leave_the_clock_running() {
+    let timestamp = SERVER - 2000;
+    let mut wire = snapshot();
+    wire["paused_since"] = json!(timestamp);
+    let running = clock(&wire, SERVER, 0);
+    assert_eq!(running.active(), 1);
+    assert!(running.pause_reasons().is_empty());
+    assert_eq!(running.project(1, 1000).left_ms, Some(2));
+
+    let mut game = json!({
+        "clock": snapshot(),
+        "time_control": daily(),
+        "paused_since": timestamp,
+        "pauses_left_17": 1
+    });
+    for control in [Value::Null, json!({}), json!({"weekend":false})] {
+        game["pause_control"] = control;
+        let running = Clock::from_game(&game, SERVER, 0).unwrap();
+        assert_eq!(running.active(), 1);
+        assert!(running.pause_reasons().is_empty());
+        assert!(running.next_ms(0).is_some());
+    }
+}
+
+#[test]
 fn full_and_incremental_pauses_preserve_combined_reasons_until_resume() {
     use PauseReason::*;
     let mut wire = snapshot();
