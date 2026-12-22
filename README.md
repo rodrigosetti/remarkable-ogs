@@ -211,9 +211,16 @@ make acceptance-correspondence
 
 `bootstrap` fetches AppLoad at the commit pinned in `scripts/bootstrap.sh` and detects Ubuntu's Qt 6 with `qmake6`. Cargo uses the checked-in `Cargo.lock`; uv installs the pinned WebSocket dependency for correspondence. Allow network access for the first dependency downloads. The checks select Qt's real offscreen platform and software scene graph, use disposable account and settings directories, and do not contact OGS. Board acceptance uses GNU Go on all three sizes; correspondence uses only loopback HTTP and WebSocket peers. See `dist/screenshots/signin.png` and `dist/acceptance-correspondence/result.json` for artifacts.
 
-This exercises the native Qt host, not upstream AppLoad's Linux emulator or the tablet.
-
-### Release eligibility
+ This exercises the native Qt host, not upstream AppLoad's Linux emulator or the tablet.
+ 
++GitHub Actions runs **Ubuntu checks** on pull requests (including forks) and
++pushes to `main`. It runs the same checks plus `make test-release-eligibility`,
++without OGS configuration or release secrets. A tag workflow can call
++`.github/workflows/checks.yml` from the same revision without passing inputs
++or inheriting secrets; the checks use the calling event's SHA and never create
++a release.
++
+ ### Release eligibility
 
 Run `python3 scripts/release-eligibility.py` with a fresh, full checkout of
 `origin/main` and the repository tags (no stale local refs). The script reads

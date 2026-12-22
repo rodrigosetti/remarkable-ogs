@@ -1,0 +1,93 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goban-checks-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ubuntu:
+    name: Ubuntu checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.work/cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.work/rustup
+      UV_CACHE_DIR: ${{ github.workspace }}/.work/uv-cache
+    steps:
+      - name: Check out event revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install Ubuntu dependencies
+        run: bash scripts/setup-ubuntu.sh
+
+      - name: Install Rust and uv
+        run: |
+          mkdir -p .work
+          curl -fsSLo .work/rustup-init.sh https://sh.rustup.rs
+          sh .work/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.100.0
+          curl -fsSLo .work/uv-install.sh https://astral.sh/uv/0.13.5/install.sh
+          UV_UNMANAGED_INSTALL="$PWD/.work/bin" sh .work/uv-install.sh
+          printf '%s\n' /usr/games "$CARGO_HOME/bin" "$PWD/.work/bin" >> "$GITHUB_PATH"
+
+      - name: Restore Cargo crate downloads
+        id: cargo-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .work/cargo/registry/cache
+          key: goban-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Bootstrap AppLoad and Qt
+        run: make bootstrap
+
+      - name: Test Goban
+        id: test
+        run: make test
+
+      - name: Board acceptance
+        id: board
+        run: make acceptance-board
+
+      - name: Correspondence acceptance
+        id: correspondence
+        run: make acceptance-correspondence
+
+      - name: Test release eligibility
+        id: eligibility
+        run: make test-release-eligibility
+
+      - name: Save Cargo crate downloads from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .work/cargo/registry/cache
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - name: Summarize failed run
+        if: failure()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          Ubuntu checks failed. See the first failed step for its log.
+
+          | Command | Outcome |
+          | --- | --- |
+          | `make test` | ${{ steps.test.outcome }} |
+          | `make acceptance-board` | ${{ steps.board.outcome }} |
+          | `make acceptance-correspondence` | ${{ steps.correspondence.outcome }} |
+          | `make test-release-eligibility` | ${{ steps.eligibility.outcome }} |
+          EOF
