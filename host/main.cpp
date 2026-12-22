@@ -91,11 +91,10 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     };
     require(QTest::qWaitFor(
                 [&] {
-                    return mode == "signin" ? root->property("session")
-                                                      .value<QJSValue>()
-                                                      .property("connection")
-                                                      .toString() == "Not signed in"
-                                            : screen() == "play";
+                    if (mode != "signin")
+                        return screen() == "play";
+                    const auto session = root->property("session").value<QJSValue>();
+                    return screen() == "signin" && !session.property("busy").toBool();
                 },
                 5000),
             "waiting for backend initialization");

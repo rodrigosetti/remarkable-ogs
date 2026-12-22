@@ -198,8 +198,7 @@ pub struct Session {
     login: bool,
     signing_in: bool,
     leaving: bool,
-    phone: bool,
-    saved: bool,
+    login_options: goban_ogs::LoginOptions,
     pairing: Option<Value>,
     roster: roster::Roster,
     subscription: Option<Subscription>,
@@ -218,8 +217,8 @@ impl Session {
     }
 
     pub fn with_settings(local: bool, settings: Settings) -> Self {
-        let (phone, saved) = if local {
-            (false, false)
+        let login_options = if local {
+            Default::default()
         } else {
             goban_ogs::login_options()
         };
@@ -239,8 +238,7 @@ impl Session {
             login: !local,
             signing_in: false,
             leaving: false,
-            phone,
-            saved,
+            login_options,
             pairing: None,
             roster: roster::Roster::default(),
             subscription: None,
@@ -354,7 +352,7 @@ impl Session {
         } else if self.local {
             "Practice · offline".to_string()
         } else if self.login {
-            "Not signed in".to_string()
+            String::new()
         } else {
             "Connected".to_string()
         };
@@ -387,7 +385,7 @@ impl Session {
         } else if self.leaving && offline.is_none() {
             "Disconnecting from OGS…"
         } else if self.signing_in {
-            if self.phone {
+            if self.login_options.phone {
                 "Connecting to OGS…"
             } else {
                 "Complete sign-in in your browser."
@@ -443,7 +441,7 @@ impl Session {
             "host":settings.map_or_else(String::new, |s|s.address.ip().to_string()),
             "port":settings.map_or(19190, |s|s.address.port()),
             "options":(screen == "remote").then(|| settings.map(|s|s.options).unwrap_or_default()),
-            "phone":self.phone,"saved":self.saved,"pairing":self.pairing,"leaving":self.leaving,
+            "phone":self.login_options.phone,"saved":self.login_options.saved,"pairing":self.pairing,"leaving":self.leaving,
             "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join))
                 || (game.is_none() && self.subscription.is_some()),"user":self.name,"userRank":self.rank.label(),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
@@ -463,6 +461,9 @@ impl Session {
             status["uncertain"] = json!(uncertain);
             status["canBackToGames"] = json!(self.can_back());
             status["syncFailed"] = json!(sub.failed);
+        }
+        if screen == "signin" {
+            status["savedName"] = json!(self.login_options.username);
         }
         if matches!(screen, "lobby" | "live" | "correspondence") && !local {
             self.roster.lobby(self.user, &mut status);
@@ -621,7 +622,7 @@ impl Session {
                     self.pairing = None;
                     self.requests.push(Request::CancelLogin);
                 }
-                Forget if self.saved && !self.signing_in && !self.leaving => {
+                Forget if self.login_options.saved && !self.signing_in && !self.leaving => {
                     self.signing_in = true;
                     self.requests.push(Request::Forget);
                 }
@@ -961,7 +962,7 @@ impl Session {
         if self.leaving {
             if matches!(event, Event::LoginRequired(_)) {
                 self.leaving = false;
-                (self.phone, self.saved) = goban_ogs::login_options();
+                self.login_options = goban_ogs::login_options();
                 if self.offline.is_none() {
                     self.status();
                 }
@@ -1021,7 +1022,7 @@ impl Session {
                 self.login = true;
                 self.signing_in = false;
                 self.pairing = None;
-                (self.phone, self.saved) = goban_ogs::login_options();
+                self.login_options = goban_ogs::login_options();
                 self.note = note;
             }
             Event::Disconnected => self.lost(),

@@ -12,6 +12,10 @@ Rectangle {
     Text {
         anchors.centerIn: parent
         text: button.label
+        textFormat: Text.PlainText
+        width: button.width - 16
+        horizontalAlignment: Text.AlignHCenter
+        maximumLineCount: 1; elide: Text.ElideRight
         font.pixelSize: 38; font.bold: button.enabled
         color: button.filled ? 'white' : 'black'
     }

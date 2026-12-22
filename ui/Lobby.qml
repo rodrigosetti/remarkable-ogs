@@ -60,24 +60,27 @@ Item {
         PlayerLabel {
             visible: session.screen !== 'offline'
             width: parent.width; font.pixelSize: 45
-            player: session.screen === 'signin' ? 'Online-Go.com' : session.local ? 'Offline practice' : 'Signed in as ' + session.user
+            player: session.screen === 'signin' ? 'online-go.com' : session.local ? 'Offline practice' : 'Signed in as ' + session.user
             rank: session.screen === 'signin' || session.local ? '' : session.userRank || ''
         }
         Text {
             visible: session.screen !== 'offline' && text.length > 0
             width: parent.width; font.pixelSize: 36; wrapMode: Text.Wrap; textFormat: Text.PlainText
             maximumLineCount: 4; elide: Text.ElideRight
-            text: session.connection + (session.note ? '  ·  ' + session.note : '')
+            text: session.connection && session.note ? session.connection + '  ·  ' + session.note
+                                                     : session.connection || session.note || ''
         }
         Action {
+            objectName: 'signIn'
             visible: session.screen === 'signin'; width: parent.width; height: 130; primary: true
-            label: session.saved ? 'Continue with saved account' : session.phone ? 'Pair with phone' : 'Sign in with OGS'
+            label: session.savedName ? 'Sign in as ' + session.savedName
+                 : session.saved ? 'Sign in with saved account' : session.phone ? 'Pair with phone' : 'Sign in with OGS'
             enabled: !session.busy && !session.leaving; onClicked: lobby.action({action:'login'})
         }
         Text {
             visible: session.screen === 'signin' && !!session.phone
             width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 36
-            text: session.saved ? 'Your account is saved on this device. If OGS authorization expires, pair again.'
+            text: session.saved ? 'No phone needed unless OGS asks you to pair again.'
                                 : 'Use your phone on the same trusted Wi-Fi to sign in. Goban will remember your account on this device.'
         }
         Action {

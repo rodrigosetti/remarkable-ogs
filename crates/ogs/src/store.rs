@@ -30,6 +30,10 @@ impl Store {
         self.0.join("refresh-token")
     }
 
+    fn username_path(&self) -> PathBuf {
+        self.0.join("username")
+    }
+
     fn check_directory(&self) -> io::Result<()> {
         let dir = fs::symlink_metadata(&self.0)?;
         if !dir.is_dir() || dir.mode() & 0o077 != 0 {
@@ -43,11 +47,18 @@ impl Store {
     }
 
     pub(crate) fn load(&self) -> io::Result<Option<String>> {
+        self.read(self.path())
+    }
+
+    pub(crate) fn username(&self) -> Option<String> {
+        self.read(self.username_path()).ok().flatten()
+    }
+
+    fn read(&self, path: PathBuf) -> io::Result<Option<String>> {
         match self.check_directory() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             result => result?,
         }
-        let path = self.path();
         let meta = match path.symlink_metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             result => result?,
@@ -63,18 +74,33 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => self.check_directory()?,
             result => result?,
         }
+        if !self.exists() {
+            // A new pairing must never inherit a previous account's label.
+            self.remove(self.username_path())?;
+        }
+        self.write(self.path(), token)
+    }
+
+    pub(crate) fn remember_username(&self, username: &str) {
+        if self.username().as_deref() != Some(username) && self.check_directory().is_ok() {
+            // A missing display hint must not interrupt a working session.
+            let _ = self.write(self.username_path(), username);
+        }
+    }
+
+    fn write(&self, path: PathBuf, value: &str) -> io::Result<()> {
         let temp = self
             .0
-            .join(format!(".refresh-{:016x}", rand::random::<u64>()));
+            .join(format!(".account-{:016x}", rand::random::<u64>()));
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&temp)?;
         let result = (|| {
-            file.write_all(token.as_bytes())?;
+            file.write_all(value.as_bytes())?;
             file.sync_all()?;
-            fs::rename(&temp, self.path())
+            fs::rename(&temp, path)
         })();
         if result.is_err() {
             let _ = fs::remove_file(temp);
@@ -83,10 +109,12 @@ impl Store {
     }
 
     pub(crate) fn forget(&self) -> io::Result<()> {
-        match self
-            .check_directory()
-            .and_then(|_| fs::remove_file(self.path()))
-        {
+        self.remove(self.path())?;
+        self.remove(self.username_path())
+    }
+
+    fn remove(&self, path: PathBuf) -> io::Result<()> {
+        match self.check_directory().and_then(|_| fs::remove_file(path)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         }
@@ -105,12 +133,28 @@ mod tests {
         store.save("first").unwrap();
         assert_eq!(fs::metadata(&store.0).unwrap().mode() & 0o777, 0o700);
         assert_eq!(fs::metadata(store.path()).unwrap().mode() & 0o777, 0o600);
+        assert!(store.username().is_none());
+        store.remember_username("Alice");
+        assert_eq!(
+            fs::metadata(store.username_path()).unwrap().mode() & 0o777,
+            0o600
+        );
         let reopened = Store(store.0.clone());
         assert_eq!(reopened.load().unwrap().as_deref(), Some("first"));
+        assert_eq!(reopened.username().as_deref(), Some("Alice"));
         reopened.save("second").unwrap();
         assert_eq!(store.load().unwrap().as_deref(), Some("second"));
+        assert_eq!(store.username().as_deref(), Some("Alice"));
+        reopened.remember_username("Renamed");
+        assert_eq!(store.username().as_deref(), Some("Renamed"));
         reopened.forget().unwrap();
         assert!(store.load().unwrap().is_none());
+        assert!(!store.username_path().exists());
+        symlink(store.path(), store.username_path()).unwrap();
+        assert!(store.username().is_none());
+        store.save("third").unwrap();
+        assert!(store.username().is_none());
+        store.forget().unwrap();
         symlink("missing", store.path()).unwrap();
         assert!(store.load().is_err());
         store.forget().unwrap();

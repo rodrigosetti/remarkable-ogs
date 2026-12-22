@@ -63,13 +63,25 @@ pub enum Event {
     LoginRequired(String),
 }
 
+#[derive(Default)]
+pub struct LoginOptions {
+    pub phone: bool,
+    pub saved: bool,
+    pub username: Option<String>,
+}
+
 /// Tablet sign-in is always explicit, including renewal on a new launch.
-pub fn login_options() -> (bool, bool) {
+pub fn login_options() -> LoginOptions {
     let phone = store::tablet();
-    (
+    let account = phone
+        .then(store::Store::local)
+        .and_then(Result::ok)
+        .filter(store::Store::exists);
+    LoginOptions {
         phone,
-        phone && store::Store::local().is_ok_and(|s| s.exists()),
-    )
+        saved: account.is_some(),
+        username: account.and_then(|store| store.username()),
+    }
 }
 
 // Only static, locally authored messages cross the login/UI boundary. No
@@ -110,6 +122,9 @@ async fn play(
             let socket = socket::connect(failures).await?;
             let connection = Connection::open(socket, &jwt, id, rank).await?;
             drop(jwt);
+            if let Some(store) = &session.store {
+                store.remember_username(&connection.username);
+            }
             refreshed = false;
             disconnected = false;
             *generation += 1;

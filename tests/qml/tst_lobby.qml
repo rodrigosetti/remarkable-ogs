@@ -15,6 +15,20 @@ Item {
         when: windowShown
         function init() { requests.clear() }
 
+        function test_savedAccountSignIn() {
+            const launch = {screen:'signin',local:false,online:false,connection:'',note:'',busy:false,phone:true,saved:true}
+            lobby.session = launch
+            waitForRendering(lobby)
+            const signIn = findChild(lobby, 'signIn')
+            compare(signIn.label, 'Sign in with saved account')
+            lobby.session = Object.assign({}, launch, {savedName:'Alice'})
+            compare(signIn.label, 'Sign in as Alice')
+            mouseClick(signIn)
+            compare(requests.signalArguments[0][0], {action:'login'})
+            lobby.session = Object.assign({}, launch, {saved:false, note:'Saved account removed from this device.'})
+            compare(signIn.label, 'Pair with phone')
+        }
+
         function test_offlineLevelLimitsAndRetry() {
             const saved = {screen:'offline',local:false,online:false,connection:'Offline',note:'',busy:false,level:0,size:19}
             lobby.session = saved

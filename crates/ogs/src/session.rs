@@ -77,7 +77,7 @@ pub(super) struct Session {
     http: Client,
     tokens: MemoryTokens,
     player: Option<u64>,
-    store: Option<Store>,
+    pub(super) store: Option<Store>,
 }
 
 pub(super) fn checked(result: reqwest::Result<Response>) -> Result<Response, Failure> {

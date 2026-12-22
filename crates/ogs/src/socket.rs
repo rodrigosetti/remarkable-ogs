@@ -93,7 +93,7 @@ pub enum SocketExit {
 pub(super) struct Connection {
     socket: Socket,
     id: u64,
-    username: String,
+    pub(super) username: String,
     rank: PlayerRank,
     early: Vec<Value>,
 }
