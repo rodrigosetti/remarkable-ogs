@@ -625,7 +625,7 @@ async def scenario(directory, size, record, settings, saved=None, preference=Non
         for player in (7,) if daily else PLAYERS:
             device = await stack.enter_async_context(process(
                 ".work/host/goban-host", "acceptance", ".work/acceptance",
-                GOBAN_TEST_DIR=str(directory), GOBAN_TEST_PLAYER=str(player), GOBAN_PAIRING="0",
+                GOBAN_TEST_DIR=str(directory), GOBAN_TEST_PLAYER=str(player),
                 GOBAN_TEST_SCENARIO="correspondence" if daily else "live",
                 GOBAN_TEST_NOW=str(NOW) if daily else "",
                 GOBAN_OFFLINE_DIR=str(settings / str(player)),

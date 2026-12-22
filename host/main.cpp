@@ -100,7 +100,13 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
             "waiting for backend initialization");
     settle(120);
     if (mode == "signin") {
+        const auto session = root->property("session").value<QJSValue>();
+        require(screen() == "signin" && !session.property("busy").toBool() &&
+                    !session.property("online").toBool() && !session.property("saved").toBool() &&
+                    session.property("user").toString().isEmpty(),
+                "idle sign-in without an account");
         photo("signin");
+        qInfo("UI passed: idle sign-in without an account");
         return;
     }
     const int paints = read("paints"), changes = read("clockChanges"), stones = read("stoneChanges");
@@ -113,14 +119,14 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
         const auto ticks = mach_absolute_time() - start;
         report("Qt host", host, usage(getpid()), ticks);
         report("Rust backend", backend, usage(child.processId()), ticks);
-#else
-        Q_UNUSED(child);
-        settle(5000);
-#endif
         qInfo("5s real time: %d clock changes, %d paints", read("clockChanges") - changes,
               read("paints") - paints);
         require(read("paints") == paints && read("clockChanges") > changes, "idle rendering");
         return;
+#else
+        Q_UNUSED(child);
+        qFatal("Goban: profiling requires macOS");
+#endif
     }
     photo("midgame");
     send({{"action", "advance"}, {"ms", 120000}});
@@ -334,12 +340,21 @@ int main(int argc, char **argv) {
     env.insert("GOBAN_HOST", "1");
     const bool localGame = mode == "offline-acceptance" || mode == "remote-acceptance";
     const bool acceptance = mode == "acceptance" || localGame;
+    const bool test = mode == "probe" || mode == "profile" || mode == "signin" || acceptance;
+    if (test) {
+        const auto home = tmp.filePath("home");
+        require(QDir().mkpath(home), "private test home");
+        env.insert("HOME", home);
+        env.remove("OGS_CLIENT_ID");
+        // Acceptance drivers supply their own directories to test saved settings across launches.
+        if (!acceptance)
+            env.remove("GOBAN_OFFLINE_DIR");
+    }
     env.insert("GOBAN_MODE", mode == "signin" || localGame ? "live" : mode == "profile" ? "dev" : mode);
     child.setProcessEnvironment(env);
     child.setProcessChannelMode(QProcess::ForwardedChannels);
     child.start(appDir + "/backend/entry", {endpoint->server.fullServerName()});
     require(child.waitForStarted(), "launch backend");
-    const bool test = mode == "probe" || mode == "profile" || mode == "signin" || acceptance;
     QObject::connect(&child, &QProcess::finished, &app, [] { QCoreApplication::exit(1); });
     QObject::connect(view.rootObject(), SIGNAL(close()), &view, SLOT(close()));
     view.setTitle("Goban");

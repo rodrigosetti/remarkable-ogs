@@ -48,7 +48,9 @@ acceptance-remote: build
 
 screenshots: build
 	@bash scripts/host.sh probe
-profile: screenshots
+profile:
+	@[[ $$(uname -s) = Darwin ]] || { echo 'Profiling requires macOS' >&2; exit 1; }
+	@$(MAKE) screenshots
 	@bash scripts/host.sh profile
 package-rm2:
 	@bash scripts/package.sh

@@ -166,11 +166,41 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make acceptance` | Run the correspondence check, then play full 9×9, 13×13 and 19×19 games between two offscreen Qt clients with GNU Go choosing both sides. Before the 19×19 resume, switch one client from offline 9×9 to remote GTP 13×13 and back to offline 9×9 without restarting. No traffic to OGS. |
 | `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
 | `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `confirm-pass.png`, `scoring.png`. |
-| `make profile` | Same 120-second simulation, then a five-second real-time offline sample with a running clock. |
+| `make profile` | macOS only: same 120-second simulation, then a five-second real-time offline sample with a running clock. |
 | `make example` | Upstream Rust example, button to reply and exit. |
 | `make emulator` | Stage and launch the native practice package in upstream AppLoad. `GOBAN_SMOKE=1 make emulator` drives pass → scoring → unload offscreen. |
 | `make linux-smoke` | Docker Linux builds the example and Goban; runs both inside AppLoad without external networking. Requires Docker with BuildKit. |
 | `make package-rm2` | Cross-build, load and verify the resource entry on the host, inspect the ELF and archive `dist/rm2/goban/` to `dist/rm2/goban.tar.gz`. |
+
+### Headless checks on Ubuntu 24.04 (x86-64)
+
+Run from a fresh checkout, with Ubuntu's `universe` apt component enabled. The same setup works in a local Linux shell or an `ubuntu-24.04` Actions job. No display server, `.env` file or OGS account is needed.
+
+```sh
+bash scripts/setup-ubuntu.sh
+# GNU Go installs into /usr/games, which may not be on a CI shell's PATH.
+export PATH="/usr/games:$PATH"
+
+# Fresh tool installations, kept in the checkout. Skip installers if already available.
+mkdir -p .work
+export CARGO_HOME="$PWD/.work/cargo" RUSTUP_HOME="$PWD/.work/rustup"
+curl -fsSLo .work/rustup-init.sh https://sh.rustup.rs
+sh .work/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.100.0
+curl -fsSLo .work/uv-install.sh https://astral.sh/uv/0.13.5/install.sh
+UV_UNMANAGED_INSTALL="$PWD/.work/bin" sh .work/uv-install.sh
+export PATH="$CARGO_HOME/bin:$PWD/.work/bin:$PATH"
+export UV_CACHE_DIR="$PWD/.work/uv-cache"
+
+unset DISPLAY WAYLAND_DISPLAY OGS_CLIENT_ID
+make bootstrap
+make test
+make acceptance-board
+make acceptance-correspondence
+```
+
+`bootstrap` fetches AppLoad at the commit pinned in `scripts/bootstrap.sh` and detects Ubuntu's Qt 6 with `qmake6`. Cargo uses the checked-in `Cargo.lock`; uv installs the pinned WebSocket dependency for correspondence. Allow network access for the first dependency downloads. The checks select Qt's real offscreen platform and software scene graph, use disposable account and settings directories, and do not contact OGS. Board acceptance uses GNU Go on all three sizes; correspondence uses only loopback HTTP and WebSocket peers. See `dist/screenshots/signin.png` and `dist/acceptance-correspondence/result.json` for artifacts.
+
+This exercises the native Qt host, not upstream AppLoad's Linux emulator or the tablet.
 
 ### Automated game acceptance
 

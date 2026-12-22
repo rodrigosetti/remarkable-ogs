@@ -15,6 +15,15 @@ Item {
         when: windowShown
         function init() { requests.clear() }
 
+        function sizeButton(selector, label) {
+            for (let i = 0; i < selector.children.length; ++i) {
+                const item = selector.children[i]
+                if (item.label === label)
+                    return item
+            }
+            fail('No size button labelled ' + label)
+        }
+
         function test_savedAccountSignIn() {
             const launch = {screen:'signin',local:false,online:false,connection:'',note:'',busy:false,phone:true,saved:true}
             lobby.session = launch
@@ -43,7 +52,7 @@ Item {
             compare(level.text, '10')
             mouseClick(findChild(lobby, 'chooseWhite'))
             const selector = findChild(lobby, 'offlineBoardSize')
-            const small = selector.children.filter(item => item.label === '9×9')[0]
+            const small = sizeButton(selector, '9×9')
             mouseClick(small)
             const start = findChild(lobby, 'startOffline')
             mouseClick(start)
@@ -70,7 +79,7 @@ Item {
             const rank = findChild(lobby, 'remoteRank')
             const selector = findChild(lobby, 'remoteBoardSize')
             compare(selector.selected, 13)
-            const small = selector.children.filter(item => item.label === '9×9')[0]
+            const small = sizeButton(selector, '9×9')
             mouseClick(down)
             verify(!down.enabled)
             for (let i = 0; i < 19; ++i) mouseClick(up)
@@ -98,7 +107,7 @@ Item {
             verify(error.mapToItem(lobby, error.width, error.height).y <= lobby.height)
             mouseClick(start)
             compare(requests.signalArguments[1][0], requests.signalArguments[0][0])
-            mouseClick(selector.children.filter(item => item.label === '19×19')[0])
+            mouseClick(sizeButton(selector, '19×19'))
             mouseClick(start)
             compare(requests.signalArguments[2][0].size, 19)
         }
@@ -209,8 +218,8 @@ Item {
             const selector = findChild(lobby, 'matchBoardSize')
             compare(selector.selected, 13)
             compare(requests.count, 0)
-            mouseClick(selector.children.filter(item => item.label === '19×19')[0])
-            mouseClick(selector.children.filter(item => item.label === row.tag)[0])
+            mouseClick(sizeButton(selector, '19×19'))
+            mouseClick(sizeButton(selector, row.tag))
             compare(selector.selected, row.size)
             compare(requests.count, 0)
             const terms = findChild(lobby, 'matchTerms')
@@ -236,7 +245,7 @@ Item {
             lobby.session = Object.assign({}, saved, {screen:'queue', searchSizes:[row.size]})
             tryVerify(() => !findChild(lobby, 'findRated'))
             const cancel = findChild(lobby, 'cancelSearch')
-            verify(waitForPolish(cancel.parent))
+            verify(waitForRendering(cancel))
             mouseClick(cancel)
             compare(requests.count, 2)
             compare(requests.signalArguments[1][0], {action:'cancel'})

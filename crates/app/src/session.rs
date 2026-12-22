@@ -211,6 +211,15 @@ pub struct Session {
     anchor: Option<(i64, u64)>,
 }
 
+fn login_options() -> goban_ogs::LoginOptions {
+    // The loopback worker has no phone pairing or saved accounts.
+    if cfg!(feature = "acceptance") {
+        Default::default()
+    } else {
+        goban_ogs::login_options()
+    }
+}
+
 impl Session {
     pub fn new(local: bool) -> Self {
         Self::with_settings(local, Settings::new())
@@ -220,7 +229,7 @@ impl Session {
         let login_options = if local {
             Default::default()
         } else {
-            goban_ogs::login_options()
+            login_options()
         };
         Self {
             ui: vec![],
@@ -961,7 +970,7 @@ impl Session {
         if self.leaving {
             if matches!(event, Event::LoginRequired(_)) {
                 self.leaving = false;
-                self.login_options = goban_ogs::login_options();
+                self.login_options = login_options();
                 if self.offline.is_none() {
                     self.status();
                 }
@@ -1021,7 +1030,7 @@ impl Session {
                 self.login = true;
                 self.signing_in = false;
                 self.pairing = None;
-                self.login_options = goban_ogs::login_options();
+                self.login_options = login_options();
                 self.note = note;
             }
             Event::Disconnected => self.lost(),
