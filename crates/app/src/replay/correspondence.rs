@@ -153,6 +153,26 @@ fn both_colors_can_open_each_clock_but_only_move_on_their_turn() {
 }
 
 #[test]
+fn historical_pause_metadata_does_not_lock_either_turn() {
+    let mut d = daily();
+    d["paused_since"] = json!(3_600_000);
+    d["pauses_left_7"] = json!(1);
+    for (id, playable) in [(7, true), (9, false)] {
+        let mut s = open(&d, id);
+        assert_eq!(s.ui.last().unwrap()["canPlay"], playable);
+        assert!(s.ui.last().unwrap()["pause"].is_null());
+        assert!(s.delay(0).is_some());
+
+        let mut clock = d["clock"].clone();
+        clock["paused_since"] = d["paused_since"].clone();
+        frame(&mut s, "clock", &clock, 1);
+        assert_eq!(s.ui.last().unwrap()["canPlay"], playable);
+        assert!(s.ui.last().unwrap()["pause"].is_null());
+        assert!(s.requests.is_empty());
+    }
+}
+
+#[test]
 fn frozen_banks_do_not_grant_or_revoke_turns_and_resume_replaces_all_reasons() {
     for (control, reason, locked) in [
         (json!({"weekend":true}), "Weekend", false),

@@ -73,18 +73,27 @@ Rectangle {
                 onClicked: root.send({action:'backtogames'})
             }
             Text {
-                objectName: 'gameHeader'
+                id: gameHeader; objectName: 'gameHeader'
                 x: 48; height: back.visible ? 84 : 64; width: back.visible ? 976 : 1308
-                verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 32; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
+                verticalAlignment: lockStatus.visible ? Text.AlignTop : Text.AlignVCenter
+                font.pixelSize: lockStatus.visible && !back.visible ? 26 : 32
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
                 font.bold: true; color: 'white'; textFormat: Text.PlainText; elide: Text.ElideRight
                 text: session.connection + '   /   ' + (screen === 'scoring' ? 'SCORING' : screen === 'result' ? 'RESULT' :
-                      (session.playLocked ? 'PLAY LOCKED' : session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) +
+                      (session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) +
                       (screen === 'play' && session.opponentPassed ? '   /   OPPONENT PASSED' : '') +
-                      (session.pause ? '   /   Paused: ' + session.pause : '') + '   /   ' +
+                      (session.pause && !lockStatus.visible ? '   /   Paused: ' + session.pause : '') + '   /   ' +
                       (session.handicapLeft ? 'Handicap stones left: ' + session.handicapLeft :
                        session.moveNo === 1 ? '1 move' : session.moveNo + ' moves') +
                       (session.score && !session.local && !session.score.official ? '   /   ESTIMATED COUNT' : '')
+            }
+            Text {
+                id: lockStatus
+                visible: screen === 'play' && !!session.playLocked
+                x: gameHeader.x; y: gameHeader.height / 2; height: gameHeader.height / 2
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: 26; font.bold: true; color: 'white'; textFormat: Text.PlainText
+                text: visible ? 'PLAY LOCKED   /   Paused: ' + session.pause : ''
             }
             PlayerClock {
                 id: topClock; x: 48; y: back.visible ? 81 : 66

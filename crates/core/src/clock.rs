@@ -279,19 +279,19 @@ impl Pause {
         if clock["stone_removal_mode"] == true && !reasons.contains(&PauseReason::StoneRemoval) {
             reasons.push(PauseReason::StoneRemoval);
         }
-        let since = update["paused_since"]
-            .as_i64()
-            .or_else(|| clock["paused_since"].as_i64())
-            .or_else(|| game["paused_since"].as_i64())
-            .filter(|&t| t > 0);
         if reasons.is_empty() {
-            // Explicit resume wins over stale timestamps and old controls.
-            if !paused.unwrap_or(control.is_null() && since.is_some()) {
+            // OGS can retain paused_since after resuming; it only dates a current pause.
+            if paused != Some(true) {
                 return Ok(None);
             }
             reasons.push(PauseReason::Unknown);
         }
-        let mut since = since.filter(|_| paused != Some(false)).unwrap_or(server_ms);
+        let mut since = update["paused_since"]
+            .as_i64()
+            .or_else(|| clock["paused_since"].as_i64())
+            .or_else(|| game["paused_since"].as_i64())
+            .filter(|&t| t > 0 && paused != Some(false))
+            .unwrap_or(server_ms);
         if server_ms >= 1_000_000_000_000 && (1_000_000_000..10_000_000_000).contains(&since) {
             since *= 1000; // legacy Unix seconds
         }

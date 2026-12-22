@@ -24,7 +24,7 @@ def roster():
                     players=players, time_control=control, clock=clock, **fields)
 
     games = [
-        game(60, "Cedar", 9, ("aa", "ii"), private=True),
+        game(60, "Cedar", 9, ("aa", "ii"), private=True, paused_since=NOW - 3600000, pauses_left_7=1),
         game(61, "Birch [1d]", 9, ("cc", "ga", "hh"), ranked=True, white_hours=75),
         game(62, LONG_NAME, 13, ("aa", "mm", "..", ".."), phase="stone removal", removed="aa"),
         game(63, "Maple", 19, ("dd", "pp"), control=UNTIMED),
@@ -34,6 +34,7 @@ def roster():
         game(71, "Live", 19, control=fixture["time_control"]),
     ]
     games = {g["game_id"]: g for g in games}
+    games[61]["clock"]["paused_since"] = NOW - 3600000
     games[61]["players"]["black"].update(username=LONG_NAME, rank=13)
     for number in (61, 62, 71):
         games[number]["players"]["white"]["rank"] = 30
@@ -97,7 +98,7 @@ async def exercise(client):
         submitted = pending is not None
         moves = pending if submitted else game["moves"]
         mine = len(moves) % 2 == 0
-        turn = "PLAY LOCKED   /   Paused: System" if locked else "YOUR TURN" if mine else "THEIR TURN"
+        turn = "YOUR TURN" if mine else "THEIR TURN"
         if mine and moves[-1] == "..":
             turn += "   /   OPPONENT PASSED"
         header = f"Connected   /   {turn}   /   {len(moves)} moves"
@@ -124,7 +125,8 @@ async def exercise(client):
                  mine=playable, photo=photo, header=header, message=message, controls=controls,
                  clocks=[[game["players"]["white"]["username"], white, detail],
                          [LONG_BLACK if i == 61 else "Black [17k]", black, detail]],
-                 submitted=submitted, uncertain=uncertain)
+                 submitted=submitted, uncertain=uncertain,
+                 **({"lock": "PLAY LOCKED   /   Paused: System"} if locked else {}))
         positions += 1
         if submitted:
             await ui("pending")  # actually tap disabled Back while the peer withholds the position
@@ -153,8 +155,8 @@ async def exercise(client):
     await refresh("Refresh", None)
     await ui("inspect", label="Retry", photo="error")
     await refresh("Retry", snapshot(games))
-    await show("4 need attention   /   10 total", absent=["Live", "Finished"])
-    await row(0, "Cedar", "Your turn", "Black   ·   9×9   ·   Move 2   ·   Unrated", "2d 13h", "Open")
+    await show("4 need attention   /   10 total", absent=["Live [1d]", "Finished", "Open", "Resume"])
+    await row(0, "Cedar", "Your turn", "Black   ·   9×9   ·   Move 2   ·   Unrated", "2d 13h")
     await row(1, LONG_WHITE, "Needs scoring")
     await row(2, "Maple", "Untimed")
     await row(3, "Aspen", "Paused")
@@ -163,7 +165,8 @@ async def exercise(client):
     await button("Next")
     await row(0, "Ash", "Unsupported board size · Use OGS", enabled=False)
     await row(1, "Alder", "Waiting")
-    await show("Page 2 of 2", controls={"Previous": True, "Next": False}, photo="more", absent=["Live", "Finished"])
+    await show("Page 2 of 2", controls={"Previous": True, "Next": False}, photo="more",
+               absent=["Live [1d]", "Finished", "Open", "Resume"])
     await button("Previous")
     await show("Page 1 of 2")
     await refresh("Refresh", None)
@@ -182,7 +185,8 @@ async def exercise(client):
     # Wait for both account events to render *before* returning the older GET.
     request = await client.exchange(button("Refresh"), fetch=True)
     await show("Loading games…", controls={"Refresh": False})
-    await event("active_game", dict(id=65, move_number=2, player_to_move=7, white=dict(id=9, rank=29)))
+    await event("active_game", dict(id=65, move_number=2, player_to_move=7,
+                                    paused_since=NOW - 3600000, white=dict(id=9, rank=29)))
     await event("active_game", dict(id=66, phase="finished"))
     await show("5 need attention   /   9 total", controls={"Refresh": False}, absent=["Elm"])
     request.set_result(snapshot(games))
@@ -212,6 +216,7 @@ async def exercise(client):
     games[61]["clock"]["white_time"]["thinking_time"] = 76 * 3600
     await emit(61, "clock", games[61]["clock"])
     await board(61, "waiting")
+    await ui("deny-preview", point=40)
     await button("Resign")
     await ui("inspect", label="Keep playing")
     await back(61)
@@ -222,6 +227,7 @@ async def exercise(client):
     await back(62)
     await open_game(64)
     await board(64, "paused", locked=True)
+    await ui("deny-preview", point=84)
     await back(64)
 
     await open_game(63)

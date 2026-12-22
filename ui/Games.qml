@@ -106,11 +106,11 @@ Item {
                     text: entry.row.canOpen ? games.remaining(entry.row, games.now) : (entry.row.needsOgs || 'Incomplete game') + ' · Use OGS'
                 }
                 Rectangle {
-                    visible: !!entry.row.canOpen; anchors.right: parent.right; y: 32; height: 108; width: 224
+                    visible: games.live && !!entry.row.canOpen; anchors.right: parent.right; y: 32; height: 108; width: 224
                     border.width: entry.enabled ? 4 : 1; color: tap.pressed ? 'black' : 'white'
                     Text {
                         anchors.centerIn: parent; font.pixelSize: 38; font.bold: entry.enabled
-                        color: tap.pressed ? 'white' : 'black'; text: games.live ? 'Resume' : 'Open'
+                        color: tap.pressed ? 'white' : 'black'; text: 'Resume'
                     }
                 }
                 MouseArea {
