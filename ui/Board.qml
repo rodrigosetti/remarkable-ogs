@@ -104,15 +104,21 @@ Item {
         anchors.fill: parent
         enabled: board.playable || board.scoring
         preventStealing: true
-        function adjust(mouse) {
-            const p = board.hit(mouse.x, mouse.y)
-            board.preview = board.playable && p >= 0 && board.at(p) === 0 ? p : -1
+        property int cancelPoint: -1
+        function adjust(point) {
+            if (point !== cancelPoint) cancelPoint = -1
+            board.preview = board.playable && point >= 0 && board.at(point) === 0 ? point : -1
         }
-        onPressed: mouse => adjust(mouse)
-        onPositionChanged: mouse => { if (pressed) adjust(mouse) }
-        onReleased: mouse => {
-            adjust(mouse)
+        onPressed: mouse => {
             const point = board.hit(mouse.x, mouse.y)
+            cancelPoint = point === board.preview ? point : -1
+            adjust(point)
+        }
+        onPositionChanged: mouse => { if (pressed) adjust(board.hit(mouse.x, mouse.y)) }
+        onReleased: mouse => {
+            const point = board.hit(mouse.x, mouse.y)
+            if (cancelPoint >= 0 && point === cancelPoint) board.preview = -1
+            else adjust(point)
             if (board.scoring && point >= 0) board.mark(point)
         }
         onCanceled: board.preview = -1

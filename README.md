@@ -56,7 +56,7 @@ If the tablet times out, look for `Connected:` in the terminal. If it never appe
 
 Choose **9×9**, **13×13** or **19×19** before starting an offline or remote game or searching for a rated Quick Match. Each mode remembers its own selection; previous installs without a saved size start at 19×19. A smaller grid still fills the board's width, with more space between intersections.
 
-In an online game **your clock is always below**; the board does not rotate. On your turn, press an empty intersection, drag to adjust and release to preview. **Play** submits; **Cancel** or dragging off the grid clears the preview.
+In an online game **your clock is always below**; the board does not rotate. On your turn, press an empty intersection, drag to adjust and release to preview. **Play** submits. To clear the preview without playing, tap its intersection again, tap **Cancel**, or drag off the grid.
 
 For an online undo, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
 
