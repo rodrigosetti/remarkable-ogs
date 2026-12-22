@@ -8,11 +8,11 @@ Play Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/asivery/
 | --- | --- |
 | [Offline against GNU Go](#play-offline-against-gnu-go) | Just the tablet. The engine runs on the device. |
 | [Remote engine](#play-against-a-remote-engine) | A trusted Go Text Protocol (GTP) server over TCP. |
-| [Online Go Server (OGS)](#play-on-ogs) | An OGS account, a build with a public OAuth client ID and a phone for pairing. Human play only. |
+| [Online Go Server (OGS)](#play-on-ogs) | An OGS-enabled package, an OGS account and a phone for pairing. Human play only. |
 
-**Tablet status:** An earlier build launched offline and played GNU Go’s opening move on firmware 3.29.1.0 with AppLoad 0.6.0. Board-size switching and viewport fit are checked on the Mac host, not on the physical tablet. Wi-Fi continuity, phone pairing and live OGS play still need device testing.
+**Tablet status:** An earlier build launched offline and played GNU Go’s opening move on reMarkable 2 firmware 3.29.1.0 with AppLoad 0.6.0. Host and ARM package checks do not verify a new package on the tablet or qualify other firmware or devices. Wi-Fi continuity, phone pairing and live OGS play still need device testing.
 
-[Build for reMarkable 2](#build-for-remarkable-2) · [Board controls](#board-controls) · [Tests](#reproduce-the-checks) · [License](#license)
+[Install a package](#install-on-remarkable-2) · [Build from source](#build-for-remarkable-2) · [Board controls](#board-controls) · [Tests](#reproduce-the-checks) · [License](#license)
 
 ## Play offline against GNU Go
 
@@ -68,7 +68,7 @@ Changes invalidate agreement. **Reject & resume** disputes the proposal. **Accep
 
 ## Play on OGS
 
-1. [Build Goban with an OGS client ID](#build-for-remarkable-2) and install it on the tablet.
+1. [Install an OGS-enabled prerelease when available](#install-on-remarkable-2), or [build Goban with your own public OGS client ID](#build-for-remarkable-2).
 2. [Pair with your phone](#sign-in-on-remarkable-without-a-computer).
 3. Check the account name in the lobby. Goban shows known OGS ranks after account and player names, for example `Alice [17k]`. Engine levels and style settings are not player ranks. Nothing is queued on launch or login. Tap **Back to main lobby** to disconnect from OGS and choose **Offline game** or **Remote engine**. This keeps the saved account on the tablet.
 
@@ -108,7 +108,9 @@ Japanese games use simple ko, Chinese games use positional superko and AGA games
 
 ## Sign in on reMarkable without a computer
 
-**One-time setup:** In [OGS applications](https://online-go.com/oauth2/applications/), edit the public app whose client ID is embedded in your build. Add `https://rodrigosetti.github.io/remarkable-ogs/` to **Redirect URIs**, including the trailing slash. Keep the Mac redirect if you use it. Install the updated build. If scanning goes straight to OGS, the tablet still has the old pairing flow.
+**Download users:** The OGS-enabled prerelease embeds Goban's public OAuth client ID. No app registration, `.env` or client secret is needed; pair with your own OGS account below.
+
+**Source builders using their own client ID:** In [OGS applications](https://online-go.com/oauth2/applications/), include `https://rodrigosetti.github.io/remarkable-ogs/` in your public app's **Redirect URIs**, with the trailing slash. Keep the Mac redirect if you use it. If scanning goes straight to OGS instead of the pairing page, check that the tablet isn't still running an older build.
 
 1. Connect both devices to the same trusted private IPv4 Wi-Fi. Guest networks that isolate clients won't work. Tap **Pair with phone** and scan the QR with your camera within five minutes. Don't share it.
 2. On `rodrigosetti.github.io/remarkable-ogs/`, check that the address matches the tablet and tap **Continue to OGS**. Sign in only on `online-go.com` and approve Goban. Stay in the same browser tab. Check the address again, tap **Return to Goban** and allow local network access if prompted. Wait for the account name on the tablet. If pairing expires or the browser loses the session, cancel on the tablet and scan a fresh QR.
@@ -116,9 +118,31 @@ Japanese games use simple ko, Chinese games use positional superko and AGA games
 
 The local address is **not** an OGS redirect. Changing networks needs no registration edit. The [static pairing page](docs/index.html) remembers the address and random state in that browser tab. GitHub Pages receives the one-time code and state in the OGS callback URL, as does the tablet over local HTTP. The tablet alone holds the PKCE verifier and exchanges the code with OGS over HTTPS. Neither the page nor GitHub receives your OGS password or tokens. Use only a pairing page you trust.
 
+## Install on reMarkable 2
+
+Look on [GitHub Releases](https://github.com/rodrigosetti/remarkable-ogs/releases) for an entry marked **Pre-release**; it may not be the **Latest** release. When one is published, download `goban.tar.gz` and `SHA256SUMS` from the same entry's **Assets**, not GitHub's automatic **Source code** archives. Drafts are not public. If the two assets are not available, [build from source](#build-for-remarkable-2) instead.
+
+On your computer, put both files in a fresh directory and run the following from that directory. This also works with the two files from a local source build. Proceed to the tablet only if the command succeeds and reports `goban.tar.gz: OK`. If the checksum fails, download both files again from the same release; do not extract or copy the failed download.
+
+```sh
+shasum -a 256 -c SHA256SUMS &&
+tar -xzf goban.tar.gz &&
+test -f goban/manifest.json &&
+test -f goban/resources.rcc &&
+test -x goban/backend/entry &&
+test -x goban/backend/gnugo &&
+test -f goban/gnugo-3.8/gnugo-3.8.tar.gz
+```
+
+1. Use a reMarkable 2 **already configured with XOVI and AppLoad**. Quit Goban if it is running. Using your existing SSH access, check `/home/root/xovi/exthome/appload/`. If it already contains `goban/`, move that entire directory to a unique backup location outside the `appload/` directory before copying anything in. Do not merge files from two versions.
+2. Copy the extracted `goban/` directory into `/home/root/xovi/exthome/appload/`, preserving executable permissions (for example, with `scp -rp` from your computer). The result must be `/home/root/xovi/exthome/appload/goban/manifest.json`, with both executables in `goban/backend/`, not an extra `goban/goban/` layer.
+3. Launch **Goban** from AppLoad. For rollback, quit Goban, move the new `goban/` out of `appload/`, then move the backup back to the original `goban/` path and relaunch. Saved OGS account files are separate under `/home/root/.goban/`; replacing the app does not back them up or clear them.
+
+No XOVI/AppLoad installation or firmware change is part of this procedure. The package includes offline GNU Go. If you want to play on OGS with a downloaded package, [pair with your phone](#sign-in-on-remarkable-without-a-computer).
+
 ## Build for reMarkable 2
 
-The target is reMarkable 2. Ubuntu 24.04 (x86-64) and macOS are build hosts, not supported player platforms.
+The target is reMarkable 2. Ubuntu 24.04 (x86-64) and macOS are build hosts, not supported player platforms. A locally built offline package does not need an OGS account or client ID.
 
 On Ubuntu, follow the [headless setup](#headless-checks-on-ubuntu-2404-x86-64) through `make bootstrap`. On macOS, install Xcode with its command-line tools, Git, Make and stable Rust via [rustup](https://rustup.rs/). Use [uv](https://docs.astral.sh/uv/) to download Qt locally, or supply Qt 6 with Qt Quick, Qt Test, `qmake`, `rcc` and `qmltestrunner`.
 
@@ -142,14 +166,7 @@ make package-rm2
 
 Use `make package-rm2-release` for an OGS-enabled release build. It requires a nonblank, exported public `OGS_CLIENT_ID`, does not load `.env`, and does not print the ID. Plain `make package-rm2` still allows a local build without OGS sign-in.
 
-Both targets load the packaged UI on the host and check that both executables are static hard-float ARMv7 ELF binaries. They write `dist/rm2/goban/`, `dist/rm2/goban.tar.gz` and `dist/rm2/SHA256SUMS`. The release download set is **only** `goban.tar.gz` and `SHA256SUMS`. From the directory containing the downloaded files, verify the archive before extracting it:
-
-```sh
-shasum -a 256 -c SHA256SUMS
-tar -xzf goban.tar.gz
-```
-
-The extracted `goban/` contains the app and the GNU Go engine, corresponding source, build script and notices. On a tablet already set up with XOVI and AppLoad, the app directory belongs at `/home/root/xovi/exthome/appload/goban/`. **The build does not install anything on the tablet or change its firmware.**
+Both targets load the packaged UI on the host and check that both executables are static hard-float ARMv7 ELF binaries. They write `dist/rm2/goban/`, `dist/rm2/goban.tar.gz` and `dist/rm2/SHA256SUMS`. Follow the [installation instructions](#install-on-remarkable-2) using the two local files in place of downloads. **The build does not install anything on the tablet or change its firmware.**
 
 Identify a build from a clean checkout by recording `git rev-parse HEAD`, the archive checksum and whether an OGS client ID was configured, not its value. Configuration is not proof of sign-in.
 
@@ -167,7 +184,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | Command | What it runs |
 | --- | --- |
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
-| `make test-release-eligibility` | Exercise the read-only release check with disposable Git histories and a loopback release API. Requires Git and Python 3.11+; no GitHub credentials or network access. |
+| `make test-release-eligibility test-release-draft` | Exercise eligibility, draft creation and interrupted uploads with disposable Git histories and a loopback release API. Requires Git and Python 3.11+; no GitHub credentials or external network access. |
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |
@@ -207,63 +224,44 @@ make bootstrap
 make test
 make acceptance-board
 make acceptance-correspondence
+make test-release-eligibility test-release-draft
 ```
 
 `bootstrap` fetches AppLoad at the commit pinned in `scripts/bootstrap.sh` and detects Ubuntu's Qt 6 with `qmake6`. Cargo uses the checked-in `Cargo.lock`; uv installs the pinned WebSocket dependency for correspondence. Allow network access for the first dependency downloads. The checks select Qt's real offscreen platform and software scene graph, use disposable account and settings directories, and do not contact OGS. Board acceptance uses GNU Go on all three sizes; correspondence uses only loopback HTTP and WebSocket peers. See `dist/screenshots/signin.png` and `dist/acceptance-correspondence/result.json` for artifacts.
 
 This exercises the native Qt host, not upstream AppLoad's Linux emulator or the tablet.
 
-GitHub Actions runs **Ubuntu checks** on pull requests and `main` pushes. A
-new version-tag push runs the same checks on the peeled commit, then builds
-the OGS-enabled package using the repository variable `OGS_CLIENT_ID`.
-The variable is needed only for packaging; neither checks nor the release
-writer receive it. A separate job can create a draft, never a tag or a
-published release.
+The required GitHub Actions job is **Ubuntu checks** in **Checks**. It runs the four test commands above on pull requests and `main` pushes using `ubuntu-24.04`. The draft workflow reruns those checks on the exact commit behind an eligible tag before packaging. No macOS runner is needed. Full game acceptance is a separate workflow, not a release gate.
 
-### Release eligibility
+### Manual release procedure (maintainers)
 
-Run `python3 scripts/release-eligibility.py` with a fresh, full checkout of
-`origin/main` and the repository tags (no stale local refs). The script reads
-the Actions `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_REPOSITORY` and
-`GITHUB_API_URL`. Set `GH_TOKEN` to a token with push access to this repository:
-GitHub omits drafts from the listing for callers without push access. The
-check only makes GET requests.
+1. Confirm **Ubuntu checks** passed for the reviewed commit on `origin/main`. Before tagging, confirm the repository Actions variable `OGS_CLIENT_ID` is set to Goban's public OAuth client ID, with the phone-pairing redirect registered. It is not a client secret. Only the package job receives it. If it is missing or blank, release packaging fails without making a draft; configure the variable and rerun the failed jobs on the original tag event. Do not substitute an offline package.
+2. Push one **new** version tag for the reviewed commit. Examples: `v0.1.0-rc.1` (prerelease) and `v0.1.0` (regular release). The workflow definition comes from the tagged revision, so only trusted maintainers should push version tags. For example, once you have fetched `main` and confirmed `origin/main` is the intended commit:
 
-The script writes `decision`, `reason`, `sha`, `tag`, `tag_oid` and `draft_id` to stdout
-as JSON and to `GITHUB_OUTPUT` when set. Only `eligible` may authorize
-creating a draft. `recover` identifies one matching draft by ID and is not
-permission to create another. `skip` is a safe no-op; `error` exits nonzero
-when eligibility cannot be established. `sha` is the peeled candidate commit
-when resolved. Historical releases need either a tag protected by an immutable
-release or a full commit pin that agrees with the tag. An untagged draft needs
-a full commit pin; a missing published tag or a mutable tag with only a branch
-target blocks the check. Never resolve a branch target to guess past history.
+   ```sh
+   git fetch origin
+   git tag -a v0.1.0-rc.1 origin/main -m "Goban v0.1.0-rc.1"
+   git push origin refs/tags/v0.1.0-rc.1
+   ```
 
-Draft writes are serialized across tags. The writer refreshes refs and
-reruns eligibility before each write, checking the tag object and the
-built commit. Only a matching automation draft can resume uploads; existing
-assets are verified, never replaced. If uploading failed, rerun the failed
-jobs to reuse the original package artifact. If it expired or the digest
-differs, automation stops rather than replacing anything. If GitHub left an
-incomplete `starter` asset, confirm the release is still the matching draft,
-remove only the incomplete asset, then rerun the failed jobs. Publish only
-after a human has verified the draft and both assets.
+   The commit must be reachable from `origin/main` and strictly ahead of every commit on that history that already has a release, prerelease or draft. Deduplication compares commits, not tag spellings: a second tag on the same commit cannot create a second release. This includes trying the final version tag on a commit already used for an RC. An ordinary push to `main`, an old tag, or a tag update is not a release trigger.
+3. In **Actions → Draft reMarkable 2 release**, check eligibility, the required checks, ARMv7 packaging and the draft job. The writer serializes across tags and rechecks the tag and commit against the release inventory, including drafts. It may create one draft or finish uploading to the matching automation draft; it never creates a tag or publishes. Do not edit the draft while the writer is running, or move or delete release tags.
+4. In GitHub Releases, open the draft as a maintainer. Check the version tag, pinned commit and prerelease flag, and review the generated change notes, installation instructions and compatibility limits. Download both assets from the draft and follow the [checksum, extraction and layout checks](#install-on-remarkable-2). Confirm the package job was the successful OGS-enabled build for that commit; host checks do not prove tablet behavior or OGS sign-in. Only then publish the draft manually in GitHub. If anything is wrong, leave it unpublished.
 
-The workflow definition runs from the tag's revision. Version-tag pushes
-must be restricted to trusted maintainers tagging reviewed mainline commits.
-Do not move or delete release tags or edit a draft while its writer is running:
-GitHub does not offer atomic ref and draft preconditions for release writes.
+#### Retry and recovery
 
-`make test-release-eligibility test-release-draft` exercises eligibility,
-draft creation and interrupted uploads against disposable Git repositories
-and a loopback API. It does not contact GitHub or OGS.
+- **Checks or packaging failed:** Inspect the first failed step. For a transient error or corrected repository configuration, rerun failed jobs on the original event. If source needs fixing, land and check a new commit and use a new version tag; do not retarget the old tag.
+- **Draft upload interrupted:** Rerun failed jobs to reuse the original package artifact. Recovery checks the automation draft's pinned commit and checksum and verifies any existing uploaded assets without replacing them. If GitHub left an incomplete `starter` asset, wait for the writer to stop, confirm you have the matching draft, remove only the incomplete asset, then rerun the failed jobs. If the artifact expired or checksums differ, stop for maintainer review; do not overwrite assets, publish a partial draft, or push an alias tag to bypass the check.
+- **Eligibility refused:** Read the `decision` and `reason` in the run log. `skip` creates nothing; `recover` refers to an existing matching draft, not a new release. `error` stops when the history or release inventory cannot be verified. A mutable historical release tag needs a matching full commit pin; an immutable release can use its protected tag. An untagged draft needs a full commit pin, and a missing published tag blocks the check. Do not resolve a mutable branch name to guess a historical commit.
 
 ### Automated game acceptance
 
 In GitHub Actions, **Full game acceptance** runs nightly at 04:23 UTC. To
-run it on demand, open **Actions → Full game acceptance → Run workflow**.
-It runs loopback, offline and remote acceptance in three separate Ubuntu jobs,
-without a GPU or OGS account. If a suite fails, its synthetic failure
+run it on demand, open **Actions → Full game acceptance → Run workflow**
+and choose the branch to test. It runs `make acceptance`, `make acceptance-offline`
+and `make acceptance-remote` in separate `ubuntu-24.04` jobs, without a GPU or
+OGS account. After the Ubuntu setup above, the same Make targets reproduce
+them locally (`acceptance-remote` also needs the KataGo setup below). If a suite fails, its synthetic failure
 screenshots and any result JSON are retained for three days. This workflow
 does not publish releases or create tags.
 
@@ -309,4 +307,4 @@ Protocol references: [developer hub](https://docs.online-go.com/), [OAuth](https
 
 ## License
 
-Goban is licensed under the [MIT License](LICENSE). Third-party software retains its own licenses. The tablet package runs [GNU Go](https://www.gnu.org/software/gnugo/) as a separate executable under GPL-3.0-or-later. Its source archive, build script and notices are included in `goban/gnugo-3.8/`.
+Goban is licensed under the [MIT License](LICENSE). Third-party software retains its own licenses. Both downloaded and locally built tablet packages run [GNU Go](https://www.gnu.org/software/gnugo/) as a separate executable under GPL-3.0-or-later. Its corresponding source archive, build script and notices are included in `goban/gnugo-3.8/`; no separate source download is needed.
