@@ -262,7 +262,18 @@ and a loopback API. It does not contact GitHub or OGS.
 
 Install `gnugo` (tested with GNU Go 3.8) and `uv` in addition to the Mac build tools (`brew install gnugo uv`). Run the acceptance targets separately. None loads `.env` or uses your OGS sign-in. `acceptance-offline` and `acceptance-remote` run the normal app with isolated settings. The OGS protocol tests use `uv` for the pinned WebSocket dependency and an acceptance build that connects only to loopback and cannot run in live mode.
 
-For `make acceptance-remote`, install Homebrew KataGo and Python 3.11+. The first run needs the HumanSL download if not cached. The test uses the real launcher on loopback with a one-visit search budget. A relay reads back KataGo’s settings, holds replies while the driver checks every rendered intersection against GNU Go, and drops replies to force automatic and manual reconnection on each size. The driver counts AGA area independently using KataGo’s dead stones, checks territory marks, totals and result, then relaunches to verify saved settings, including after an injected size refusal. HumanSL opening checks demonstrate legal play, not fidelity to a rank or era.
+For `make acceptance-remote`, use Python 3.11+. On macOS, install Homebrew KataGo as above. On Ubuntu 24.04 x86-64, after the headless setup, run:
+
+```sh
+sudo apt-get install --no-install-recommends squashfs-tools libzip4t64
+python3 scripts/katago.py --setup
+python3 -B tests/katago_smoke.py
+make acceptance-remote
+```
+
+`--setup` does not open a socket. It downloads the pinned KataGo Eigen CPU release, its GTP config, a small regular network and HumanSL into `.work/katago/` (about 150 MB of downloads). It extracts the executable from the release AppImage so no FUSE mount is needed. The launcher verifies SHA-256 on download and on reuse; a warm cache needs no network. If a cached file fails verification, remove the reported file and rerun setup. No GPU or Homebrew is needed on Ubuntu, and the Goban package does not include these assets. The GTP smoke check uses the same loopback launcher as remote acceptance, without Qt or GNU Go.
+
+The remote test uses the real launcher on `127.0.0.1` with a one-visit search budget. A relay reads back KataGo’s settings, holds replies while the driver checks every rendered intersection against GNU Go, and drops replies to force automatic and manual reconnection on each size. The driver counts AGA area independently using KataGo’s dead stones, checks territory marks, totals and result, then relaunches to verify saved settings, including after an injected size refusal. HumanSL opening checks demonstrate legal play, not fidelity to a rank or era.
 
 `make acceptance` and `make acceptance-beta` each launch two native Qt windows offscreen, each with its own Rust process. The driver clicks sign-in, Resume, board intersections, Play, Pass, Accept score and Lobby. A local WebSocket peer checks the outgoing OGS commands and drops the fifth move's reply and broadcast to the sender. The clients withdraw one undo request, decline a two-move request and accept another request. GNU Go rolls back the move (a capture in self-play), then the driver checks both restored boards before replaying it.
 

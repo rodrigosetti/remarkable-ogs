@@ -1,19 +1,35 @@
-"""Serve one local KataGo game at a time over GTP on a trusted Mac LAN."""
+"""Serve one local KataGo game at a time over GTP."""
+import argparse
 import hashlib
 import ipaddress
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+from zipfile import ZipFile
 
 
 WORK = Path(__file__).resolve().parents[1] / ".work" / "katago"
+RELEASES = "https://github.com/lightvector/KataGo/releases/download"
 HUMAN = "b18c384nbt-humanv0.bin.gz"
-SHA256 = "637746e44f0efe00ad1245a50aa9bbf0716efe364c43965ead97bd6835d84ab5"
+HUMAN_SHA256 = "637746e44f0efe00ad1245a50aa9bbf0716efe364c43965ead97bd6835d84ab5"
+VERSION = "v1.19.0"
+EIGEN = f"katago-{VERSION}-eigen-linux-x64"
+EIGEN_SHA256 = "1331e745240542a830fedcb41e84380c3cbb62a777baac7cae18c3f1e3ebf3e9"
+# SquashFS offset within the pinned AppImage. Extract the ELF once; FUSE
+# is not available on every CI runner. Ubuntu supplies the linked libraries.
+EIGEN_APPIMAGE_OFFSET = "944632"
+EIGEN_FILES = {
+    "katago": "b7642abfa83586e9f90e88ea3004983e1e1387a59d3f96c15dd4c16e57533e23",
+    "default_gtp.cfg": "255f7c2870bedc710a682a5a265382310f25e69d908eb3403446e4bd0feaee54",
+}
+REGULAR = "g170e-b10c128-s1141046784-d204142634.bin.gz"
+REGULAR_SHA256 = "1a8e05a4ea3fca20dab79410cbb566c760767fcdd2fa0b701cfe259a84cc8b04"
 LAN = [ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
 # Only synchronous game commands. In particular, loadsgf and printsgf can
@@ -29,6 +45,8 @@ GAME_COMMANDS = set(b"""
 
 def endpoint():
     host = os.getenv("KATAGO_HOST")
+    if not host and sys.platform == "linux":
+        host = "127.0.0.1"
     if not host:
         route = subprocess.run(["route", "-n", "get", "default"], capture_output=True, text=True)
         match = re.search(r"interface: (\S+)", route.stdout)
@@ -45,26 +63,66 @@ def endpoint():
     return str(address), port
 
 
-def human_model():
-    model = WORK / HUMAN
-    if model.exists():
-        return model
-    print("Downloading KataGo's HumanSL model (97 MiB)...", flush=True)
-    with tempfile.TemporaryDirectory(dir=WORK) as tmp:
-        download = Path(tmp) / HUMAN
-        subprocess.run(["curl", "-q", "-fSL", "--proto", "=https", "-o", download,
-                        f"https://github.com/lightvector/KataGo/releases/download/v1.15.0/{HUMAN}"], check=True)
-        digest = hashlib.sha256()
-        with download.open("rb") as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != SHA256:
-            sys.exit("HumanSL model checksum mismatch; download discarded.")
-        download.replace(model)
-    return model
+def verify(path, sha256):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != sha256:
+        raise RuntimeError(f"{path}: SHA-256 mismatch.")
 
 
-def engine_command():
+def download(path, url, sha256):
+    print(f"Downloading {path.name}...", flush=True)
+    subprocess.run(["curl", "-q", "-fSL", "--proto", "=https", "-o", path, url], check=True)
+    verify(path, sha256)
+
+
+def cached_download(path, url, sha256):
+    if path.exists():
+        verify(path, sha256)
+    else:
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            staged = Path(tmp) / path.name
+            download(staged, url, sha256)
+            staged.replace(path)
+    return path
+
+
+def linux_assets():
+    if platform.machine() != "x86_64":
+        sys.exit("The pinned Linux CPU KataGo setup requires x86-64.")
+    directory = WORK / EIGEN
+    directory.mkdir(exist_ok=True)
+    missing = []
+    for name, sha256 in EIGEN_FILES.items():
+        path = directory / name
+        if path.exists():
+            verify(path, sha256)
+        else:
+            missing.append(name)
+    if missing:
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            archive = Path(tmp) / f"{EIGEN}.zip"
+            download(archive, f"{RELEASES}/{VERSION}/{archive.name}", EIGEN_SHA256)
+            with ZipFile(archive) as bundle:
+                for name in missing:
+                    member = Path(bundle.extract(name, tmp))
+                    if name == "katago":
+                        native = Path(tmp) / "katago-native"
+                        with native.open("wb") as output:
+                            subprocess.run(["unsquashfs", "-offset", EIGEN_APPIMAGE_OFFSET,
+                                            "-cat", member, "usr/bin/katago"], stdout=output, check=True)
+                        native.chmod(0o755)
+                        member = native
+                    verify(member, EIGEN_FILES[name])
+                    member.replace(directory / name)
+    model = cached_download(directory / REGULAR,
+                            f"https://katagoarchive.org/g170/neuralnets/{REGULAR}", REGULAR_SHA256)
+    return directory / "katago", model, directory / "default_gtp.cfg"
+
+
+def mac_assets():
     executable = shutil.which("katago")
     if not executable:
         sys.exit("Install KataGo first: brew install katago")
@@ -72,15 +130,19 @@ def engine_command():
     model = max(share.glob("kata1-*.bin.gz"), default=None)
     if not model:
         sys.exit(f"No Homebrew KataGo model in {share}. Try brew reinstall katago.")
-    args = [executable, "gtp", "-model", model, "-human-model", human_model()]
+    return executable, model, share / "configs" / "gtp_example.cfg"
+
+
+def engine_command(acceptance):
+    executable, model, config = linux_assets() if sys.platform == "linux" else mac_assets()
+    human = cached_download(WORK / HUMAN, f"{RELEASES}/v1.15.0/{HUMAN}", HUMAN_SHA256)
     settings = ("rules=aga,maxTime=5,ponderingEnabled=true,delayMoveScale=0,"
                 "humanSLProfile=rank_5k,humanSLChosenMoveProp=0,humanSLChosenMoveIgnorePass=true")
-    if os.getenv("KATAGO_ACCEPTANCE") == "1":
-        if os.getenv("KATAGO_HOST") != "127.0.0.1":
-            sys.exit("KataGo acceptance requires loopback.")
+    if acceptance:
         settings += (",maxVisits=1,maxVisitsPondering=1,numSearchThreads=1"
                      ",nnRandSeed=goban,searchRandSeed=goban")
-    return args + ["-config", share / "configs" / "gtp_example.cfg", "-override-config", settings]
+    return [executable, "gtp", "-model", model, "-human-model", human,
+            "-config", config, "-override-config", settings]
 
 
 def request(engine, command):
@@ -123,9 +185,19 @@ def play(client, engine, commands):
 
 
 def main():
-    host, port = endpoint()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--setup", action="store_true", help="prepare the engine and models without listening")
+    setup = parser.parse_args().setup
+    acceptance = os.getenv("KATAGO_ACCEPTANCE") == "1"
+    if acceptance and os.getenv("KATAGO_HOST") != "127.0.0.1":
+        sys.exit("KataGo acceptance requires loopback.")
+    if not setup:
+        host, port = endpoint()
     WORK.mkdir(parents=True, exist_ok=True)
-    args = engine_command()
+    args = engine_command(acceptance)
+    if setup:
+        print(f"KataGo assets ready in {WORK}")
+        return
     with socket.create_server((host, port), backlog=1) as server:
         while True:
             with subprocess.Popen(args, cwd=WORK, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as engine:

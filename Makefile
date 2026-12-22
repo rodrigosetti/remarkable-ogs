@@ -49,7 +49,7 @@ acceptance-offline: build
 	@bash scripts/host.sh offline-acceptance
 
 acceptance-remote: build
-	@command -v gnugo >/dev/null && command -v katago >/dev/null || { echo 'Install gnugo and katago first'; exit 1; }
+	@command -v gnugo >/dev/null || { echo 'Install gnugo first'; exit 1; }
 	@bash scripts/host.sh remote-acceptance
 
 screenshots: build
