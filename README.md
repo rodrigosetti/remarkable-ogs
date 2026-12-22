@@ -92,7 +92,7 @@ For Fischer games, the line above the board shows the starting time, per-move in
 
 ### Correspondence
 
-Tap **Correspondence** to see current games. **Your turn** and **Needs scoring** come before **Waiting**, with the nearest known deadline first within each group. Rows show your color, board size, move number, rating and remaining time when known. Use **Previous** and **Next** to change pages. OGS updates the list as games change; tap **Refresh** to check now, or **Retry** if the list is stale or could not load. A row marked **Use OGS** can’t be opened here; the row explains why, for example a bot or team game, unsupported terms or missing details.
+Tap **Correspondence** to see current games. **Your turn** and **Needs scoring** come before **Waiting**, with the nearest known deadline first within each group. Rows show your color, board size, move number, rating and remaining time when known. A board thumbnail shows the confirmed position and dots the last stone, unless the last move was a pass. If the current position is unknown, the row stays visible without a thumbnail. Use **Previous** and **Next** to change pages. OGS updates the list as games change; tap **Refresh** to check now, or **Retry** if the list is stale or could not load. A row marked **Use OGS** can’t be opened here; the row explains why, for example a bot or team game, unsupported terms or missing details.
 
 Tap the game row on either player’s turn. When it’s your turn, preview a stone and tap **Play** to submit it. **Back to games** clears a preview and returns to the list without submitting a move, resigning or pausing. Tap a row marked **Needs scoring** to review dead groups and [accept or dispute the score](#board-controls).
 

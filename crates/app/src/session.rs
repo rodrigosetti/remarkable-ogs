@@ -922,7 +922,7 @@ impl Session {
             sub.failed = false;
             let id = sub.id;
             self.roster.gamedata(id, data, self.user);
-            self.roster.board(id, &game, self.server_ms(now), now);
+            self.roster.board(id, &game, self.server_ms(now), now, true);
             self.route((game.phase != Phase::Finished).then_some(id));
         }
         self.game = Some(game);
@@ -1196,6 +1196,7 @@ impl Session {
                         self.note.clear();
                     }
                     "phase" if data == "play" && g.phase == Phase::Scoring => {
+                        self.roster.invalidate_position(id);
                         self.recover();
                     }
                     "phase" if data == "finished" => {
@@ -1245,7 +1246,10 @@ impl Session {
                         self.note = "Undo canceled.".into();
                     }
                     // Only a fresh snapshot can restore captures, ko history and both clocks.
-                    "undo_accepted" => self.join(id, sub.origin, now),
+                    "undo_accepted" => {
+                        self.roster.invalidate_position(id);
+                        self.join(id, sub.origin, now);
+                    }
                     _ => return Ok(false),
                 }
                 if resolved {
@@ -1257,7 +1261,7 @@ impl Session {
                     "move" | "clock" | "phase" | "removed_stones" | "removed_stones_accepted"
                 ) && let Some(game) = &self.game
                 {
-                    self.roster.board(id, game, server, now);
+                    self.roster.board(id, game, server, now, kind == "move");
                 }
             }
         }

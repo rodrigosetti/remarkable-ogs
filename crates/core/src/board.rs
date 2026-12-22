@@ -404,6 +404,17 @@ impl Board {
     pub fn history(&self) -> &[Option<usize>] {
         &self.history
     }
+
+    /// Row-major ASCII cells: empty/black/white (0/1/2), or last black/white (3/4).
+    pub fn thumbnail(&self) -> String {
+        let last = self.history.last().copied().flatten();
+        let mut cells = String::with_capacity(self.cells.len());
+        for (point, &color) in self.cells.iter().enumerate() {
+            cells.push(char::from(b'0' + color + 2 * u8::from(last == Some(point))));
+        }
+        cells
+    }
+
     /// One-based, or zero if this color has not played (setup stones don't count).
     pub fn last_move_number(&self, color: u8) -> usize {
         self.last_moves[usize::from(color - 1)]

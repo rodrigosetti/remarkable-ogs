@@ -1,12 +1,13 @@
-//! The overview embeds complete game records. Borrow one row at a time and
-//! count moves without constructing a board, move vector or overview DOM.
+//! Borrow one overview row at a time. Replay one move at a time and retain
+//! only the list fields and compact correspondence position.
 use std::fmt;
 
+use goban_core::Board;
 use serde::{
     Deserialize, Deserializer,
     de::{Error, IgnoredAny, SeqAccess, Visitor},
 };
-use serde_json::{Value, value::RawValue};
+use serde_json::{Value, json, value::RawValue};
 
 use crate::PlayerRank;
 
@@ -60,6 +61,7 @@ pub struct ActiveGame {
     pub rengo: Option<bool>,
     pub bot_game: Option<bool>,
     pub move_number: Option<u32>,
+    pub preview: Option<String>,
     pub time_per_move: Option<f64>,
     // Only clock inputs, in the wire shape consumed by goban_core.
     pub time_control: Value,
@@ -69,7 +71,7 @@ pub struct ActiveGame {
 }
 
 #[derive(Deserialize)]
-struct Row {
+struct Row<'a> {
     id: u64,
     black: Player,
     white: Player,
@@ -80,11 +82,12 @@ struct Row {
     private: Option<bool>,
     rengo: Option<bool>,
     bot_game: Option<bool>,
-    json: Data,
+    #[serde(borrow)]
+    json: Data<'a>,
 }
 
 #[derive(Deserialize)]
-struct Data {
+struct Data<'a> {
     phase: String,
     rules: Option<String>,
     ranked: Option<bool>,
@@ -93,8 +96,22 @@ struct Data {
     bot_game: Option<bool>,
     players: Option<Players>,
     removed: Option<String>,
-    #[serde(default, rename = "moves", deserialize_with = "move_count")]
-    move_number: Option<u32>,
+    #[serde(borrow)]
+    moves: Option<&'a RawValue>,
+    width: Option<&'a RawValue>,
+    height: Option<&'a RawValue>,
+    #[serde(default, deserialize_with = "present_raw")]
+    handicap: Option<&'a RawValue>,
+    free_handicap_placement: Option<&'a RawValue>,
+    #[serde(default, deserialize_with = "present_raw")]
+    initial_player: Option<&'a RawValue>,
+    #[serde(default, deserialize_with = "present_raw")]
+    initial_state: Option<&'a RawValue>,
+    allow_self_capture: Option<&'a RawValue>,
+    allow_ko: Option<&'a RawValue>,
+    allow_superko: Option<&'a RawValue>,
+    #[serde(default, deserialize_with = "present_raw")]
+    superko_algorithm: Option<&'a RawValue>,
     #[serde(default, deserialize_with = "clock_object")]
     time_control: Value,
     #[serde(default, deserialize_with = "clock_object")]
@@ -117,22 +134,96 @@ struct State {
     accepted_stones: Option<String>,
 }
 
-fn move_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
-    struct Count;
-    impl<'de> Visitor<'de> for Count {
-        type Value = Option<u32>;
+// Keep explicit nulls where Board distinguishes them from absent fields.
+fn present_raw<'de, D: Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(d).map(Some)
+}
+
+fn replay(moves: Option<&RawValue>, board: Option<Board>) -> (Option<u32>, Option<String>) {
+    struct Moves(Option<Board>);
+    impl<'de> Visitor<'de> for Moves {
+        type Value = (Option<u32>, Option<String>);
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("moves")
+            f.write_str("a move array or packed coordinates")
         }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut n = 0;
-            while seq.next_element::<IgnoredAny>()?.is_some() {
-                n += 1;
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut count = 0;
+            while let Some(board) = &mut self.0 {
+                let Some(mv) = seq.next_element::<Value>()? else {
+                    return Ok((Some(count), Some(board.thumbnail())));
+                };
+                count += 1;
+                if board
+                    .size()
+                    .unpack(&mv)
+                    .and_then(|p| board.replay(&[p]))
+                    .is_err()
+                {
+                    self.0 = None;
+                }
             }
-            Ok(Some(n))
+            while seq.next_element::<IgnoredAny>()?.is_some() {
+                count += 1;
+            }
+            Ok((Some(count), None))
+        }
+        fn visit_str<E: Error>(self, moves: &str) -> Result<Self::Value, E> {
+            if !moves.len().is_multiple_of(2) || !moves.is_ascii() {
+                return Ok((None, None));
+            }
+            let preview = self.0.and_then(|mut board| {
+                for offset in (0..moves.len()).step_by(2) {
+                    let p = board.size().decode(&moves[offset..offset + 2]).ok()?;
+                    board.replay(&[p]).ok()?;
+                }
+                Some(board.thumbnail())
+            });
+            Ok((Some((moves.len() / 2) as u32), preview))
         }
     }
-    d.deserialize_seq(Count)
+
+    moves
+        .and_then(|moves| {
+            serde_json::Deserializer::from_str(moves.get())
+                .deserialize_any(Moves(board))
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+impl Data<'_> {
+    fn setup(&self, width: u32, height: u32, per_move: Option<f64>) -> Option<Board> {
+        let correspondence = match self.time_control["speed"].as_str() {
+            Some(speed) => speed == "correspondence",
+            None => per_move.is_some_and(|t| t == 0. || t > 3600.),
+        };
+        if !correspondence || !matches!(self.phase.as_str(), "play" | "stone removal") {
+            return None;
+        }
+        let mut setup = json!({"rules": self.rules, "width": width, "height": height});
+        for (key, raw) in [
+            ("handicap", self.handicap),
+            ("free_handicap_placement", self.free_handicap_placement),
+            ("initial_player", self.initial_player),
+            ("initial_state", self.initial_state),
+            ("allow_self_capture", self.allow_self_capture),
+            ("allow_ko", self.allow_ko),
+            ("allow_superko", self.allow_superko),
+            ("superko_algorithm", self.superko_algorithm),
+        ] {
+            if let Some(raw) = raw {
+                setup[key] = serde_json::from_str(raw.get()).ok()?;
+            }
+        }
+        for (key, raw) in [("width", self.width), ("height", self.height)] {
+            if let Some(raw) = raw
+                && serde_json::from_str::<Value>(raw.get()).ok()? != setup[key]
+            {
+                return None;
+            }
+        }
+        Board::from_data(&setup).ok()
+    }
 }
 
 // Bound even transient allocations for extensible clock objects. Never
@@ -214,7 +305,7 @@ fn clock(v: &mut Value) {
     });
 }
 
-impl Row {
+impl Row<'_> {
     fn summary(mut self) -> Option<ActiveGame> {
         let mut data = self.json;
         if self.id == 0
@@ -255,6 +346,11 @@ impl Row {
         });
         clock(&mut data.clock);
         pause_control(&mut data.pause_control);
+        let (move_number, preview) = replay(
+            data.moves,
+            data.moves
+                .and_then(|_| data.setup(self.width, self.height, self.time_per_move)),
+        );
         Some(ActiveGame {
             id: self.id,
             black: self.black,
@@ -267,7 +363,8 @@ impl Row {
             private: data.private.or(self.private),
             rengo: data.rengo.or(self.rengo),
             bot_game: data.bot_game.or(self.bot_game),
-            move_number: data.move_number,
+            move_number,
+            preview,
             time_per_move: self.time_per_move,
             time_control: data.time_control,
             clock: data.clock,
@@ -376,17 +473,21 @@ mod tests {
                 "pause_control": {"weekend": true, "vacation-7": true, "unknown": "discard"},
                 "paused_since": 1234.5, "auth": "discard"}
         });
-        let mut broken = public.clone();
+        let mut broken = private.clone();
+        broken["id"] = json!(3);
         broken["json"]["moves"] = json!("bad");
         let body =
-            json!({"active_games": [public, null, broken, private], "messages": ["discard"]});
+            json!({"active_games": [public, null, private, broken], "messages": ["discard"]});
         let list = parse(&serde_json::to_vec(&body).unwrap()).unwrap();
-        assert_eq!((list.games.len(), list.skipped), (2, 2));
+        assert_eq!((list.games.len(), list.skipped), (3, 1));
+        assert_eq!(list.games[2].move_number, None);
+        assert_eq!(list.games[2].preview, None);
         let a = &list.games[0];
         assert_eq!((a.id, a.private, a.move_number), (1, Some(false), Some(0)));
         assert_eq!(a.clock["black_time"], 30000);
         assert_eq!(a.clock["paused"], true);
         assert_eq!(a.time_per_move, Some(3600.0));
+        assert_eq!(a.preview, None);
         let b = &list.games[1];
         assert_eq!((b.id, b.private, b.move_number), (2, Some(true), Some(2)));
         assert_eq!(
@@ -404,6 +505,67 @@ mod tests {
         assert_eq!(b.pause_control, json!({"weekend":true,"vacation-7":true}));
         assert_eq!(b.paused_since, Some(1234.5));
         assert!(!format!("{list:?}").contains("discard"));
+    }
+
+    #[test]
+    fn thumbnails_replay_setup_handicap_captures_and_passes() {
+        let mut a = json!({
+            "id": 1, "black": {"id":7,"username":"A"}, "white":{"id":9,"username":"B"},
+            "width":9, "height":9, "time_per_move":86400,
+            "json":{"phase":"play","rules":"japanese","initial_state":{"black":"ba","white":"aa"},
+                    "moves":[[0,1]]}
+        });
+        let mut b = a.clone();
+        b["id"] = json!(2);
+        b["width"] = json!(13);
+        b["height"] = json!(13);
+        b["json"] = json!({"phase":"play","rules":"chinese","handicap":2,
+                           "free_handicap_placement":true,"moves":"ddmm.."});
+        let mut c = a.clone();
+        c["id"] = json!(3);
+        c["width"] = json!(19);
+        c["height"] = json!(19);
+        c["json"] = json!({"phase":"play","rules":"aga","handicap":2,"moves":[[0,0]]});
+        let mut bad = a.clone();
+        bad["id"] = json!(4);
+        bad["json"]["moves"] = json!([[0, 1], [9, 9]]);
+        let mut missing = a.clone();
+        missing["id"] = json!(5);
+        missing["json"].as_object_mut().unwrap().remove("moves");
+        a["json"]["initial_player"] = json!("black");
+        let mut null_setup = a.clone();
+        null_setup["id"] = json!(6);
+        null_setup["json"]["initial_state"] = Value::Null;
+        let body = json!({"active_games":[a,b,c,bad,missing,null_setup]}).to_string();
+        let overview = parse(body.as_bytes()).unwrap();
+        assert_eq!(overview.skipped, 0);
+        let [a, b, c, bad, missing, null_setup] = overview.games.as_slice() else {
+            panic!("expected six rows");
+        };
+        assert_eq!(
+            a.preview.as_deref(),
+            Some(format!("0100000003{}", "0".repeat(71)).as_str())
+        );
+        let b_cells = b.preview.as_deref().unwrap().as_bytes();
+        assert_eq!(b_cells.len(), 169);
+        assert_eq!(
+            (b_cells[42], b_cells[168], b.move_number),
+            (b'1', b'1', Some(3))
+        );
+        assert_eq!(b_cells.iter().filter(|&&v| v != b'0').count(), 2);
+        let c_cells = c.preview.as_deref().unwrap().as_bytes();
+        assert_eq!(c_cells.len(), 361);
+        assert_eq!((c_cells[0], c_cells[72], c_cells[288]), (b'4', b'1', b'1'));
+        assert_eq!(c_cells.iter().filter(|&&v| v != b'0').count(), 3);
+        assert_eq!((bad.move_number, bad.preview.as_ref()), (Some(2), None));
+        assert_eq!(
+            (missing.move_number, missing.preview.as_ref()),
+            (None, None)
+        );
+        assert_eq!(
+            (null_setup.move_number, null_setup.preview.as_ref()),
+            (Some(1), None)
+        );
     }
 
     #[test]

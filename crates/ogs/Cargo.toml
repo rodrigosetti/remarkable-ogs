@@ -9,6 +9,7 @@ publish = false
 anyhow = "1"
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+goban-core = { path = "../core" }
 qrcode = { version = "0.14.1", default-features = false }
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }

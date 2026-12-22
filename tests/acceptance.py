@@ -236,7 +236,7 @@ class DailyClient(Client):
         check(name == self.command, f"unexpected {name}, expected {self.command}")
         self.command = None
         if name == "game/connect":
-            check(self.subscription is None, "second board subscription")
+            check(self.subscription in (None, data["game_id"]), "second board subscription")
             self.subscription = data["game_id"]
             self.opens.append(self.subscription)
         elif name in ("game/disconnect", "game/move"):
