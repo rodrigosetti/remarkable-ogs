@@ -195,6 +195,7 @@ fn newer_move_finish_and_proposal_acceptance_win_over_inflight_snapshot() {
     assert_eq!(first["moveNo"], 4);
     assert_eq!(first["opponent"], "Other");
     assert!(first["deadlineMs"].is_null());
+    assert!(list(&s)["rows"][1]["preview"].is_null());
     for (accepted, attention) in [(false, 1), (true, 0), (false, 1)] {
         active(
             &mut s,
@@ -251,6 +252,48 @@ fn sparse_thumbnail_updates_do_not_resurrect_an_inflight_position() {
     );
     assert_eq!(list(&s)["rows"][0]["opponent"], "Different opponent");
     assert!(list(&s)["rows"][0]["preview"].is_null());
+}
+
+#[test]
+fn sparse_scoring_phase_hides_the_previous_thumbnail_immediately() {
+    let (mut s, req) = start();
+    s.input(json!({"action":"games","page":0}), 0);
+    let game = snapshot(1);
+    let preview = game.preview.clone().unwrap();
+    overview(&mut s, 1, req, vec![game]);
+
+    active(&mut s, json!({"id":1,"phase":"play","paused":true}));
+    assert_eq!(list(&s)["rows"][0]["preview"], preview);
+    active(&mut s, json!({"id":1,"phase":"stone removal"}));
+    let row = &list(&s)["rows"][0];
+    assert_eq!(row["action"], "score");
+    assert_eq!(row["canOpen"], true);
+    assert!(row["preview"].is_null(), "stale play thumbnail: {row}");
+}
+
+#[test]
+fn sparse_scoring_phase_rejects_an_older_inflight_thumbnail() {
+    let (mut s, req) = start();
+    s.input(json!({"action":"games","page":0}), 0);
+    overview(&mut s, 1, req, vec![snapshot(1)]);
+    s.intent(Intent::Refresh, 2);
+    let req = request(&mut s, 1);
+    active(&mut s, json!({"id":1,"phase":"stone removal"}));
+    overview(&mut s, 1, req, vec![snapshot(1)]);
+    let row = &list(&s)["rows"][0];
+    assert_eq!(row["action"], "score");
+    assert!(row["preview"].is_null(), "older overview thumbnail: {row}");
+
+    s.intent(Intent::Refresh, 3);
+    let req = request(&mut s, 1);
+    let mut scoring = snapshot(1);
+    scoring.phase = "stone removal".into();
+    scoring.move_number = Some(5);
+    let preview = format!("112{}", "0".repeat(166));
+    scoring.preview = Some(preview.clone());
+    overview(&mut s, 1, req, vec![scoring]);
+    active(&mut s, json!({"id":1,"phase":"stone removal"}));
+    assert_eq!(list(&s)["rows"][0]["preview"], preview);
 }
 
 #[test]

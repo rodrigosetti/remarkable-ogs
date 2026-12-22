@@ -378,6 +378,22 @@ async def exercise(client):
     await refresh("Refresh", snapshot({69: other}))
     await row(0, "Spruce [17k]", "Your turn", "White   ·   9×9   ·   Move 1   ·   Unrated")
     await previews({0: cells(9, black="fi", last="fi")}, "new-account")
+
+    # A phase-only account event must hide the dotted play thumbnail even
+    # before the in-flight overview returns, and that reply must not restore it.
+    request = await client.exchange(button("Refresh"), fetch=True)
+    await event("active_game", dict(id=69, phase="stone removal"))
+    await row(0, "Spruce [17k]", "Needs scoring")
+    await previews({0: None})
+    request.set_result(snapshot({69: other}))
+    await ui("inspect", label="Refresh")  # Wait for Refresh to be enabled again.
+    await row(0, "Spruce [17k]", "Needs scoring")
+    await previews({0: None})
+    scoring_other = dict(other, phase="stone removal", moves=["fi", "..", ".."])
+    await refresh("Refresh", snapshot({69: scoring_other}))
+    await ui("inspect", label="Refresh")
+    await previews({0: cells(9, black="fi")}, "phase-refreshed")
+
     await button("Back")
     await button("Back to main lobby")
     await ui("inspect", label="Sign in with OGS")

@@ -146,10 +146,7 @@ impl Roster {
             self.touch(id);
             let mut row = Row::wire(data);
             if let Some(old) = self.rows.get_mut(&id) {
-                if row.position_conflicts(old)
-                    || row.unverifiable_turn(old)
-                    || (old.phase == Some("stone removal") && row.phase == Some("play"))
-                {
+                if row.position_conflicts(old) || row.unverifiable_turn(old) {
                     self.touch_position(id);
                 } else {
                     row.preview = old.preview.take();
@@ -533,7 +530,8 @@ impl Row {
         fn differs<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
             a.zip(b).is_some_and(|(a, b)| a != b)
         }
-        differs(self.moves, other.moves)
+        differs(self.phase, other.phase)
+            || differs(self.moves, other.moves)
             || differs(self.turn, other.turn)
             || differs(self.width, other.width)
             || differs(self.height, other.height)
