@@ -304,6 +304,10 @@ impl Roster {
     }
 
     pub(super) fn next_attention(&self, user: u64, current: u64) -> Option<(u64, Selection)> {
+        if self.stale || self.failed || self.pending.is_some() {
+            return None;
+        }
+
         self.rows
             .iter()
             .filter_map(|(&id, row)| {
