@@ -1,7 +1,7 @@
 mod roster;
 
 use crate::game::{FIXTURE, Game, Phase, Speed};
-use crate::offline::{Offline, Opponent, Settings};
+use crate::offline::{Offline, Opponent, Settings, pending_pass};
 use goban_core::BoardSize;
 use goban_ogs::{Event, PlayerRank, Request};
 use serde::Deserialize;
@@ -450,7 +450,11 @@ impl Session {
             let moves = g.board.history();
             g.phase == Phase::Play
                 && g.board.turn() == mine
-                && matches!(moves, [None] | [.., Some(_), None])
+                && if offline.is_some() {
+                    pending_pass(moves)
+                } else {
+                    matches!(moves, [None] | [.., Some(_), None])
+                }
         });
         let size = if let Some(g) = game {
             g.board.size().side()

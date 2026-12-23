@@ -20,6 +20,12 @@ use std::{
     time::Duration,
 };
 
+pub(super) fn pending_pass(history: &[Option<usize>]) -> bool {
+    // Every pair has already triggered scoring, even if play has since resumed.
+    let trailing_passes = history.iter().rev().take_while(|point| point.is_none());
+    trailing_passes.count() % 2 == 1
+}
+
 fn settings_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("GOBAN_OFFLINE_DIR") {
         return Some(dir.into());
@@ -148,7 +154,6 @@ pub struct Offline {
     pub game: Option<Game>,
     engine: Option<Gtp>,
     search: Option<Search>,
-    passed: bool,
 }
 
 impl Offline {
@@ -177,7 +182,6 @@ impl Offline {
             game: None,
             engine: None,
             search: None,
-            passed: false,
         }
     }
 
@@ -275,9 +279,8 @@ impl Offline {
                 } else {
                     None
                 };
+                let score = point.is_none() && pending_pass(game.board.history());
                 game.place(point, ui)?;
-                let score = self.passed && point.is_none();
-                self.passed = point.is_none();
                 let mine = game.mine;
                 let op = if score {
                     Operation::Score
@@ -307,7 +310,6 @@ impl Offline {
             }
             Reject if game.phase == Phase::Scoring => {
                 game.resume();
-                self.passed = false;
                 if !game.my_turn() {
                     let color = game.board.turn();
                     self.run(Operation::Generate(color), None);
@@ -438,6 +440,7 @@ impl Offline {
             }
             Reply::Move(EngineMove::Play(point)) => {
                 let game = self.game.as_mut().unwrap();
+                let score = point.is_none() && pending_pass(game.board.history());
                 if let Err(error) = game.place(point, ui) {
                     if !self.remote() {
                         return Err(error);
@@ -446,10 +449,9 @@ impl Offline {
                     self.recovering = true;
                     return Ok("Illegal engine move. Reconnect to restore the game.");
                 }
-                if point.is_none() && self.passed {
+                if score {
                     self.run(Operation::Score, None);
                 }
-                self.passed = point.is_none();
             }
             Reply::Undone => {
                 let remote = self.remote();
@@ -461,7 +463,6 @@ impl Offline {
                 };
                 let moves = game.board.history();
                 board.replay(&moves[..moves.len() - 2])?;
-                self.passed = board.history().last() == Some(&None);
                 game.board = board;
                 game.snapshot(ui);
             }

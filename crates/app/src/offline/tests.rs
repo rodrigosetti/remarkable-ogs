@@ -384,6 +384,74 @@ async fn connection(listener: &TcpListener, size: BoardSize, turns: &[(&str, &st
 }
 
 #[tokio::test]
+async fn passes_after_reject_and_undo_start_a_new_pair() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let size = BoardSize::Nine;
+    let options = Options {
+        opponent: Style::Modern,
+        rank: 3,
+        ..Options::default()
+    };
+    let server = connection(
+        &listener,
+        size,
+        &[
+            ("play b pass", ""),
+            ("genmove w", "pass"),
+            ("final_status_list dead", ""),
+            ("play b A9", ""),
+            ("genmove w", "B9"),
+            ("undo", ""),
+            ("undo", ""),
+            ("play b pass", ""),
+            ("genmove w", "pass"),
+            ("final_status_list dead", ""),
+        ],
+    );
+    let client = async {
+        let dir = TestDir::new();
+        let mut s = Session::with_settings(false, dir.settings());
+        s.intent(Intent::Remote, 0);
+        s.intent(
+            serde_json::from_value(json!({
+                "action":"startremote", "host":"127.0.0.1", "port":port,
+                "options":options, "size":size.side()
+            }))
+            .unwrap(),
+            0,
+        );
+        s.engine_reply().await;
+
+        s.intent(Intent::Pass, 0);
+        s.engine_reply().await;
+        s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["screen"], "scoring");
+        s.intent(Intent::Reject, 0);
+
+        s.intent(Intent::Play { point: 0 }, 0);
+        s.engine_reply().await;
+        s.intent(Intent::RequestUndo { number: 4 }, 0);
+        s.engine_reply().await;
+        let restored = s.ui.last().unwrap();
+        assert_eq!(restored["moveNo"], 2);
+        assert_eq!(restored["screen"], "play");
+        assert_eq!(restored["opponentPassed"], false);
+
+        s.intent(Intent::Pass, 0);
+        s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["moveNo"], 4);
+        s.engine_reply().await;
+        assert_eq!(s.ui.last().unwrap()["screen"], "scoring");
+    };
+    timeout(Duration::from_secs(3), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn replay_after_lost_move_and_partial_undo_preserves_turn_and_rank() {
     for (size, right, top, outside) in [
         (BoardSize::Nine, "J1", "A9", "K2"),
