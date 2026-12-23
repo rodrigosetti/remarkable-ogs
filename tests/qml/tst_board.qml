@@ -143,21 +143,87 @@ Item {
             mousePress(surface, x, y)
             mouseRelease(surface, next, y)
             compare(board.preview, -1)
-            mousePress(surface, x, y)
-            board.clearPreview() // A fresh board arrives while the gesture is held.
-            mouseRelease(surface, x, y)
-            mousePress(surface, x, y)
-            board.playable = false
-            board.playable = true
-            mouseRelease(surface, x, y)
-            compare(plays.count, 1)
-
             board.playable = false
             board.scoring = true
             mouseClick(surface, next, y)
             compare(marks.count, 1)
             compare(marks.signalArguments[0][0], size + 2)
             compare(plays.count, 1)
+        }
+        function test_invalidatedGesture_data() {
+            const rows = []
+            for (const size of [9, 13, 19])
+                for (const mode of ['preview', 'tap', 'scoring'])
+                    for (const change of ['sync', 'delta', 'cancel', 'token', 'tapMode', 'scoringMode', 'lock'])
+                        rows.push({tag: `${size}-${mode}-${change}`, size, mode, change})
+            return rows
+        }
+        function test_invalidatedGesture(data) {
+            const size = data.size
+            reset(size)
+            board.tapToPlay = data.mode === 'tap'
+            board.scoring = data.mode === 'scoring'
+            board.playable = !board.scoring
+            const x = pixel(size, 1), y = pixel(size, 1), next = pixel(size, 2)
+            const target = size + 2
+
+            mousePress(surface, x, y)
+            switch (data.change) {
+            case 'sync':
+                const cells = empty(size)
+                cells[0] = 1
+                board.sync(cells, 0, size)
+                break
+            case 'delta': board.delta([[0, 1]], 0); break
+            case 'cancel': board.clearPreview(); break
+            case 'token': board.boardToken = (board.boardToken || 0) + 1; break
+            case 'tapMode': board.tapToPlay = !board.tapToPlay; break
+            case 'scoringMode':
+                // Keep the MouseArea enabled across the mode change.
+                if (board.scoring) {
+                    board.playable = true
+                    board.scoring = false
+                } else {
+                    board.scoring = true
+                    board.playable = false
+                }
+                break
+            case 'lock':
+                if (board.scoring) {
+                    board.scoring = false
+                    board.scoring = true
+                } else {
+                    board.playable = false
+                    board.playable = true
+                }
+                break
+            }
+            const afterChange = board.preview
+            mouseMove(surface, next, y)
+            const afterDrag = board.preview
+            mouseRelease(surface, next, y)
+            compare(afterChange, -1, 'Change clears the candidate')
+            compare(afterDrag, -1, 'Held drag cannot recreate the candidate')
+            compare(board.preview, -1, 'Held release cannot leave a preview')
+            compare(plays.count, 0, 'Held release cannot play')
+            compare(marks.count, 0, 'Held release cannot mark')
+
+            mouseClick(surface, next, y)
+            if (board.scoring) {
+                compare(marks.count, 1)
+                compare(marks.signalArguments[0][0], target)
+                compare(plays.count, 0)
+                compare(board.preview, -1)
+            } else if (board.tapToPlay) {
+                compare(plays.count, 1)
+                compare(plays.signalArguments[0][0], target)
+                compare(marks.count, 0)
+                compare(board.preview, -1)
+            } else {
+                compare(board.preview, target)
+                compare(plays.count, 0)
+                compare(marks.count, 0)
+            }
         }
         function test_resizeAndMarks() {
             reset(19)

@@ -35,7 +35,6 @@ Rectangle {
         switch (msg.kind) {
         case 'status':
             if (session.boardToken && msg.boardToken !== session.boardToken) {
-                board.clearPreview()
                 confirming = null
                 if (!msg.boardToken) {
                     black = {text:'--:--', periods:0, overtime:false}
@@ -126,6 +125,7 @@ Rectangle {
                 side: session.mine; playable: !!session.canPlay && !root.confirming && !root.recovering
                 scoring: screen === 'scoring' && !!session.canAct && !root.recovering
                 tapToPlay: !!session.tapToPlay
+                boardToken: session.boardToken
                 onPlay: point => root.play(point)
                 onMark: point => root.send({action:'mark',point:point})
             }
