@@ -187,6 +187,9 @@ async def exercise(client):
         await emit(i, "move", dict(move_number=len(games[i]["moves"]), move=move))
         await emit(i, "clock", games[i]["clock"])
 
+    await button("Settings")
+    await ui("setting", label="Auto-advance", checked=False)
+    await button("Back")
     await ui("inspect", label="Sign in with OGS", absent=["Correspondence"])
     request = await account(7, button("Sign in with OGS"))
     request.set_result([])
@@ -400,3 +403,161 @@ async def exercise(client):
     await ui("quit")
     return dict(positions_checked=positions, thumbnails_checked=thumbnails, overview_gets=client.gets,
                 subscriptions=client.opens, moves_received=client.moves, recovery=["confirmed", "not confirmed"])
+
+
+async def enable_auto_advance(client, settings):
+    await client.ui("button", label="Settings")
+    await client.ui("inspect", text="Correspondence")
+    await client.ui("inspect", text="After playing, open the next game needing attention or return to the game list.")
+    await client.ui("setting", label="Auto-advance", checked=True, toggle=True, photo="auto-advance-setting")
+    assert json.loads((settings / "preferences.json").read_text())["auto-advance"] is True
+    await client.ui("quit")  # No Back or sign-in needed to persist the change.
+
+
+async def exercise_auto_advance(client):
+    ui = client.ui
+    games = roster()
+    games = {i: games[i] for i in (60, 61, 62, 63)}
+    source, target, scoring = 60, 63, 62
+    del games[source]["paused_since"]
+    games[source]["clock"]["black_time"]["thinking_time"] = 3600
+    games[target]["time_control"] = FISCHER
+    for i in range(80, 88):
+        clock = dict(games[source]["clock"], game_id=i, black_time=dict(thinking_time=4 * 3600))
+        games[i] = dict(games[source], game_id=i, width=11, height=11, clock=clock,
+                        players=dict(games[source]["players"], white=dict(id=9, username=f"Ash {i}")))
+
+    async def event(name, data):
+        await client.ws.send(json.dumps([name, data]))
+
+    async def emit(i, kind, data):
+        await event(f"game/{i}/{kind}", data)
+
+    def connect(i):
+        return ("game/connect", dict(game_id=i, chat=False))
+
+    async def button(label):
+        await ui("button", label=label)
+
+    async def board(i, *, mine, submitted=False, uncertain=False):
+        moves = games[i]["moves"]
+        await ui("board", ply=len(moves), last=client.point(moves[-1]), stones=client.position(moves),
+                 mine=mine, submitted=submitted, uncertain=uncertain)
+
+    async def open_game(i):
+        await client.exchange(ui("open", opponent=games[i]["players"]["white"]["username"]), *connect(i))
+        await load(i)
+        await ui("inspect", label="Pass")
+
+    async def load(i):
+        client.size = games[i]["width"]
+        await emit(i, "gamedata", games[i])
+
+    async def back(i):
+        response = await client.exchange(ui("back"), "game/disconnect", dict(game_id=i), ack=False, fetch=True)
+        response.set_result(snapshot(games))
+        await ui("inspect", label="Refresh")
+
+    async def move(i, stone, *, ack=True):
+        return await client.exchange(ui("move", point=client.point(stone)), "game/move",
+                                     dict(game_id=i, move=stone), ack=ack)
+
+    async def broadcast(i, stone):
+        append(games[i], stone)
+        await emit(i, "move", dict(move_number=len(games[i]["moves"]), move=stone))
+        await emit(i, "clock", games[i]["clock"])
+
+    async def recover(i):
+        response = await client.exchange(client.ws.close(), *connect(i), login=7, fetch=True)
+        await board(i, mine=False, submitted=True, uncertain=True)
+        await ui("pending")
+        return response
+
+    async def advance(i, confirmation, *, next_game=None):
+        response = await client.exchange(confirmation, "game/disconnect", dict(game_id=i), ack=False,
+                                         then=connect(next_game) if next_game else None, fetch=next_game is None)
+        if next_game is not None:
+            await load(next_game)
+        else:
+            response.set_result(snapshot(games))
+            await ui("inspect", label="Refresh", absentLabels=["Back to games", "Play", "Accept score"],
+                     photo="auto-advance-fallback")
+
+    await button("Settings")
+    await ui("setting", label="Auto-advance", checked=True)
+    await button("Back")
+    response = await client.exchange(button("Sign in with OGS"), "automatch/list", {}, login=7, fetch=True, ack=False)
+    response.set_result(snapshot(games))
+    await button("Correspondence")
+    await ui("inspect", text="Page 1 of 2")
+    await ui("row", index=0, texts=["Cedar", "Your turn"])
+    await ui("row", index=7, texts=["Ash 86", "Unsupported board size · Use OGS"], enabled=False)
+    await button("Next")
+    await ui("row", index=1, texts=["Maple", "Your turn"])
+    await ui("row", index=2, texts=[LONG_WHITE, "Needs scoring"])
+    await button("Previous")
+
+    await open_game(source)
+    await ui("preview", point=40, controls={"Play": True, "Cancel": True})
+    await back(source)
+    await open_game(source)
+    await move(source, "..")
+    await broadcast(source, "..")
+    await board(source, mine=False)
+    await broadcast(source, "bb")
+    await board(source, mine=True)
+
+    frame = await move(source, "ee", ack=False)
+    await ui("pending")
+    await board(source, mine=False, submitted=True)
+    await client.ws.send(json.dumps([frame[2], None, {"message": "rejected"}]))
+    await ui("inspect", text="OGS rejected the request. Check the game and try again.")
+    await board(source, mine=True)
+
+    await move(source, "ff", ack=False)
+    response = await recover(source)
+    response.set_result(snapshot(games))
+    await load(source)
+    await ui("inspect", text="Last move not confirmed. Check the board before playing.")
+    await board(source, mine=True)
+
+    await move(source, "gg", ack=False)
+    response = await recover(source)
+    append(games[source], "gg")
+    append(games[source], "cc")  # Conditional reply: Cedar is still first in attention order.
+    await advance(source, load(source), next_game=target)
+    response.set_result(snapshot(games))
+    await board(target, mine=True)
+
+    # Another client has played Cedar; the next eligible game now needs scoring.
+    append(games[source], "hh")
+    await event("active_game", dict(id=source, player_to_move=9, move_number=len(games[source]["moves"])))
+    await move(target, "ss")
+    await board(target, mine=False, submitted=True)  # A success ACK alone isn't a position.
+    await advance(target, broadcast(target, "ss"), next_game=scoring)
+    game = games[scoring]
+    await ui("score", board=client.position(game["moves"]), stones="aa", blackTotal="0", whiteTotal="175.5",
+             controls={"Accept score": True, "Reject & resume": True}, photo="auto-advance-scoring")
+    await client.exchange(button("Accept score"), "game/removed_stones/accept",
+                          dict(game_id=scoring, stones="aa", strict_seki_mode=False))
+    await emit(scoring, "removed_stones_accepted", dict(phase="finished", winner=9, outcome="175.5 points"))
+    await ui("inspect", text="White wins · 175.5 points", controls={"Back to games": True})
+    del games[scoring]
+
+    append(games[target], "rr")
+    await back(scoring)
+    await button("Next")
+    await open_game(target)
+    await move(target, "qq")
+    # Unsupported rows still need attention, and the only supported rows are Waiting.
+    await advance(target, broadcast(target, "qq"))
+    await ui("inspect", text="8 need attention   /   11 total")
+    await button("Back")
+    await button("Back to main lobby")
+    await ui("inspect", label="Sign in with OGS")
+    await ui("quit")
+    assert client.moves == [(source, ".."), (source, "ee"), (source, "ff"), (source, "gg"),
+                            (target, "ss"), (target, "qq")]
+    return dict(subscriptions=client.opens, moves_received=client.moves,
+                checks=["saved across restart", "later page", "scoring", "fallback", "pass and back stay manual",
+                        "ACK only", "rejected", "recovery absent", "recovery confirmed"])

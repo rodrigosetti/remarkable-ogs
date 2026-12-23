@@ -249,6 +249,22 @@ impl Roster {
         self.rows.get(&id)?.selection(user, self.destination?)
     }
 
+    pub(super) fn next_attention(&self, user: u64, current: u64) -> Option<(u64, Selection)> {
+        self.rows
+            .iter()
+            .filter_map(|(&id, row)| {
+                if id == current || !row.correspondence() {
+                    return None;
+                }
+                let mine = row.players.iter().position(|p| p.id == Some(user));
+                let action = row.action(user, mine)?;
+                let selection = row.selection(user, Speed::Correspondence)?;
+                Some((row.lobby_key(id, Some(action)), selection))
+            })
+            .min_by_key(|(key, _)| *key)
+            .map(|((_, _, id), selection)| (id, selection))
+    }
+
     pub fn has_live(&self, user: u64) -> bool {
         self.rows
             .values()
@@ -269,7 +285,7 @@ impl Roster {
                 continue;
             }
             let action = row.action(user, mine);
-            let key = (action.is_none(), row.expiration().unwrap_or(i64::MAX), id);
+            let key = row.lobby_key(id, action);
             let reason = row.unsupported();
             let live = !row.correspondence();
             if live {
@@ -654,6 +670,10 @@ impl Row {
             return Some("Unsupported live clock");
         }
         None
+    }
+
+    fn lobby_key(&self, id: u64, action: Option<&str>) -> (bool, i64, u64) {
+        (action.is_none(), self.expiration().unwrap_or(i64::MAX), id)
     }
 
     fn action(&self, user: u64, mine: Option<usize>) -> Option<&'static str> {

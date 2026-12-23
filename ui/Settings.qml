@@ -27,6 +27,14 @@ Column {
         checked: !!settings.session.preferences?.['tap-to-play']
         onToggled: checked => settings.action({action:'setpreference', key:'tap-to-play', enabled:checked})
     }
+    Text { text: 'Correspondence'; font.pixelSize: 48; font.bold: true }
+    ToggleRow {
+        width: parent.width
+        label: 'Auto-advance'
+        description: 'After playing, open the next game needing attention or return to the game list.'
+        checked: !!settings.session.preferences?.['auto-advance']
+        onToggled: checked => settings.action({action:'setpreference', key:'auto-advance', enabled:checked})
+    }
     Text {
         visible: text.length > 0
         width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText

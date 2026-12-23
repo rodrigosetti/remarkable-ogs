@@ -451,6 +451,16 @@ class Acceptance {
             row(cmd);
         } else if (action == "thumbnails") {
             thumbnails(cmd);
+        } else if (action == "setting") {
+            screen("settings");
+            const auto label = cmd["label"].toString();
+            if (cmd["toggle"].toBool())
+                button(label);
+            auto *item = control(label, "label");
+            const auto state = cmd["checked"].toBool() ? "On" : "Off";
+            until([&] { return find(item, "text", state) != nullptr; }, "wrong setting state");
+            if (cmd.contains("photo"))
+                save(view.grabWindow(), cmd["photo"].toString());
         } else if (action == "inspect") {
             if (cmd.contains("text"))
                 control(cmd["text"].toString(), "text");

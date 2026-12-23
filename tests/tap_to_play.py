@@ -62,7 +62,7 @@ async def exercise_tap_to_play(launch, settings):
     async with launch(7, 19, snapshot({42: live})) as client:
         await tap_control(client, "Settings")
         await client.ui("inspect", text=description)
-        await client.ui("inspect", text="Off")
+        await client.ui("setting", label="Tap to play", checked=False)
         await tap_control(client, "Back")
         await signin(client)
         await resume(client, live)
@@ -84,10 +84,11 @@ async def exercise_tap_to_play(launch, settings):
     async with launch(7, 19) as client:
         await tap_control(client, "Settings")
         for checked in (True, False, True):
-            await tap_control(client, "Tap to play")
-            await client.ui("inspect", text="On" if checked else "Off", photo="enabled" if checked else "disabled")
+            await client.ui("setting", label="Tap to play", checked=checked, toggle=True,
+                            photo="enabled" if checked else "disabled")
             check(json.loads((settings / "preferences.json").read_text())["tap-to-play"] is checked,
                   "toggle did not save before leaving Settings")
+        await client.ui("setting", label="Auto-advance", checked=True, toggle=True)
         await tap_control(client, "Back")
         await cross_mode(client, settings)  # Both engine boards still require an explicit Play.
         await signin(client)
@@ -147,7 +148,8 @@ async def exercise_tap_to_play(launch, settings):
     # A new process (same device settings) keeps the preference. It is live-only.
     async with launch(7, 19, snapshot({42: resumed, 43: daily})) as client:
         await tap_control(client, "Settings")
-        await client.ui("inspect", text="On")
+        await client.ui("setting", label="Tap to play", checked=True)
+        await client.ui("setting", label="Auto-advance", checked=False, toggle=True)
         await tap_control(client, "Back")
         await signin(client)
         await tap_control(client, "Correspondence")

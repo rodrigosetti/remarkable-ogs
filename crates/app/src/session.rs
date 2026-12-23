@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 const QUICK_MATCH_SIZE: &str = "quick-match-size";
 const TAP_TO_PLAY: &str = "tap-to-play";
+const AUTO_ADVANCE: &str = "auto-advance";
 
 fn board_size<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BoardSize, D::Error> {
     BoardSize::new(usize::deserialize(input)?).map_err(serde::de::Error::custom)
@@ -580,17 +581,45 @@ impl Session {
         });
     }
 
-    fn leave(&mut self) {
+    fn disconnect_board(&mut self) -> bool {
         debug_assert!(self.submitted.is_none());
-        if let Some(sub) = self.subscription.take() {
-            if self.online {
-                self.send(json!(["game/disconnect",{"game_id":sub.id}]));
-            }
-            self.route(None);
-            self.refresh();
-        }
         self.game = None;
         self.pending = None;
+        let Some(sub) = self.subscription.take() else {
+            return false;
+        };
+        if self.online {
+            self.send(json!(["game/disconnect",{"game_id":sub.id}]));
+        }
+        self.route(None);
+        true
+    }
+
+    fn leave(&mut self) {
+        if self.disconnect_board() {
+            self.refresh();
+        }
+    }
+
+    fn advance_after_play(&mut self, confirmed: Action, now: u64) -> bool {
+        if !matches!(confirmed, Action::Move { point: Some(_), .. })
+            || !self.preferences.get(AUTO_ADVANCE).copied().unwrap_or(false)
+        {
+            return false;
+        }
+        let Some(sub) = self.subscription else {
+            return false;
+        };
+        if sub.origin.speed() != Speed::Correspondence {
+            return false;
+        }
+        if let Some((id, selection)) = self.roster.next_attention(self.user, sub.id) {
+            self.disconnect_board();
+            self.join(id, Origin::List(selection), now);
+        } else {
+            self.leave();
+        }
+        true
     }
 
     // Bind every UI command to the board on which it was issued. A new join
@@ -943,6 +972,7 @@ impl Session {
             }
         }
         self.note.clear();
+        let mut confirmed_action = None;
         if let Some(action) = self.submitted {
             let confirmed = action.observed(&game);
             // Only a requested resync can establish absence. A duplicate
@@ -960,6 +990,7 @@ impl Session {
             } else if !confirmed && game.phase != Phase::Finished {
                 self.note = "Action not confirmed. Check the updated game.".into();
             }
+            confirmed_action = confirmed.then_some(action);
             self.submitted = None;
         }
         for (id, rank) in game.ids.into_iter().zip(&mut game.ranks) {
@@ -970,14 +1001,19 @@ impl Session {
                 *rank = rank.or(self.rank);
             }
         }
-        game.snapshot(&mut self.ui);
-        game.sync_clocks(now, &mut self.ui);
         if let Some(sub) = &mut self.subscription {
             sub.failed = false;
             let id = sub.id;
             self.roster.gamedata(id, data, self.user);
             self.roster.board(id, &game, self.server_ms(now), now, true);
-            self.route((game.phase != Phase::Finished).then_some(id));
+        }
+        if confirmed_action.is_some_and(|action| self.advance_after_play(action, now)) {
+            return Ok(());
+        }
+        game.snapshot(&mut self.ui);
+        game.sync_clocks(now, &mut self.ui);
+        if let Some(sub) = self.subscription {
+            self.route((game.phase != Phase::Finished).then_some(sub.id));
         }
         self.game = Some(game);
         self.pending = None;
@@ -1346,16 +1382,21 @@ impl Session {
                     }
                     _ => return Ok(false),
                 }
-                if resolved {
-                    self.submitted = None;
+                let confirmed_move = if resolved {
                     self.pending = None;
-                }
+                    self.submitted.take().filter(|_| kind == "move")
+                } else {
+                    None
+                };
                 if matches!(
                     kind,
                     "move" | "clock" | "phase" | "removed_stones" | "removed_stones_accepted"
                 ) && let Some(game) = &self.game
                 {
                     self.roster.board(id, game, server, now, kind == "move");
+                }
+                if let Some(action) = confirmed_move {
+                    self.advance_after_play(action, now);
                 }
             }
         }

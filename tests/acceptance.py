@@ -177,6 +177,7 @@ class Client:
         check(frame[:2] == [name, payload], f"expected {name} {payload}, got {frame}")
         if ack:
             await self.ws.send(json.dumps([frame[2], None]))
+        return frame
 
 
 async def search(client, saved, size, reconnect):
@@ -217,7 +218,7 @@ class DailyClient(Client):
         super().__init__(child)
         self.account = None
         self.login = None
-        self.command = None
+        self.expected = []
         self.fetch = None
         self.subscription = None
         self.moves = []
@@ -234,17 +235,17 @@ class DailyClient(Client):
         if name == "game/latency":
             check(self.subscription and data["game_id"] == self.subscription, "latency for hidden game")
             return
-        check(name == self.command, f"unexpected {name}, expected {self.command}")
-        self.command = None
+        check(self.expected and name == self.expected[0], f"unexpected {name}, expected {self.expected}")
+        self.expected.pop(0)
         if name == "game/connect":
             check(self.subscription in (None, data["game_id"]), "second board subscription")
             self.subscription = data["game_id"]
             self.opens.append(self.subscription)
-        elif name in ("game/disconnect", "game/move"):
+        elif name in ("game/disconnect", "game/move", "game/removed_stones/accept"):
             check(data["game_id"] == self.subscription, "command for hidden board")
             if name == "game/disconnect":
                 self.subscription = None
-            else:
+            elif name == "game/move":
                 self.moves.append((self.subscription, data["move"]))
 
     async def overview(self, player):
@@ -255,19 +256,21 @@ class DailyClient(Client):
         started.set()
         return await response
 
-    async def exchange(self, trigger, command=None, payload=None, *, login=None, fetch=False, ack=True):
-        self.command = command
+    async def exchange(self, trigger, command=None, payload=None, *, login=None, fetch=False, ack=True, then=None):
+        self.expected = ([command] if command else []) + ([then[0]] if then else [])
         self.login = login
         if fetch:
             started = asyncio.Event()
             response = asyncio.get_running_loop().create_future()
             self.fetch = started, response
         await trigger
-        if command:
-            await self.expect(command, payload, ack=ack)
+        frame = await self.expect(command, payload, ack=ack) if command else None
+        if then:
+            await self.expect(*then)
         if fetch:
             await asyncio.wait_for(started.wait(), 5)
             return response
+        return frame
 
     def point(self, move):
         return decode(move, self.size)
@@ -561,7 +564,7 @@ async def play(clients, engine, record, directory, settings, saved, preference):
 
 async def scenario(directory, size, record, settings, saved=None, preference=None, *, tap_play=False):
     from websockets.asyncio.server import serve
-    from correspondence import NOW, exercise
+    from correspondence import NOW, exercise, exercise_auto_advance, enable_auto_advance
 
     daily = size is None and not tap_play
     active_games = []
@@ -643,23 +646,28 @@ async def scenario(directory, size, record, settings, saved=None, preference=Non
             from tap_to_play import exercise_tap_to_play
 
             result = await exercise_tap_to_play(launch, settings / "7")
+        elif daily:
+            async with launch(7, size) as client:
+                result = await exercise(client)
+                check(client.commands.empty() and client.subscription is None, "extra command or open game")
+            async with launch(7, size) as client:
+                await enable_auto_advance(client, settings / "7")
+            async with launch(7, size) as client:
+                result["auto_advance"] = await exercise_auto_advance(client)
+                check(client.commands.empty() and client.subscription is None, "extra command or open game")
         else:
-            for player in (7,) if daily else PLAYERS:
+            for player in PLAYERS:
                 await stack.enter_async_context(launch(player, size))
-            if daily:
-                result = await exercise(clients[7])
-            else:
-                engine = Referee(await stack.enter_async_context(process(
-                    "gnugo", "--mode", "gtp", "--level", "0", "--never-resign", "--chinese-rules", "-r", "23")), size)
-                result = await play(clients, engine, record, directory, settings, saved, preference)
+            engine = Referee(await stack.enter_async_context(process(
+                "gnugo", "--mode", "gtp", "--level", "0", "--never-resign", "--chinese-rules", "-r", "23")), size)
+            result = await play(clients, engine, record, directory, settings, saved, preference)
     if failures:
         raise failures[0]
     if tap_play:
         print(f"PASS Tap to play {result} — {directory}")
         return result
     if daily:
-        check(closed == [7, 7, 7, 7, 9], f"unexpected socket closures: {closed}")
-        check(clients[7].commands.empty() and clients[7].subscription is None, "extra command or open game")
+        check(closed == [7, 7, 7, 7, 9, 7, 7, 7], f"unexpected socket closures: {closed}")
         print(f"PASS correspondence {result} — {directory}")
         return result
     expected = [7, 7, 7, 9, 9] if record else [7, 7, 7, 9, 9, 9]
