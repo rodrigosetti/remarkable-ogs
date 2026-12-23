@@ -308,6 +308,7 @@ dependencies = [
  "futures-util",
  "goban-core",
  "goban-storage",
+ "httparse",
  "qrcode",
  "rand 0.9.5",
  "reqwest",

@@ -13,13 +13,14 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::mpsc::{Receiver, Sender},
     time::timeout,
 };
 
 const PORT: u16 = 8765;
+const CALLBACK_HEAD_LIMIT: usize = 16 * 1024;
 const AUTHORIZE: &str = "https://online-go.com/oauth2/authorize/";
 const PHONE_REDIRECT: &str = "https://rodrigosetti.github.io/remarkable-ogs/";
 
@@ -93,13 +94,7 @@ enum Callback {
     Code(String),
 }
 
-fn parse_callback(line: &str, expected: &str) -> Callback {
-    let Some(query) = line
-        .strip_prefix("GET /callback?")
-        .and_then(|s| s.strip_suffix(" HTTP/1.1"))
-    else {
-        return Callback::Ignore;
-    };
+fn parse_callback(query: &str, expected: &str) -> Callback {
     let mut params = Url::parse(AUTHORIZE).unwrap();
     params.set_query(Some(query));
     let (mut code, mut state, mut denied) = (None, None, false);
@@ -121,36 +116,82 @@ fn parse_callback(line: &str, expected: &str) -> Callback {
     }
 }
 
+fn parse_head(head: &[u8], authority: &str, state: &str) -> Callback {
+    // httparse tolerates leading blank lines; the callback requires GET first.
+    if !head.starts_with(b"GET ") {
+        return Callback::Ignore;
+    }
+
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut request = httparse::Request::new(&mut headers);
+    let mut extra;
+    let status = match request.parse(head) {
+        Err(httparse::Error::TooManyHeaders) => {
+            // Each header takes at least three bytes (`a:\n`). Keep the
+            // existing byte limit without imposing a separate header count limit.
+            extra = vec![httparse::EMPTY_HEADER; head.len() / 3];
+            request = httparse::Request::new(&mut extra);
+            request.parse(head)
+        }
+        status => status,
+    };
+    if !matches!(status, Ok(httparse::Status::Complete(_)))
+        || request.method != Some("GET")
+        || request.version != Some(1)
+    {
+        return Callback::Ignore;
+    }
+    let Some(query) = request
+        .path
+        .and_then(|path| path.strip_prefix("/callback?"))
+    else {
+        return Callback::Ignore;
+    };
+    let mut hosts = request
+        .headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("host"));
+    if hosts.next().map(|header| header.value) != Some(authority.as_bytes())
+        || hosts.next().is_some()
+    {
+        return Callback::Ignore;
+    }
+    parse_callback(query, state)
+}
+
+async fn read_callback(
+    stream: &mut TcpStream,
+    authority: &str,
+    state: &str,
+) -> std::io::Result<Callback> {
+    let mut head = vec![0; CALLBACK_HEAD_LIMIT];
+    let mut used: usize = 0;
+    while used < head.len() {
+        let read = stream.read(&mut head[used..]).await?;
+        if read == 0 {
+            break;
+        }
+        // Find the empty line (CRLF or LF), retaining enough overlap for a
+        // split terminator. Parse once, without inspecting any following body.
+        let start = used.saturating_sub(2);
+        let end = used + read;
+        for i in start..end {
+            if head[start..=i].ends_with(b"\n\r\n") || head[start..=i].ends_with(b"\n\n") {
+                return Ok(parse_head(&head[..=i], authority, state));
+            }
+        }
+        used = end;
+    }
+    Ok(Callback::Ignore)
+}
+
 async fn callback(
     mut stream: TcpStream,
     authority: &str,
     state: &str,
 ) -> std::io::Result<Callback> {
-    // A browser may preconnect, or request a favicon. Only the registered
-    // origin, path and this sign-in's state can complete the pending grant.
-    let mut lines = BufReader::new((&mut stream).take(16 * 1024)).lines();
-    let first = lines.next_line().await?.unwrap_or_default();
-    let mut host = false;
-    let result = loop {
-        let Some(line) = lines.next_line().await? else {
-            break Callback::Ignore;
-        };
-        if line.is_empty() {
-            break if host {
-                parse_callback(&first, state)
-            } else {
-                Callback::Ignore
-            };
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("host")
-        {
-            if host || value.trim() != authority {
-                break Callback::Ignore;
-            }
-            host = true;
-        }
-    };
+    // Preconnects and unrelated requests must not complete a pending grant.
+    let result = read_callback(&mut stream, authority, state).await?;
     let (status, body) = match result {
         Callback::Ignore => ("400 Bad Request", "Invalid sign-in callback."),
         Callback::Denied => ("200 OK", "OGS sign-in declined. You can close this tab."),
@@ -319,25 +360,111 @@ mod tests {
 
     #[test]
     fn callback_binds_code_and_denial_to_exactly_one_state() {
-        for target in [
-            "/other?state=s&code=c",
-            "/callback?code=c",
-            "/callback?state=s&state=x&code=c",
-            "/callback?state=s&code=x&code=y",
-            "/callback?state=x&error=access_denied",
+        for query in [
+            "code=c",
+            "state=s&st%61te=x&code=c",
+            "state=s&code=x&code=y",
+            "state=x&error=access_denied",
+            "state=s&error=a&error=b",
         ] {
-            assert_eq!(
-                parse_callback(&format!("GET {target} HTTP/1.1"), "s"),
-                Callback::Ignore
-            );
+            assert_eq!(parse_callback(query, "s"), Callback::Ignore);
+        }
+        for query in ["state=s&error=access_denied&code=c", "state=s&code="] {
+            assert_eq!(parse_callback(query, "s"), Callback::Denied);
         }
         assert_eq!(
-            parse_callback("GET /callback?state=s&error=access_denied HTTP/1.1", "s"),
-            Callback::Denied
-        );
-        assert_eq!(
-            parse_callback("GET /callback?code=a%2Bb&state=s HTTP/1.1", "s"),
+            parse_callback("code=a%2Bb&state=s", "s"),
             Callback::Code("a+b".into())
         );
+    }
+
+    #[tokio::test]
+    async fn callback_requires_a_complete_bounded_http_head() {
+        const HOST: &str = "127.0.0.1:8765";
+        const START: &str = "GET /callback?state=s&code=synthetic-code HTTP/1.1\r\n";
+        let normal = format!("{START}hOsT:\t{HOST} \r\n");
+        let padding = format!("{normal}X-Pad: ");
+        let exact = format!(
+            "{padding}{}\r\n\r\n",
+            "x".repeat(CALLBACK_HEAD_LIMIT - padding.len() - 4)
+        );
+        let oversized = format!(
+            "{padding}{}\r\n\r\n",
+            "x".repeat(CALLBACK_HEAD_LIMIT - padding.len() - 3)
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for (head, expected) in [
+            (
+                format!("{normal}\r\n"),
+                Callback::Code("synthetic-code".into()),
+            ),
+            (exact, Callback::Code("synthetic-code".into())),
+            (
+                format!("{normal}{}\r\n", "X:\r\n".repeat(64)),
+                Callback::Code("synthetic-code".into()),
+            ),
+            (oversized, Callback::Ignore),
+            (normal.clone(), Callback::Ignore),
+            (String::new(), Callback::Ignore),
+            (format!("{normal}Not a header\r\n\r\n"), Callback::Ignore),
+            (format!("{normal}Host: {HOST}\r\n\r\n"), Callback::Ignore),
+            (format!("{START}X: no-host\r\n\r\n"), Callback::Ignore),
+            (
+                format!("{normal}\r\n").replace("/callback?", "/callback/?"),
+                Callback::Ignore,
+            ),
+            (
+                format!("{normal}\r\n").replace("HTTP/1.1", "HTTP/1.0"),
+                Callback::Ignore,
+            ),
+            (
+                format!("{normal}\r\n").replace("GET ", "POST "),
+                Callback::Ignore,
+            ),
+            (
+                format!("GET /callback?state=s&error=access_denied HTTP/1.1\nHost: {HOST}\n\n"),
+                Callback::Denied,
+            ),
+        ] {
+            let mut client = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            let (result, reply) = timeout(Duration::from_secs(2), async {
+                tokio::join!(callback(server, HOST, "s"), async {
+                    if head.len() > CALLBACK_HEAD_LIMIT {
+                        // Keep the socket open: the missing final byte must not
+                        // make the server wait for EOF or the read deadline.
+                        client
+                            .write_all(&head.as_bytes()[..CALLBACK_HEAD_LIMIT])
+                            .await
+                            .unwrap();
+                    } else {
+                        // Split the final blank line, including CR from LF.
+                        let (first, last) = head.as_bytes().split_at(head.len().saturating_sub(1));
+                        client.write_all(first).await.unwrap();
+                        tokio::task::yield_now().await;
+                        client.write_all(last).await.unwrap();
+                        client.shutdown().await.unwrap();
+                    }
+                    let mut reply = String::new();
+                    client.read_to_string(&mut reply).await.unwrap();
+                    reply
+                })
+            })
+            .await
+            .unwrap();
+            let status = if expected == Callback::Ignore {
+                "HTTP/1.1 400 Bad Request"
+            } else {
+                "HTTP/1.1 200 OK"
+            };
+            assert_eq!(result.unwrap(), expected);
+            assert!(reply.starts_with(status));
+            assert!(reply.contains("\r\nCache-Control: no-store\r\n"));
+            assert!(reply.contains("\r\nReferrer-Policy: no-referrer\r\n"));
+            assert!(!reply.contains("synthetic-code"));
+            assert!(!reply.contains("access_denied"));
+        }
     }
 }
