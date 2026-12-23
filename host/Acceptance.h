@@ -1,79 +1,23 @@
 #pragma once
-#include <QElapsedTimer>
+#include "QtDriver.h"
 #include <QFile>
 #include <QJSValue>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
-#include <QQuickItem>
-#include <QQuickView>
-#include <QTest>
 #include <cmath>
-#include <stdexcept>
 
 // Read QML labels for synchronization; inspect rendered pixels for the board.
-class Acceptance {
-    QQuickView &view;
-    QQuickItem *root;
+class Acceptance : private QtDriver {
     QString side, directory;
     int ply = 0;
 
     QJSValue field(const char *key) const {
         return root->property("session").value<QJSValue>().property(key);
     }
-    template <class Predicate> void until(Predicate ready, const char *message, int timeoutMs = 4000) {
-        QElapsedTimer timer;
-        timer.start();
-        while (!ready()) {
-            if (timer.elapsed() > timeoutMs)
-                throw std::runtime_error(message);
-            QTest::qWait(1);
-        }
-    }
-    void screen(QString expected) {
-        until([&] { return field("screen").toString() == expected; }, "wrong screen");
-    }
-    QQuickItem *find(QQuickItem *item, const char *key, const QString &text, bool disabled = false) {
-        if (!item->isVisible() || (!disabled && !item->isEnabled()) || item->opacity() == 0)
-            return nullptr;
-        if (item->width() > 0 && item->height() > 0) {
-            const auto rendered = item->property(key).toString();
-            if (QStringView(u"text") == QLatin1StringView(key) &&
-                item->property("fullText").isValid() && item->property("fullText").toString() == text) {
-                const auto suffix = item->property("suffix").toString();
-                // Validate the rendered label even when the fixture supplies the full name.
-                if (rendered.endsWith(suffix) && !item->property("truncated").toBool() &&
-                    item->property("contentWidth").toReal() <= item->width()) {
-                    const auto visibleName = rendered.chopped(suffix.size());
-                    if (rendered == text || (visibleName.endsWith(QChar(0x2026)) &&
-                                             text.startsWith(visibleName.chopped(1))))
-                        return item;
-                }
-            } else if (rendered == text) {
-                return item;
-            }
-        }
-        for (auto *child : item->childItems())
-            if (auto *match = find(child, key, text, disabled))
-                return match;
-        return nullptr;
-    }
-    void tap(QPoint point) {
-        QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, point);
-    }
-    QQuickItem *control(const QString &value, const char *key) {
-        QQuickItem *item = nullptr;
-        until([&] { return (item = find(root, key, value)) != nullptr; },
-              qPrintable("missing or disabled: " + value));
-        return item;
-    }
-    void button(const QString &value, const char *key = "label") {
-        auto *item = control(value, key);
-        // A just-shown Column may still have its previous screen's geometry.
-        for (auto *parent = item->parentItem(); parent; parent = parent->parentItem())
-            parent->ensurePolished();
-        tap(item->mapToScene(item->boundingRect().center()).toPoint());
+    void screen(const QString &expected) {
+        until([&] { return field("screen").toString() == expected; }, "expected screen '" + expected + "'");
     }
     void controls(const QJsonObject &cmd) {
         const auto states = cmd["controls"].toObject();
@@ -103,7 +47,7 @@ class Acceptance {
                 if (!find(item, "text", text.toString(), true))
                     return false;
             return true;
-        }, qPrintable("wrong row: " + name + " " + texts.first().toString()));
+        }, "wrong row: " + name + " " + texts.first().toString());
     }
     void clocks(const QJsonObject &cmd) {
         // Match each name, bank and clock family in its own visible panel.
@@ -486,7 +430,7 @@ class Acceptance {
             auto *back = root->findChild<QQuickItem *>("backToGames");
             if (!back || !back->isVisible() || back->isEnabled())
                 throw std::runtime_error("Back not locked during submission");
-            tap(back->mapToScene(back->boundingRect().center()).toPoint());
+            tap(*back);
             if (field("canAct").toBool() || field("canPlay").toBool())
                 throw std::runtime_error("action available before confirmation");
         } else if (action == "back") {
@@ -596,7 +540,7 @@ class Acceptance {
 
   public:
     explicit Acceptance(QQuickView &window)
-        : view(window), root(view.rootObject()), side(qEnvironmentVariable("GOBAN_TEST_PLAYER")),
+        : QtDriver(window), side(qEnvironmentVariable("GOBAN_TEST_PLAYER")),
           directory(qEnvironmentVariable("GOBAN_TEST_DIR")) {}
     int run(bool offlineGame) {
         try {

@@ -1,5 +1,6 @@
 #include <QJSValue>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
 #include <QScreen>
@@ -9,6 +10,7 @@
 #include <QQuickItem>
 #include "Endpoint.h"
 #include "Acceptance.h"
+#include "QtDriver.h"
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QResource>
@@ -26,12 +28,6 @@
 static void require(bool ok, const char *label) {
     if (!ok)
         qFatal("Goban: %s", label);
-}
-
-static void settle(int ms) {
-    QEventLoop loop;
-    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
-    loop.exec();
 }
 
 #ifdef Q_OS_MACOS
@@ -72,13 +68,17 @@ static void report(const char *name, rusage_info_v2 before, rusage_info_v2 after
 #endif
 
 static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
+    QtDriver driver(view);
     auto *root = view.rootObject();
     auto read = [root](const char *key) { return root->property(key).toInt(); };
     auto screen = [root] { return root->property("screen").toString(); };
+    auto session = [root] { return root->property("session").value<QJSValue>(); };
+    auto waitScreen = [&](const QString &expected) {
+        driver.until([&] { return screen() == expected; }, "expected screen '" + expected + "'", 2000);
+    };
     auto send = [root](QVariantMap data) {
         require(QMetaObject::invokeMethod(root, "send", Q_ARG(QVariant, QVariant(data))),
                 "intent delivery");
-        settle(60);
     };
     auto photo = [&](QString name) {
         const auto image = view.grabWindow();
@@ -86,42 +86,28 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
         QDir().mkpath("dist/screenshots");
         require(image.save("dist/screenshots/" + name + ".png"), "save screenshot");
     };
-    auto click = [&](int x, int y) {
-        QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, QPoint(x, y));
-    };
-    require(QTest::qWaitFor(
-                [&] {
-                    if (mode != "signin")
-                        return screen() == "play";
-                    const auto session = root->property("session").value<QJSValue>();
-                    return screen() == "signin" && !session.property("busy").toBool();
-                },
-                5000),
-            "waiting for backend initialization");
-    settle(120);
     if (mode == "signin") {
-        const auto session = root->property("session").value<QJSValue>();
-        require(screen() == "signin" && !session.property("busy").toBool() &&
-                    !session.property("online").toBool() && !session.property("saved").toBool() &&
-                    session.property("user").toString().isEmpty(),
+        driver.until([&] { return screen() == "signin" && !session().property("busy").toBool(); },
+                     "backend initialization to idle sign-in", 5000);
+        const auto signedOut = session();
+        require(!signedOut.property("online").toBool() && !signedOut.property("saved").toBool() &&
+                    signedOut.property("user").toString().isEmpty(),
                 "idle sign-in without an account");
         auto press = [&](const char *name) {
-            auto *button = root->findChild<QQuickItem *>(name);
-            require(button && button->isVisible() && button->isEnabled(), name);
-            const auto top = button->mapToScene(QPointF(0, 0));
-            const auto bottom = button->mapToScene(QPointF(button->width(), button->height()));
-            require(QRectF(0, 0, view.width(), view.height()).contains(QRectF(top, bottom)),
+            auto *button = driver.control(name, "objectName");
+            driver.polish(*button);
+            const auto bounds = button->mapRectToScene(button->boundingRect());
+            require(QRectF(0, 0, view.width(), view.height()).contains(bounds),
                     "Settings navigation fits portrait viewport");
-            const auto center = (top + bottom) / 2;
-            click(qRound(center.x()), qRound(center.y()));
+            driver.tap(bounds.center().toPoint());
         };
         press("openSettings");
-        require(QTest::qWaitFor([&] { return screen() == "settings"; }, 2000), "open Settings");
+        waitScreen("settings");
         require(!root->findChild<QQuickItem *>("signIn")->isVisible(), "Settings hides the lobby");
         photo("settings");
         press("settingsBack");
-        require(QTest::qWaitFor([&] { return screen() == "signin"; }, 2000), "back to main lobby");
-        const auto returned = root->property("session").value<QJSValue>();
+        waitScreen("signin");
+        const auto returned = session();
         require(!returned.property("online").toBool() && !returned.property("busy").toBool() &&
                     !returned.property("saved").toBool() &&
                     returned.property("user").toString().isEmpty() && !root->property("inGame").toBool(),
@@ -130,13 +116,16 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
         qInfo("UI passed: Settings and Back at 1404×1872 without an account or game");
         return;
     }
+    driver.until([&] { return screen() == "play" && read("paints") > 0 && read("stoneChanges") > 0; },
+                 "practice game and initial board render", 5000);
     const int paints = read("paints"), changes = read("clockChanges"), stones = read("stoneChanges");
-    require(paints > 0 && stones > 0, "initial board render");
     if (mode == "profile") {
 #ifdef Q_OS_MACOS
         auto host = usage(getpid()), backend = usage(child.processId());
         const auto start = mach_absolute_time();
-        settle(5000);
+        QEventLoop sample;
+        QTimer::singleShot(5000, &sample, &QEventLoop::quit);
+        sample.exec();
         const auto ticks = mach_absolute_time() - start;
         report("Qt host", host, usage(getpid()), ticks);
         report("Rust backend", backend, usage(child.processId()), ticks);
@@ -151,8 +140,7 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     }
     photo("midgame");
     send({{"action", "advance"}, {"ms", 120000}});
-    require(QTest::qWaitFor([&] { return read("simulated") == 120000; }, 3000), "fake time delivery");
-    settle(100);
+    driver.until([&] { return read("simulated") == 120000; }, "120 seconds of fake time delivered", 3000);
     qInfo("120s simulated: %d timer wakes, %d clock text changes, %d additional grid paints, %d stone "
           "changes",
           read("wakeups"), read("clockChanges") - changes, read("paints") - paints,
@@ -164,20 +152,29 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
             "overtime transition");
     photo("byoyomi");
     send({{"action", "connection"}, {"online", false}});
+    driver.control("Connection lost. The server clock may still be running.", "text");
     photo("reconnect");
-    click(54, 288);
+    driver.tap({54, 288});
     require(read("preview") == -1, "offline move lock");
     send({{"action", "connection"}, {"online", true}});
-    click(510, 1800);
+    driver.button("Pass");
+    driver.control("Confirm pass");
     photo("confirm-pass");
-    click(54, 288);
+    driver.tap({54, 288});
     require(read("preview") == -1, "board locked during pass confirmation");
-    click(360, 1800); // Keep playing
-    for (int divisor : {1, 2}) {
+    driver.button("Keep playing");
+    auto *board = root->findChild<QQuickItem *>("board");
+    require(board, "practice board");
+    auto resize = [&](int divisor) {
         view.resize(1404 / divisor, 1872 / divisor);
-        settle(80);
+        const QRectF expected(0, 234 / divisor, 1404 / divisor, 1404 / divisor);
+        driver.until([&] { return board->mapRectToScene(board->boundingRect()) == expected; },
+                     QString("board layout at 1:%1 scale").arg(divisor));
+    };
+    for (int divisor : {1, 2}) {
+        resize(divisor);
         for (int p : {0, 18, 342, 360}) {
-            click((54 + 72 * (p % 19)) / divisor, (288 + 72 * (p / 19)) / divisor);
+            driver.tap({(54 + 72 * (p % 19)) / divisor, (288 + 72 * (p / 19)) / divisor});
             require(read("preview") == p, "corner hit test");
         }
     }
@@ -186,54 +183,51 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     require(read("preview") == 79, "drag adjustment");
     QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(135, 80));
     require(read("preview") == -1, "drag off board");
-    auto *board = root->findChild<QQuickItem *>("board");
     auto stone = [board](int index) {
         QVariant color;
-        require(board && QMetaObject::invokeMethod(board, "at", Q_RETURN_ARG(QVariant, color),
-                                                   Q_ARG(QVariant, QVariant(index))),
+        require(QMetaObject::invokeMethod(board, "at", Q_RETURN_ARG(QVariant, color),
+                                          Q_ARG(QVariant, QVariant(index))),
                 "inspect intersection");
         return color.toInt();
     };
     require(stone(60) == 2, "capture target");
-    const auto session = [&] { return root->property("session").value<QJSValue>(); };
     const int moveNo = session().property("moveNo").toInt(), turn = session().property("turn").toInt();
-    click(135, 288);
+    driver.tap({135, 288});
     require(read("preview") == 79, "capture preview");
-    click(141, 288); // Same intersection, different pixel.
+    driver.tap({141, 288}); // Same intersection, different pixel.
     require(read("preview") == -1, "repeat tap clears candidate");
-    click(590, 902); // Play must now be disabled.
-    settle(60);
+    auto *play = driver.control("Play", "label", true);
+    require(!play->isEnabled(), "repeat tap disables Play");
+    driver.tap(*play);
     require(stone(60) == 2 && stone(79) == 0 && session().property("moveNo").toInt() == moveNo &&
                 session().property("turn").toInt() == turn,
             "repeat tap leaves the position and turn unchanged");
-    click(255, 900);
-    require(root->property("confirming").value<QJSValue>().isObject(), "repeat tap restores Pass");
-    click(180, 900); // Keep playing
-    click(135, 288);
+    driver.button("Pass");
+    driver.control("Confirm pass");
+    driver.button("Keep playing");
+    driver.tap({135, 288});
     require(read("preview") == 79, "third tap previews again");
-    settle(60); // Let the row replace Undo with Cancel.
-    click(412, 900);
+    driver.button("Cancel");
     require(read("preview") == -1, "Cancel still clears candidate");
-    click(135, 288);
-    click(590, 902);
-    require(QTest::qWaitFor([&] { return stone(60) == 0 && stone(79) == 1; }, 2000), "capture");
-    view.resize(1404, 1872);
-    settle(100);
-    click(825, 1800);
-    require(QTest::qWaitFor([&] { return stone(60) == 2 && stone(79) == 0; }, 2000),
-            "practice undo restores capture");
-    click(510, 1800);
-    click(1040, 1800); // Confirm pass
-    require(QTest::qWaitFor([&] { return screen() == "scoring"; }, 2000), "two passes");
-    click(54 + 14 * 72, 288 + 15 * 72);
-    settle(120);
+    driver.tap({135, 288});
+    driver.button("Play");
+    driver.until([&] { return stone(60) == 0 && stone(79) == 1; }, "practice capture", 2000);
+    resize(1);
+    driver.button("Undo");
+    driver.until([&] { return stone(60) == 2 && stone(79) == 0; }, "practice undo restores capture", 2000);
+    driver.button("Pass");
+    driver.button("Confirm pass");
+    waitScreen("scoring");
+    driver.control("Accept score");
+    const auto proposal = session().property("proposal").toString();
+    driver.tap({54 + 14 * 72, 288 + 15 * 72});
+    driver.until([&] { return session().property("proposal").toString() != proposal; },
+                 "scoring proposal updated after marking the board");
     photo("scoring");
-    click(940, 1800);
-    settle(60);
-    require(screen() == "result", "local agreement");
-    click(1150, 1800);
-    settle(60);
-    require(screen() == "lobby", "return to lobby");
+    driver.button("Accept score");
+    waitScreen("result");
+    driver.button("Lobby");
+    waitScreen("lobby");
 
     auto *header = root->findChild<QQuickItem *>("gameHeader");
     require(header, "game header");
@@ -253,15 +247,13 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
                                  {"black", "You"}, {"white", "Opponent"}, {"terms", ""},
                                  {"local", false}, {"result", ""}};
         receive(status);
-        settle(60);
         notice();
     }
     photo("opponent-passed");
-    click(54, 288);
-    settle(60); // Let the row replace Request undo with Cancel before clicking it.
+    driver.tap({54, 288});
     require(read("preview") == 0, "preview after opponent pass");
     notice();
-    click(825, 1800);
+    driver.button("Cancel");
     require(read("preview") == -1, "cancel after opponent pass");
     notice();
     QVariantMap status{{"kind", "status"}, {"screen", "play"}, {"connection", "Connected"},
@@ -276,7 +268,6 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
         for (int color : {1, 2})
             receive({{"kind", "clock"}, {"color", color}, {"value", face}});
         receive(status);
-        settle(60);
         require(!header->property("truncated").toBool() &&
                     header->property("text").toString().contains(status.value("pause").toString()),
                 "visible pause reason");
@@ -404,9 +395,13 @@ int main(int argc, char **argv) {
     int result = 0;
     if (acceptance)
         result = Acceptance(view).run(mode == "offline-acceptance");
-    else if (test)
-        exercise(view, child, mode);
-    else
+    else if (test) {
+        try {
+            exercise(view, child, mode);
+        } catch (const std::runtime_error &error) {
+            qFatal("Goban: %s", error.what());
+        }
+    } else
         result = app.exec();
     QMetaObject::invokeMethod(view.rootObject(), "unloading");
     if (child.state() != QProcess::NotRunning && !child.waitForFinished(3000)) {
