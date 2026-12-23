@@ -8,12 +8,6 @@ Rectangle {
     property bool checked: false
     signal toggled(bool checked)
 
-    Accessible.role: Accessible.CheckBox
-    Accessible.name: label
-    Accessible.description: description
-    Accessible.checked: checked
-    Accessible.onPressAction: if (enabled) toggled(!checked)
-
     implicitHeight: Math.max(120, copy.implicitHeight + 48)
     color: 'white'
     border.width: row.enabled ? 4 : 1
