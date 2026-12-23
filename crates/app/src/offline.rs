@@ -9,12 +9,13 @@ use crate::{
 use goban_core::{Board, BoardSize};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     env, fs,
     future::{Future, pending},
     io,
     net::SocketAddrV4,
     os::unix::fs::DirBuilderExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
     time::Duration,
 };
@@ -43,13 +44,35 @@ impl Settings {
         fs::read_to_string(self.0.as_ref()?.join(file)).ok()
     }
 
-    fn save(&self, file: &str, value: impl AsRef<[u8]>) -> io::Result<()> {
-        let dir = self.0.as_ref().ok_or(io::ErrorKind::NotFound)?;
+    fn directory(&self) -> io::Result<&Path> {
+        let dir = self.0.as_deref().ok_or(io::ErrorKind::NotFound)?;
         fs::DirBuilder::new()
             .mode(0o700)
             .recursive(true)
             .create(dir)?;
-        fs::write(dir.join(file), value)
+        Ok(dir)
+    }
+
+    fn save(&self, file: &str, value: impl AsRef<[u8]>) -> io::Result<()> {
+        fs::write(self.directory()?.join(file), value)
+    }
+
+    pub fn preferences(&self) -> BTreeMap<String, bool> {
+        self.read("preferences.json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_preferences(&self, preferences: &BTreeMap<String, bool>) -> io::Result<()> {
+        let contents = serde_json::to_vec(preferences)?;
+        let dir = self.directory()?;
+        let temporary = dir.join(format!(".preferences-{}.tmp", uuid::Uuid::new_v4()));
+        let result = fs::write(&temporary, contents)
+            .and_then(|()| fs::rename(&temporary, dir.join("preferences.json")));
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result
     }
 
     pub fn size(&self, file: &str) -> BoardSize {

@@ -14,6 +14,8 @@ Play Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/asivery/
 
 [Install a package](#install-on-remarkable-2) · [Build from source](#build-for-remarkable-2) · [Board controls](#board-controls) · [Tests](#reproduce-the-checks) · [License](#license)
 
+**Settings** opens from the main lobby without signing in. Preferences here apply to this device, not an OGS account. There are no options on this screen yet.
+
 ## Play offline against GNU Go
 
 On the tablet, open **AppLoad → Goban → Offline game**. No computer, account or network connection is needed. Offline games cannot affect your OGS rating.

@@ -29,8 +29,17 @@ Item {
             onAction: intent => lobby.action(intent)
         }
     }
+    Loader {
+        active: lobby.session.screen === 'settings'
+        x: 144; y: 84; width: 1116
+        sourceComponent: Settings {
+            session: lobby.session
+            onAction: intent => lobby.action(intent)
+        }
+    }
     Column {
-        visible: !lobby.session.pairing && lobby.session.screen !== 'remote' && !lobby.browsing
+        visible: !lobby.session.pairing && lobby.session.screen !== 'remote'
+                 && lobby.session.screen !== 'settings' && !lobby.browsing
         x: 144; y: session.screen === 'lobby' ? 84 : 210; width: 1116
         spacing: session.screen === 'lobby' ? 28 : 42
         Row {
@@ -109,6 +118,11 @@ Item {
                         enabled: !session.busy; onClicked: lobby.action({action:'remote'})
                     }
                 }
+            }
+            Action {
+                objectName: 'openSettings'; width: parent.width; label: 'Settings'
+                enabled: !session.busy && !session.leaving
+                onClicked: lobby.action({action:'settings'})
             }
         }
         Action {

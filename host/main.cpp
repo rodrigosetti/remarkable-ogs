@@ -105,8 +105,29 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
                     !session.property("online").toBool() && !session.property("saved").toBool() &&
                     session.property("user").toString().isEmpty(),
                 "idle sign-in without an account");
+        auto press = [&](const char *name) {
+            auto *button = root->findChild<QQuickItem *>(name);
+            require(button && button->isVisible() && button->isEnabled(), name);
+            const auto top = button->mapToScene(QPointF(0, 0));
+            const auto bottom = button->mapToScene(QPointF(button->width(), button->height()));
+            require(QRectF(0, 0, view.width(), view.height()).contains(QRectF(top, bottom)),
+                    "Settings navigation fits portrait viewport");
+            const auto center = (top + bottom) / 2;
+            click(qRound(center.x()), qRound(center.y()));
+        };
+        press("openSettings");
+        require(QTest::qWaitFor([&] { return screen() == "settings"; }, 2000), "open Settings");
+        require(!root->findChild<QQuickItem *>("signIn")->isVisible(), "Settings hides the lobby");
+        photo("settings");
+        press("settingsBack");
+        require(QTest::qWaitFor([&] { return screen() == "signin"; }, 2000), "back to main lobby");
+        const auto returned = root->property("session").value<QJSValue>();
+        require(!returned.property("online").toBool() && !returned.property("busy").toBool() &&
+                    !returned.property("saved").toBool() &&
+                    returned.property("user").toString().isEmpty() && !root->property("inGame").toBool(),
+                "Settings navigation preserves the signed-out lobby");
         photo("signin");
-        qInfo("UI passed: idle sign-in without an account");
+        qInfo("UI passed: Settings and Back at 1404×1872 without an account or game");
         return;
     }
     const int paints = read("paints"), changes = read("clockChanges"), stones = read("stoneChanges");

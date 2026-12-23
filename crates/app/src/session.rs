@@ -6,7 +6,10 @@ use goban_core::BoardSize;
 use goban_ogs::{Event, PlayerRank, Request};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::SystemTime,
+};
 use uuid::Uuid;
 
 const QUICK_MATCH_SIZE: &str = "quick-match-size";
@@ -72,6 +75,12 @@ pub enum Intent {
     Reject,
     Lobby,
     Home,
+    Settings,
+    BackFromSettings,
+    SetPreference {
+        key: String,
+        enabled: bool,
+    },
     Practice,
     Offline,
     StartOffline {
@@ -189,6 +198,7 @@ pub struct Session {
     pub local: bool,
     offline: Option<Offline>,
     settings: Settings,
+    preferences: Option<BTreeMap<String, bool>>,
     quick_match_size: BoardSize,
     pub online: bool,
     user: u64,
@@ -241,6 +251,7 @@ impl Session {
             offline: None,
             quick_match_size: settings.size(QUICK_MATCH_SIZE),
             settings,
+            preferences: None,
             online: local,
             user: if local { 7 } else { 0 },
             name: String::new(),
@@ -334,7 +345,9 @@ impl Session {
             None => (None, None),
         };
         let local = self.local || offline.is_some();
-        let screen = if offline.is_some() && game.is_none() {
+        let screen = if self.preferences.is_some() {
+            "settings"
+        } else if offline.is_some() && game.is_none() {
             if remote { "remote" } else { "offline" }
         } else if self.login && offline.is_none() {
             "signin"
@@ -477,6 +490,9 @@ impl Session {
         if screen == "signin" {
             status["savedName"] = json!(self.login_options.username);
         }
+        if let Some(preferences) = &self.preferences {
+            status["preferences"] = json!(preferences);
+        }
         if matches!(screen, "lobby" | "live" | "correspondence") && !local {
             self.roster.lobby(self.user, &mut status);
         }
@@ -604,6 +620,22 @@ impl Session {
     }
     fn act(&mut self, intent: Intent, now: u64) -> Result<(), String> {
         use Intent::*;
+        if let Some(preferences) = &mut self.preferences {
+            match intent {
+                BackFromSettings => self.preferences = None,
+                SetPreference { key, enabled } => {
+                    if preferences.get(&key).copied().unwrap_or(false) != enabled {
+                        preferences.insert(key, enabled);
+                        if self.settings.save_preferences(preferences).is_err() {
+                            *preferences = self.settings.preferences();
+                            return Err("Could not save the setting. Try again.".into());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         if let Some(offline) = &mut self.offline {
             if matches!(intent, Lobby)
                 && (offline.disconnected()
@@ -619,6 +651,9 @@ impl Session {
         }
         if self.login {
             match intent {
+                Settings if !self.signing_in && !self.leaving => {
+                    self.preferences = Some(self.settings.preferences());
+                }
                 Offline | Remote if !self.signing_in => {
                     self.offline = Some(crate::offline::Offline::new(
                         matches!(intent, Remote),

@@ -38,6 +38,25 @@ Item {
             compare(signIn.label, 'Pair with phone')
         }
 
+        function test_settingsFromMainLobbyWithSavedAccount() {
+            const launch = {screen:'signin',local:false,online:false,phone:true,saved:true,
+                            savedName:'Alice',busy:false,note:'Could not sign in. '.repeat(30)}
+            lobby.session = launch
+            verify(waitForRendering(lobby))
+            const settings = findChild(lobby, 'openSettings')
+            const bottom = settings.mapToItem(lobby, settings.width, settings.height)
+            verify(bottom.x <= lobby.width && bottom.y <= lobby.height)
+            mouseClick(settings)
+            compare(requests.count, 1)
+            compare(requests.signalArguments[0][0], {action:'settings'})
+            lobby.session = Object.assign({}, launch, {screen:'settings',preferences:{},note:''})
+            verify(waitForRendering(lobby))
+            verify(!settings.visible && !findChild(lobby, 'signIn').visible)
+            mouseClick(findChild(lobby, 'settingsBack'))
+            compare(requests.count, 2)
+            compare(requests.signalArguments[1][0], {action:'backfromsettings'})
+        }
+
         function test_offlineLevelLimitsAndRetry() {
             const saved = {screen:'offline',local:false,online:false,connection:'Offline',note:'',busy:false,level:0,size:19}
             lobby.session = saved

@@ -108,6 +108,75 @@ impl Drop for TestDir {
 }
 
 #[test]
+fn device_preferences_save_immediately_and_survive_restarts_and_account_changes() {
+    let dir = TestDir::new();
+    let mut session = Session::with_settings(false, dir.settings());
+    session.start(0);
+    let initial = session.ui.last().unwrap().clone();
+    session.input(json!({"action":"settings"}), 0);
+    let status = session.ui.last().unwrap();
+    assert_eq!(status["screen"], "settings");
+    assert_eq!(status["preferences"], json!({}));
+    session.input(json!({"action":"login"}), 0);
+    session.input(json!({"action":"offline"}), 0);
+    assert_eq!(session.ui.last().unwrap()["screen"], "settings");
+    session.input(json!({"action":"backfromsettings"}), 0);
+    let returned = session.ui.last().unwrap();
+    for key in ["screen", "online", "busy", "user", "saved", "savedName"] {
+        assert_eq!(returned[key], initial[key]);
+    }
+    assert!(session.requests.is_empty());
+    assert!(session.game.is_none());
+
+    let set = |s: &mut Session, key: &str, enabled: bool| {
+        s.input(
+            json!({"action":"setpreference","key":key,"enabled":enabled}),
+            0,
+        );
+    };
+    let reopen = || {
+        let mut s = Session::with_settings(false, dir.settings());
+        s.input(json!({"action":"settings"}), 0);
+        s
+    };
+    set(&mut session, "example", true); // Not writable from the lobby.
+    session = reopen();
+    assert_eq!(session.ui.last().unwrap()["preferences"], json!({}));
+    set(&mut session, "example", true);
+    set(&mut session, "another", true);
+    drop(session); // No Back or Save required.
+    let mut session = reopen();
+    assert_eq!(
+        session.ui.last().unwrap()["preferences"],
+        json!({"example":true,"another":true})
+    );
+    set(&mut session, "example", false);
+    session.input(json!({"action":"backfromsettings"}), 0);
+
+    for (generation, id) in [(1, 7), (2, 8)] {
+        session.event(
+            goban_ogs::Event::Connected {
+                generation,
+                id,
+                username: format!("Player {id}"),
+                rank: Default::default(),
+            },
+            0,
+        );
+    }
+    session.event(goban_ogs::Event::LoginRequired(String::new()), 0);
+    session.input(json!({"action":"settings"}), 0);
+    assert_eq!(
+        session.ui.last().unwrap()["preferences"],
+        json!({"example":false,"another":true})
+    );
+    assert_eq!(
+        reopen().ui.last().unwrap()["preferences"],
+        json!({"example":false,"another":true})
+    );
+}
+
+#[test]
 fn setup_sizes_are_independent_of_legacy_level_and_address() {
     let dir = TestDir::new();
     let settings = dir.settings();
