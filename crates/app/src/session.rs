@@ -111,6 +111,7 @@ struct Pending {
 enum Activity {
     #[default]
     Lobby,
+    Advancing(u64),
     Search(Search),
     Board(Subscription),
 }
@@ -317,6 +318,10 @@ impl Session {
     }
 
     fn active_action(&mut self, intent: Intent, now: u64) -> Result<(), String> {
+        // Manual lobby navigation takes precedence over a delayed auto-advance.
+        if matches!(self.activity, Activity::Advancing(_)) {
+            self.activity = Activity::Lobby;
+        }
         if matches!(intent, Intent::BackToGames) && self.can_back()
             || matches!(intent, Intent::Lobby)
                 && self.submitted().is_none()
@@ -549,7 +554,12 @@ impl Session {
                 if !self.roster.receive(request_id, result, self.server_ms(now)) {
                     return;
                 }
-                self.check_open();
+                if let Activity::Advancing(previous) = self.activity {
+                    self.activity = Activity::Lobby;
+                    self.open_next(previous, now);
+                } else {
+                    self.check_open();
+                }
             }
             Event::LoginRequired(note) => self.login_required(note),
             Event::Disconnected => self.lost(),

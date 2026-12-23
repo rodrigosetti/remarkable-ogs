@@ -917,8 +917,14 @@ async def exercise_auto_advance(client: DailyClient) -> AutoAdvanceReport:
     response = await recover(source)
     append(games[source], "gg")
     append(games[source], "cc")  # Conditional reply: Cedar is still first in attention order.
-    await advance(source, load(source), next_game=target)
-    response.set_result(snapshot(games))
+    await client.exchange(load(source), "game/disconnect", dict(game_id=source), ack=False)
+
+    async def release_overview() -> None:
+        await ui("inspect", text="Loading games…")
+        response.set_result(snapshot(games))
+
+    await client.exchange(release_overview(), *connect(target))
+    await load(target)
     await board(target, mine=True)
 
     # Another client has played Cedar; the next eligible game now needs scoring.

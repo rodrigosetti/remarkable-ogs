@@ -2,7 +2,7 @@ use super::*;
 use goban_core::{ClockSystem, GameTerms, Rules};
 use goban_ogs::{ActiveGame, Overview, OverviewError, Player};
 
-fn snapshot(id: u64) -> ActiveGame {
+pub(super) fn snapshot(id: u64) -> ActiveGame {
     let player = |id, name: &str| Player {
         id,
         username: name.into(),
@@ -33,7 +33,7 @@ fn snapshot(id: u64) -> ActiveGame {
     }
 }
 
-fn request(s: &mut Session, generation: u64) -> u64 {
+pub(super) fn request(s: &mut Session, generation: u64) -> u64 {
     let Some(Request::Overview {
         generation: g,
         request_id,
@@ -58,7 +58,7 @@ fn start() -> (Session, u64) {
     (s, id)
 }
 
-fn overview(s: &mut Session, generation: u64, request_id: u64, games: Vec<ActiveGame>) {
+pub(super) fn overview(s: &mut Session, generation: u64, request_id: u64, games: Vec<ActiveGame>) {
     s.event(
         Event::Overview {
             generation,

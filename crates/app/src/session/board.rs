@@ -200,12 +200,23 @@ impl Session {
         if sub.origin.speed() != Speed::Correspondence {
             return false;
         }
-        if let Some((id, selection)) = self.roster.next_attention(self.account.user, sub.id) {
-            self.disconnect_board();
-            self.join(id, Origin::List(selection), now);
-        } else {
-            self.leave();
+        let previous = sub.id;
+        self.disconnect_board();
+        self.note.clear();
+        // The rejoined board and the account overview can arrive in either order.
+        if self.roster.refreshing() {
+            self.activity = Activity::Advancing(previous);
+        } else if !self.open_next(previous, now) {
+            self.refresh();
         }
+        true
+    }
+
+    pub(super) fn open_next(&mut self, previous: u64, now: u64) -> bool {
+        let Some((id, selection)) = self.roster.next_attention(self.account.user, previous) else {
+            return false;
+        };
+        self.join(id, Origin::List(selection), now);
         true
     }
 

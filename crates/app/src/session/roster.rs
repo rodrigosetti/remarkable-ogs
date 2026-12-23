@@ -303,8 +303,12 @@ impl Roster {
         self.rows.get(&id)?.selection(user, speed)
     }
 
+    pub(super) fn refreshing(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn next_attention(&self, user: u64, current: u64) -> Option<(u64, Selection)> {
-        if self.stale || self.failed || self.pending.is_some() {
+        if self.stale || self.failed || self.refreshing() {
             return None;
         }
 
