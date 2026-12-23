@@ -1,7 +1,7 @@
 use std::{
     env, fs, io,
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::PathBuf,
 };
 
@@ -78,34 +78,16 @@ impl Store {
             // A new pairing must never inherit a previous account's label.
             self.remove(self.username_path())?;
         }
-        self.write(self.path(), token)
+        goban_storage::replace(&self.path(), |file| file.write_all(token.as_bytes()))
     }
 
     pub(crate) fn remember_username(&self, username: &str) {
         if self.username().as_deref() != Some(username) && self.check_directory().is_ok() {
             // A missing display hint must not interrupt a working session.
-            let _ = self.write(self.username_path(), username);
+            let _ = goban_storage::replace(&self.username_path(), |file| {
+                file.write_all(username.as_bytes())
+            });
         }
-    }
-
-    fn write(&self, path: PathBuf, value: &str) -> io::Result<()> {
-        let temp = self
-            .0
-            .join(format!(".account-{:016x}", rand::random::<u64>()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
-        let result = (|| {
-            file.write_all(value.as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&temp, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result
     }
 
     pub(crate) fn forget(&self) -> io::Result<()> {
@@ -143,10 +125,20 @@ mod tests {
         assert_eq!(reopened.load().unwrap().as_deref(), Some("first"));
         assert_eq!(reopened.username().as_deref(), Some("Alice"));
         reopened.save("second").unwrap();
+        assert_eq!(fs::metadata(store.path()).unwrap().mode() & 0o777, 0o600);
         assert_eq!(store.load().unwrap().as_deref(), Some("second"));
         assert_eq!(store.username().as_deref(), Some("Alice"));
         reopened.remember_username("Renamed");
         assert_eq!(store.username().as_deref(), Some("Renamed"));
+
+        // Rotation replaces a symlink rather than writing to its target.
+        fs::remove_file(store.path()).unwrap();
+        symlink(store.username_path(), store.path()).unwrap();
+        assert!(store.load().is_err());
+        reopened.save("rotated").unwrap();
+        assert_eq!(store.load().unwrap().as_deref(), Some("rotated"));
+        assert_eq!(store.username().as_deref(), Some("Renamed"));
+
         reopened.forget().unwrap();
         assert!(store.load().unwrap().is_none());
         assert!(!store.username_path().exists());
@@ -159,5 +151,25 @@ mod tests {
         assert!(store.load().is_err());
         store.forget().unwrap();
         fs::remove_dir(store.0).unwrap();
+    }
+
+    #[test]
+    fn rejects_account_directory_symlink_without_touching_its_target() {
+        let dir = env::temp_dir().join(format!("goban-{:016x}", rand::random::<u64>()));
+        let store = Store(dir.join("private"));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        store.save("synthetic").unwrap();
+
+        let alias = Store(dir.join("alias"));
+        symlink(&store.0, &alias.0).unwrap();
+        for error in [
+            alias.load().unwrap_err(),
+            alias.save("replacement").unwrap_err(),
+            alias.forget().unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+        assert_eq!(store.load().unwrap().as_deref(), Some("synthetic"));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

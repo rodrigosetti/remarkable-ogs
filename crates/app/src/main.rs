@@ -8,6 +8,7 @@ mod offline;
 mod replay;
 mod score;
 mod session;
+mod settings;
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};

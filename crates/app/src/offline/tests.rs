@@ -5,6 +5,7 @@ use crate::{
 };
 use goban_ogs::PlayerRank;
 use serde_json::json;
+use std::{env, fs, path::PathBuf};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -13,7 +14,7 @@ use tokio::{
 
 #[test]
 fn remote_setup_rejects_public_or_invalid_destinations_and_cannot_sign_in() {
-    let mut session = Session::new(false);
+    let mut session = Session::with_settings(false, Settings::default());
     session.intent(Intent::Remote, 0);
     session.intent(Intent::Login, 0);
     let valid = Options::default();
@@ -94,11 +95,17 @@ struct TestDir(PathBuf);
 
 impl TestDir {
     fn new() -> Self {
-        Self(env::temp_dir().join(format!("goban-{}", uuid::Uuid::new_v4())))
+        let path = env::temp_dir().join(format!("goban-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
     }
 
     fn settings(&self) -> Settings {
-        Settings(Some(self.0.clone()))
+        Settings::in_directory(self.0.clone())
+    }
+
+    fn write(&self, name: &str, contents: impl AsRef<[u8]>) {
+        fs::write(self.0.join(name), contents).unwrap();
     }
 }
 
@@ -178,13 +185,39 @@ fn device_preferences_save_immediately_and_survive_restarts_and_account_changes(
 }
 
 #[test]
+fn failed_preference_save_keeps_the_displayed_value_and_can_be_retried() {
+    let dir = TestDir::new();
+    dir.write("preferences.json", r#"{"example":true}"#);
+    let mut session = Session::with_settings(false, dir.settings());
+    session.input(json!({"action":"settings"}), 0);
+
+    let path = dir.0.join("preferences.json");
+    let backup = dir.0.join("saved-preferences");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    let toggle = json!({"action":"setpreference","key":"example","enabled":false});
+    session.input(toggle.clone(), 0);
+    let status = session.ui.last().unwrap();
+    assert_eq!(status["note"], "Could not save the setting. Try again.");
+    assert_eq!(status["preferences"], json!({"example":true}));
+
+    fs::remove_dir(&path).unwrap();
+    fs::rename(backup, path).unwrap();
+    session.input(toggle, 0);
+    let mut reopened = Session::with_settings(false, dir.settings());
+    reopened.input(json!({"action":"settings"}), 0);
+    assert_eq!(
+        reopened.ui.last().unwrap()["preferences"],
+        json!({"example":false})
+    );
+}
+
+#[test]
 fn setup_sizes_are_independent_of_legacy_level_and_address() {
     let dir = TestDir::new();
     let settings = dir.settings();
-    settings.save("gnugo-level", "7\n").unwrap();
-    settings
-        .save("remote.json", r#"{"address":"127.0.0.1:8888"}"#)
-        .unwrap();
+    dir.write("gnugo-level", "7\n");
+    dir.write("remote.json", r#"{"address":"127.0.0.1:8888"}"#);
     let check = |offline, remote, quick| {
         let mut s = Session::with_settings(false, dir.settings());
         s.intent(Intent::Offline, 0);
@@ -213,11 +246,11 @@ fn setup_sizes_are_independent_of_legacy_level_and_address() {
     };
     check(19, 19, 19);
     settings
-        .save_size(size_file(false), BoardSize::Nine)
+        .save_size(BoardMode::GnuGo, BoardSize::Nine)
         .unwrap();
     check(9, 19, 19);
     settings
-        .save_size(size_file(true), BoardSize::Thirteen)
+        .save_size(BoardMode::Remote, BoardSize::Thirteen)
         .unwrap();
     let mut s = check(9, 13, 19);
     s.input(json!({"action":"live"}), 0);
@@ -233,7 +266,7 @@ fn setup_sizes_are_independent_of_legacy_level_and_address() {
     };
     assert_eq!(frame[1]["size_speed_options"][0]["size"], "9x9");
     check(9, 13, 9);
-    settings.save(size_file(false), "10").unwrap();
+    dir.write("gnugo-size", "10");
     check(19, 13, 9);
 }
 
@@ -262,19 +295,16 @@ async fn plain_gtp_size_refusal_keeps_last_successful_settings() {
     let address = engine.local_addr().unwrap();
     let limited_port = limited.local_addr().unwrap().port();
     let dir = TestDir::new();
-    let settings = dir.settings();
     let legacy = Options {
         color: 0,
         rank: -8,
         year: 1885,
         ..Options::default()
     };
-    settings
-        .save(
-            "remote.json",
-            json!({"address": address, "options": legacy}).to_string(),
-        )
-        .unwrap();
+    dir.write(
+        "remote.json",
+        json!({"address": address, "options": legacy}).to_string(),
+    );
     let mut session = Session::with_settings(false, dir.settings());
     session.intent(Intent::Remote, 0);
     let saved = session.ui.last().unwrap();

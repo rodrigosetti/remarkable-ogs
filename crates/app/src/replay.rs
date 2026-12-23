@@ -1,7 +1,7 @@
 use crate::{
     game::{FIXTURE, Game, Phase},
-    offline::Settings,
     session::{Intent, Session},
+    settings::Settings,
 };
 use futures_util::{SinkExt, StreamExt};
 use goban_core::{BoardSize, Speed};

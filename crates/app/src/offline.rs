@@ -5,17 +5,14 @@ use crate::{
     game::{Game, Phase},
     gtp::{BoardSizeRefused, EngineMove, Gtp, Remote},
     session::Intent,
+    settings::{BoardMode, Settings},
 };
 use goban_core::{Board, BoardSize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
-    env, fs,
     future::{Future, pending},
     io,
     net::SocketAddrV4,
-    os::unix::fs::DirBuilderExt,
-    path::{Path, PathBuf},
     pin::Pin,
     time::Duration,
 };
@@ -26,82 +23,12 @@ pub(super) fn pending_pass(history: &[Option<usize>]) -> bool {
     trailing_passes.count() % 2 == 1
 }
 
-fn settings_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("GOBAN_OFFLINE_DIR") {
-        return Some(dir.into());
-    }
-    let home = if cfg!(all(target_arch = "arm", target_os = "linux")) {
-        PathBuf::from("/home/root")
+fn size_mode(remote: bool) -> BoardMode {
+    if remote {
+        BoardMode::Remote
     } else {
-        env::var_os("HOME")?.into()
-    };
-    Some(home.join(".goban"))
-}
-
-#[derive(Default)]
-pub struct Settings(Option<PathBuf>);
-
-impl Settings {
-    pub fn new() -> Self {
-        Self(settings_dir())
+        BoardMode::GnuGo
     }
-
-    fn read(&self, file: &str) -> Option<String> {
-        fs::read_to_string(self.0.as_ref()?.join(file)).ok()
-    }
-
-    fn directory(&self) -> io::Result<&Path> {
-        let dir = self.0.as_deref().ok_or(io::ErrorKind::NotFound)?;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(dir)?;
-        Ok(dir)
-    }
-
-    fn save(&self, file: &str, value: impl AsRef<[u8]>) -> io::Result<()> {
-        fs::write(self.directory()?.join(file), value)
-    }
-
-    pub fn preferences(&self) -> BTreeMap<String, bool> {
-        self.read("preferences.json")
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn save_preferences(&self, preferences: &BTreeMap<String, bool>) -> io::Result<()> {
-        let contents = serde_json::to_vec(preferences)?;
-        let dir = self.directory()?;
-        let temporary = dir.join(format!(".preferences-{}.tmp", uuid::Uuid::new_v4()));
-        let result = fs::write(&temporary, contents)
-            .and_then(|()| fs::rename(&temporary, dir.join("preferences.json")));
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
-    }
-
-    pub fn size(&self, file: &str) -> BoardSize {
-        self.read(file)
-            .and_then(|s| s.trim().parse().ok())
-            .and_then(|n| BoardSize::new(n).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn save_size(&self, file: &str, size: BoardSize) -> io::Result<()> {
-        self.save(file, size.side().to_string())
-    }
-
-    fn save_opponent(&self, opponent: Opponent) -> io::Result<()> {
-        match opponent {
-            Opponent::GnuGo(level) => self.save("gnugo-level", level.to_string()),
-            Opponent::Remote(remote) => self.save("remote.json", serde_json::to_vec(&remote)?),
-        }
-    }
-}
-
-fn size_file(remote: bool) -> &'static str {
-    if remote { "remote-size" } else { "gnugo-size" }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -159,24 +86,13 @@ pub struct Offline {
 impl Offline {
     pub fn new(remote: bool, settings: &Settings) -> Self {
         let opponent = if remote {
-            Opponent::Remote(
-                settings
-                    .read("remote.json")
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .filter(Remote::valid),
-            )
+            Opponent::Remote(settings.remote())
         } else {
-            Opponent::GnuGo(
-                settings
-                    .read("gnugo-level")
-                    .and_then(|s| s.trim().parse().ok())
-                    .filter(|&n| n <= 10)
-                    .unwrap_or(3),
-            )
+            Opponent::GnuGo(settings.gnugo_level())
         };
         Self {
             opponent,
-            size: settings.size(size_file(remote)),
+            size: settings.size(size_mode(remote)),
             recovering: false,
             operation: None,
             game: None,
@@ -431,9 +347,14 @@ impl Offline {
                 if color == 2 {
                     self.run(Operation::Generate(1), None);
                 }
-                let save_failed = changed && settings.save_opponent(opponent).is_err();
+                let save_failed = changed
+                    && match opponent {
+                        Opponent::GnuGo(level) => settings.save_gnugo_level(level),
+                        Opponent::Remote(remote) => settings.save_remote(remote),
+                    }
+                    .is_err();
                 let size_failed = self.size != size
-                    && settings.save_size(size_file(self.remote()), size).is_err();
+                    && settings.save_size(size_mode(self.remote()), size).is_err();
                 self.size = size;
                 if save_failed || size_failed {
                     return Ok("Could not save the engine settings.");
