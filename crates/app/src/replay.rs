@@ -521,6 +521,62 @@ fn fischer(d: &mut Value, seconds: u64) {
 }
 
 #[test]
+fn board_terms_use_starting_values_not_remaining_banks() {
+    for (speed, mut tc, label) in [
+        (
+            Speed::Live,
+            json!({"speed":"live","system":"byoyomi","main_time":0,"periods":3,"period_time":30}),
+            "0s + 3 × 30s",
+        ),
+        (
+            Speed::Live,
+            json!({"speed":"live","system":"fischer","initial_time":2400,"time_increment":10,"max_time":3600}),
+            "Fischer 40m + 10s (max 1h)",
+        ),
+        (
+            Speed::Correspondence,
+            json!({"system":"simple","per_move":86400}),
+            "1d per move",
+        ),
+        (
+            Speed::Correspondence,
+            json!({"system":"absolute","total_time":604800}),
+            "Absolute 7d",
+        ),
+        (
+            Speed::Correspondence,
+            json!({"system":"canadian","main_time":86400,"stones_per_period":5,"period_time":3600}),
+            "Canadian 1d + 5 stones / 1h",
+        ),
+        (Speed::Correspondence, json!({"system":"none"}), "Untimed"),
+    ] {
+        if speed == Speed::Correspondence {
+            tc["speed"] = json!("correspondence");
+        }
+        let mut d = data();
+        d["time_control"] = tc;
+        for side in ["black_time", "white_time"] {
+            d["clock"][side] = json!({
+                "thinking_time":65, "periods":2, "moves_left":1, "block_time":90
+            });
+        }
+        let mut g = Game::new(&d, 7, speed, 0, 0).unwrap();
+        let terms = format!("Unrated  /  Japanese  /  {label}  /  H0  /  Komi 6.5");
+        assert_eq!(g.terms, terms);
+
+        d["clock"]["black_time"]["thinking_time"] = json!(40);
+        g.update_clock(&d["clock"], 0, 0).unwrap();
+        let expected = if label == "Untimed" {
+            "Untimed"
+        } else {
+            "00:40"
+        };
+        assert_eq!(g.clock.as_ref().unwrap().display(1, 0).text, expected);
+        assert_eq!(g.terms, terms);
+    }
+}
+
+#[test]
 fn custom_fischer_keeps_forty_minutes_and_adds_ten_seconds() {
     let mut s = Session::new(false);
     s.event(connected(1), 0);

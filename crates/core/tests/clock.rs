@@ -79,9 +79,10 @@ fn paused_until_a_resumed_snapshot() {
 #[test]
 fn start_deadline_is_separate_from_thinking_time() {
     let mut wire = snapshot();
+    let mut start = clock(&wire, SERVER, 0);
     wire["start_mode"] = json!(true);
     wire["expiration"] = json!(SERVER + 60_000);
-    let mut start = clock(&wire, SERVER, 5);
+    start.refresh(&wire, SERVER, 5).unwrap();
     assert_eq!(start.active(), 0);
     assert_eq!(start.display(1, 20_005), face("00:40", 3, false));
     assert_eq!(start.next_ms(20_005), Some(999));
@@ -173,12 +174,12 @@ fn daily_fischer_increments_caps_skips_once_and_reanchors_after_sleep() {
     let mut wire = wire;
     wire["current_player"] = json!(34);
     wire["white_time"] = json!({"thinking_time":259200});
-    let mut fresh = Clock::from_wire(&wire, &daily(), SERVER, 500).unwrap();
-    assert_eq!(fresh.project(2, 10 * DAY).left_ms, Some(0));
-    fresh.correct(SERVER + DAY as i64, 10 * DAY);
-    assert_eq!(fresh.turn(), 2);
-    assert_eq!(fresh.display(2, 10 * DAY).text, "2d 00h");
-    assert_eq!(fresh.next_ms(10 * DAY), Some(3_599_999));
+    c.refresh(&wire, SERVER, 500).unwrap();
+    assert_eq!(c.project(2, 10 * DAY).left_ms, Some(0));
+    c.correct(SERVER + DAY as i64, 10 * DAY);
+    assert_eq!(c.turn(), 2);
+    assert_eq!(c.display(2, 10 * DAY).text, "2d 00h");
+    assert_eq!(c.next_ms(10 * DAY), Some(3_599_999));
 }
 
 #[test]
@@ -297,13 +298,17 @@ fn historical_pause_timestamps_without_an_active_pause_leave_the_clock_running()
 fn full_and_incremental_pauses_preserve_combined_reasons_until_resume() {
     use PauseReason::*;
     let mut wire = snapshot();
-    wire["pause_control"] = json!({
-        "weekend":true, "vacation-17":true, "vacation-34":true,
-        "paused":{"pausing_player_id":34,"pauses_left":1},
-        "moderator_paused":{"moderator_id":42}, "system":true, "server":true
+    let game = json!({
+        "clock": wire,
+        "time_control": {"system":"byoyomi","main_time":3661,"period_time":5,"periods":3},
+        "pause_control": {
+            "weekend":true, "vacation-17":true, "vacation-34":true,
+            "paused":{"pausing_player_id":34,"pauses_left":1},
+            "moderator_paused":{"moderator_id":42}, "system":true, "server":true
+        },
+        "paused_since": SERVER / 1000 + 2
     });
-    wire["paused_since"] = json!(SERVER / 1000 + 2);
-    let mut c = clock(&wire, SERVER + 10_000, 0);
+    let mut c = Clock::from_game(&game, SERVER + 10_000, 0).unwrap();
     assert_eq!((c.turn(), c.active()), (1, 0));
     for reason in [
         Weekend,
@@ -322,17 +327,17 @@ fn full_and_incremental_pauses_preserve_combined_reasons_until_resume() {
 
     wire["pause"] = json!({"paused":true, "paused_since":SERVER+3002,
                             "pause_control":{"weekend":true,"vacation-17":true}});
-    let update = clock(&wire, SERVER + 60_000, 0);
-    assert_eq!(update.pause_reasons().len(), 2);
-    assert!(update.pause_reasons().contains(&Vacation(17)));
-    assert!(update.pause_reasons().contains(&Weekend));
-    assert_eq!(update.project(1, DAY).left_ms, Some(3000));
-    wire["pause"]["paused"] = json!(false);
+    c.refresh(&wire, SERVER + 60_000, 0).unwrap();
+    assert_eq!(c.pause_reasons().len(), 2);
+    assert!(c.pause_reasons().contains(&Vacation(17)));
+    assert!(c.pause_reasons().contains(&Weekend));
+    assert_eq!(c.project(1, DAY).left_ms, Some(3000));
+    wire["pause"] = json!({"paused_since":SERVER+3002});
     wire["last_move"] = json!(SERVER + 60_000 - 3002);
-    let resumed = clock(&wire, SERVER + 60_000, 0);
-    assert!(resumed.pause_reasons().is_empty());
-    assert_eq!(resumed.active(), 1);
-    assert_eq!(resumed.project(1, 1000).left_ms, Some(2000));
+    c.refresh(&wire, SERVER + 60_000, 0).unwrap();
+    assert!(c.pause_reasons().is_empty());
+    assert_eq!(c.active(), 1);
+    assert_eq!(c.project(1, 1000).left_ms, Some(2000));
 }
 
 #[test]
@@ -398,6 +403,29 @@ fn correspondence_wakes_exactly_when_the_visible_bucket_changes() {
     ] {
         assert_eq!(duration(s), label);
     }
+}
+
+#[test]
+fn missing_speed_infers_compact_display_from_each_snapshot() {
+    let tc = json!({"system":"absolute","total_time":86400});
+    let mut wire = banks(
+        json!({"thinking_time":86400}),
+        json!({"thinking_time":3600}),
+    );
+    let mut c = Clock::from_wire(&wire, &tc, SERVER, 0).unwrap();
+    assert_eq!(c.display(1, 0).text, "1d 00h");
+    assert_eq!(c.next_ms(0), Some(59_999));
+    wire["black_time"]["thinking_time"] = json!(3600);
+    c.refresh(&wire, SERVER, 0).unwrap();
+    assert_eq!(c.display(1, 0).text, "01:00:00");
+    assert_eq!(c.next_ms(0), Some(999));
+
+    wire["black_time"]["thinking_time"] = json!(-1);
+    assert_eq!(
+        c.refresh(&wire, SERVER, 0),
+        Err("Invalid clock duration".into())
+    );
+    assert_eq!(c.display(1, 0).text, "01:00:00");
 }
 
 #[test]

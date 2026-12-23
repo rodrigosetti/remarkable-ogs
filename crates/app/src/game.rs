@@ -1,7 +1,6 @@
 use crate::score::{Score, Scoring};
 use goban_core::{
-    Board, BoardSize, Clock, ClockSystem, Display, PauseReason, Rules, Speed, duration,
-    score_accepted,
+    Board, BoardSize, Clock, ClockSystem, Display, PauseReason, Rules, Speed, score_accepted,
 };
 use goban_ogs::PlayerRank;
 use serde_json::{Value, json};
@@ -47,7 +46,6 @@ pub struct Game {
     pub ids: [u64; 2],
     pub undo: Option<UndoRequest>,
     loaded_moves: usize,
-    tc: Value,
     last_stamp: Option<i64>,
     shown: [Option<Display>; 2],
 }
@@ -85,14 +83,13 @@ impl Game {
             ids: [0; 2],
             undo: None,
             loaded_moves: usize::from(mine == 2),
-            tc: Value::Null,
             last_stamp: None,
             shown: [None, None],
         }
     }
 
     pub fn system(&self) -> Option<ClockSystem> {
-        self.tc["system"].as_str().map(ClockSystem::from)
+        self.clock.as_ref().map(Clock::system)
     }
 
     // A blocking reason takes precedence over any number of ordinary pauses.
@@ -183,34 +180,11 @@ impl Game {
             Rules::Japanese => "Japanese",
             Rules::Unsupported => unreachable!("validated board"),
         };
-        let term = |key: &str| duration(tc[key].as_u64().expect("validated clock duration"));
-        let timing = match system {
-            ClockSystem::Fischer => format!(
-                "Fischer {} + {} (max {})",
-                term("initial_time"),
-                term("time_increment"),
-                term("max_time")
-            ),
-            ClockSystem::Byoyomi => format!(
-                "{} + {} × {}",
-                term("main_time"),
-                tc["periods"],
-                term("period_time")
-            ),
-            ClockSystem::Simple => format!("{} per move", term("per_move")),
-            ClockSystem::Absolute => format!("Absolute {}", term("total_time")),
-            ClockSystem::Canadian => format!(
-                "Canadian {} + {} stones / {}",
-                term("main_time"),
-                tc["stones_per_period"],
-                term("period_time")
-            ),
-            ClockSystem::Untimed => "Untimed".into(),
-            ClockSystem::Unsupported => unreachable!("validated clock"),
-        };
         let terms = format!(
-            "{rating}  /  {rules}  /  {timing}  /  H{}  /  Komi {}",
-            data["handicap"], data["komi"]
+            "{rating}  /  {rules}  /  {}  /  H{}  /  Komi {}",
+            clock.terms(),
+            data["handicap"],
+            data["komi"]
         );
         let phase = match data["phase"].as_str() {
             Some("play") => Phase::Play,
@@ -239,7 +213,6 @@ impl Game {
             result: String::new(),
             phase,
             ids,
-            tc: tc.clone(),
             speed: Some(speed),
             clock: Some(clock),
             last_stamp: wire["last_move"].as_i64(),
@@ -443,7 +416,10 @@ impl Game {
             return Ok(());
         }
         check_clock_players(wire, self.ids)?;
-        self.clock = Some(Clock::from_wire(wire, &self.tc, server, now)?);
+        self.clock
+            .as_mut()
+            .ok_or("Missing game clock")?
+            .refresh(wire, server, now)?;
         self.last_stamp = stamp.or(self.last_stamp);
         Ok(())
     }

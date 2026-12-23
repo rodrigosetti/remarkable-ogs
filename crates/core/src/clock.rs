@@ -1,6 +1,7 @@
 use crate::{ClockSystem, Speed};
 use serde::Serialize;
 use serde_json::Value;
+use std::fmt;
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
@@ -40,11 +41,27 @@ pub struct Projection {
 
 #[derive(Clone, Copy, Debug)]
 enum Timing {
-    Byoyomi { period_ms: u64 },
-    Fischer { increment_ms: u64, max_ms: u64 },
-    Simple { per_move_ms: u64 },
-    Absolute,
-    Canadian { block_ms: u64, stones: u32 },
+    Byoyomi {
+        main_ms: u64,
+        period_ms: u64,
+        periods: u32,
+    },
+    Fischer {
+        initial_ms: u64,
+        increment_ms: u64,
+        max_ms: u64,
+    },
+    Simple {
+        per_move_ms: u64,
+    },
+    Absolute {
+        total_ms: u64,
+    },
+    Canadian {
+        main_ms: u64,
+        block_ms: u64,
+        stones: u32,
+    },
     Untimed,
 }
 
@@ -67,20 +84,25 @@ impl Timing {
         let name = tc["system"].as_str().unwrap_or("unspecified");
         match ClockSystem::from(name) {
             ClockSystem::Byoyomi => {
-                millis("main_time")?;
-                if count(tc, "periods")? == 0 {
+                let main_ms = millis("main_time")?;
+                let periods = count(tc, "periods")?;
+                if periods == 0 {
                     return Err("Invalid period count".into());
                 }
                 Ok(Self::Byoyomi {
+                    main_ms,
                     period_ms: millis("period_time")?,
+                    periods,
                 })
             }
             ClockSystem::Fischer => {
                 let max_ms = millis("max_time")?;
-                if millis("initial_time")? > max_ms {
+                let initial_ms = millis("initial_time")?;
+                if initial_ms > max_ms {
                     return Err("Fischer starting time exceeds the maximum".into());
                 }
                 Ok(Self::Fischer {
+                    initial_ms,
                     increment_ms: millis("time_increment")?,
                     max_ms,
                 })
@@ -88,23 +110,60 @@ impl Timing {
             ClockSystem::Simple => Ok(Self::Simple {
                 per_move_ms: millis("per_move")?,
             }),
-            ClockSystem::Absolute => {
-                millis("total_time")?;
-                Ok(Self::Absolute)
-            }
+            ClockSystem::Absolute => Ok(Self::Absolute {
+                total_ms: millis("total_time")?,
+            }),
             ClockSystem::Canadian => {
-                millis("main_time")?;
+                let main_ms = millis("main_time")?;
                 let stones = count(tc, "stones_per_period")?;
                 if stones == 0 {
                     return Err("Empty Canadian block".into());
                 }
                 Ok(Self::Canadian {
+                    main_ms,
                     block_ms: millis("period_time")?,
                     stones,
                 })
             }
             ClockSystem::Untimed => Ok(Self::Untimed),
             ClockSystem::Unsupported => Err(format!("Unsupported clock: {name}")),
+        }
+    }
+}
+
+impl fmt::Display for Timing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let term = |ms| duration(ms / 1000);
+        match *self {
+            Self::Fischer {
+                initial_ms,
+                increment_ms,
+                max_ms,
+            } => write!(
+                f,
+                "Fischer {} + {} (max {})",
+                term(initial_ms),
+                term(increment_ms),
+                term(max_ms)
+            ),
+            Self::Byoyomi {
+                main_ms,
+                period_ms,
+                periods,
+            } => write!(f, "{} + {periods} × {}", term(main_ms), term(period_ms)),
+            Self::Simple { per_move_ms } => write!(f, "{} per move", term(per_move_ms)),
+            Self::Absolute { total_ms } => write!(f, "Absolute {}", term(total_ms)),
+            Self::Canadian {
+                main_ms,
+                block_ms,
+                stones,
+            } => write!(
+                f,
+                "Canadian {} + {stones} stones / {}",
+                term(main_ms),
+                term(block_ms)
+            ),
+            Self::Untimed => f.write_str("Untimed"),
         }
     }
 }
@@ -165,7 +224,7 @@ impl Bank {
         let mut left = main;
         let mut periods = self.periods;
         let extra = match timing {
-            Timing::Byoyomi { period_ms } => {
+            Timing::Byoyomi { period_ms, .. } => {
                 // The period in progress counts, even exactly at its start.
                 periods = u64::from(periods).saturating_sub(used / period_ms) as u32;
                 let partial = used % period_ms;
@@ -204,11 +263,14 @@ impl Bank {
             Timing::Fischer {
                 increment_ms,
                 max_ms,
+                ..
             } if !self.skip_bonus && left > 0 => {
                 self.main_ms = left.saturating_add(increment_ms).min(max_ms);
             }
             Timing::Byoyomi { .. } => self.periods = face.periods,
-            Timing::Canadian { block_ms, stones } if face.overtime => {
+            Timing::Canadian {
+                block_ms, stones, ..
+            } if face.overtime => {
                 let moves = self.moves_left.expect("Canadian bank");
                 if moves == 1 {
                     self.block_ms = block_ms;
@@ -303,6 +365,7 @@ pub struct Clock {
     banks: [Bank; 2],
     current: u8,
     timing: Timing,
+    speed: Option<Speed>,
     compact: bool,
     pause: Option<Pause>,
     start: bool,
@@ -341,6 +404,20 @@ impl Clock {
         mono_ms: u64,
     ) -> Result<Self, String> {
         let timing = Timing::from_wire(tc)?;
+        // Only missing/null speed permits inference from the banks.
+        let speed =
+            (!tc["speed"].is_null()).then(|| Speed::from(tc["speed"].as_str().unwrap_or_default()));
+        Self::from_snapshot(clock, timing, speed, game, server_ms, mono_ms)
+    }
+
+    fn from_snapshot(
+        clock: &Value,
+        timing: Timing,
+        speed: Option<Speed>,
+        game: &Value,
+        server_ms: i64,
+        mono_ms: u64,
+    ) -> Result<Self, String> {
         let untimed = matches!(timing, Timing::Untimed);
         let current = if untimed && clock.is_null() {
             0
@@ -367,8 +444,8 @@ impl Clock {
             Bank::from_wire(&clock["black_time"], timing)?,
             Bank::from_wire(&clock["white_time"], timing)?,
         ];
-        let compact = tc["speed"].as_str().map(Speed::from) == Some(Speed::Correspondence)
-            || (tc["speed"].is_null()
+        let compact = speed == Some(Speed::Correspondence)
+            || (speed.is_none()
                 && banks
                     .iter()
                     .any(|b| b.main_ms.max(b.block_ms) >= DAY * 1000));
@@ -376,6 +453,7 @@ impl Clock {
             banks,
             current,
             timing,
+            speed,
             compact,
             pause: Pause::from_wire(clock, game, server_ms)?,
             start: clock["start_mode"] == true,
@@ -384,6 +462,35 @@ impl Clock {
             server_ms,
             mono_ms,
         })
+    }
+
+    /// Replace the snapshot without re-reading terms or gamedata pause metadata.
+    pub fn refresh(&mut self, clock: &Value, server_ms: i64, mono_ms: u64) -> Result<(), String> {
+        *self = Self::from_snapshot(
+            clock,
+            self.timing,
+            self.speed,
+            &Value::Null,
+            server_ms,
+            mono_ms,
+        )?;
+        Ok(())
+    }
+
+    pub fn system(&self) -> ClockSystem {
+        match self.timing {
+            Timing::Byoyomi { .. } => ClockSystem::Byoyomi,
+            Timing::Fischer { .. } => ClockSystem::Fischer,
+            Timing::Simple { .. } => ClockSystem::Simple,
+            Timing::Absolute { .. } => ClockSystem::Absolute,
+            Timing::Canadian { .. } => ClockSystem::Canadian,
+            Timing::Untimed => ClockSystem::Untimed,
+        }
+    }
+
+    /// Starting terms, independent of the current banks and overtime counters.
+    pub fn terms(&self) -> impl fmt::Display + '_ {
+        &self.timing
     }
 
     pub fn correct(&mut self, server_ms: i64, mono_ms: u64) {
