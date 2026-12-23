@@ -1,3 +1,4 @@
+use crate::Rules;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
@@ -139,11 +140,11 @@ const SUPERKO: &str = "Superko: that move repeats an earlier position";
 struct Positions {
     current: Position,
     seen: HashSet<(Position, u8)>,
-    situational: bool,
+    rules: Rules,
 }
 
 impl Positions {
-    fn new(cells: &[u8], turn: u8, situational: bool) -> Self {
+    fn new(cells: &[u8], turn: u8, rules: Rules) -> Self {
         let mut current = [0; MAX_AREA.div_ceil(32)];
         for (p, &stone) in cells.iter().enumerate() {
             current[p / 32] |= u64::from(stone) << (2 * (p % 32));
@@ -151,14 +152,14 @@ impl Positions {
         let mut positions = Self {
             current,
             seen: HashSet::new(),
-            situational,
+            rules,
         };
         positions.seen.insert(positions.key(current, turn));
         positions
     }
 
     fn key(&self, stones: Position, turn: u8) -> (Position, u8) {
-        (stones, if self.situational { turn } else { 0 })
+        (stones, if self.rules == Rules::Aga { turn } else { 0 })
     }
 
     fn next(&self, p: usize, color: u8, captures: &[usize]) -> Position {
@@ -208,17 +209,21 @@ impl Board {
     }
 
     pub fn chinese(size: BoardSize) -> Self {
-        Self::area_game(size, false)
+        Self::area_game(size, Rules::Chinese)
     }
 
     pub fn aga(size: BoardSize) -> Self {
-        Self::area_game(size, true)
+        Self::area_game(size, Rules::Aga)
     }
 
-    fn area_game(size: BoardSize, situational: bool) -> Self {
+    fn area_game(size: BoardSize, rules: Rules) -> Self {
         let mut board = Self::empty(size, BLACK, 0);
-        board.positions = Some(Positions::new(&board.cells, BLACK, situational));
+        board.positions = Some(Positions::new(&board.cells, BLACK, rules));
         board
+    }
+
+    pub fn rules(&self) -> Rules {
+        self.positions.as_ref().map_or(Rules::Japanese, |p| p.rules)
     }
 
     /// Count after virtual removal. A dead stone is a prisoner and its
@@ -280,10 +285,11 @@ impl Board {
             unsigned(&data["width"]).ok_or(BAD_SIZE)?,
             unsigned(&data["height"]).ok_or(BAD_SIZE)?,
         )?;
-        let rules = data["rules"].as_str().unwrap_or("unspecified");
-        if !matches!(rules, "japanese" | "chinese" | "aga") {
+        let name = data["rules"].as_str().unwrap_or("unspecified");
+        let rules = Rules::from(name);
+        if rules == Rules::Unsupported {
             return Err(format!(
-                "Unsupported rules: {rules}. Choose Japanese, Chinese or AGA"
+                "Unsupported rules: {name}. Choose Japanese, Chinese or AGA"
             ));
         }
         if data["allow_self_capture"] == true {
@@ -292,7 +298,7 @@ impl Board {
         if data["allow_ko"] == true {
             return Err("Games allowing immediate ko recapture are not supported".into());
         }
-        if rules == "chinese" {
+        if rules == Rules::Chinese {
             if data["allow_superko"] == true
                 || data
                     .get("superko_algorithm")
@@ -300,7 +306,7 @@ impl Board {
             {
                 return Err("Chinese rules require positional superko".into());
             }
-        } else if rules == "aga" {
+        } else if rules == Rules::Aga {
             if data["allow_superko"] == true
                 || data.get("superko_algorithm").is_some_and(|v| v != "ssk")
             {
@@ -318,7 +324,7 @@ impl Board {
         };
         let free = data["free_handicap_placement"]
             .as_bool()
-            .unwrap_or(rules == "chinese");
+            .unwrap_or(rules == Rules::Chinese);
         let fixed = handicap >= 2 && !free;
         let turn = match data.get("initial_player").map(Value::as_str) {
             Some(Some("white")) => WHITE,
@@ -369,8 +375,8 @@ impl Board {
             }
             board.turn = WHITE;
         }
-        if rules != "japanese" {
-            board.positions = Some(Positions::new(&board.cells, board.turn, rules == "aga"));
+        if rules != Rules::Japanese {
+            board.positions = Some(Positions::new(&board.cells, board.turn, rules));
         }
 
         match data.get("moves") {
@@ -492,7 +498,7 @@ impl Board {
                 changed(stone, 0);
             }
         } else if let Some(positions) = &mut self.positions
-            && positions.situational
+            && positions.rules == Rules::Aga
         {
             // Passes are always legal, but the resulting turn counts for later plays.
             positions.seen.insert((positions.current, next_turn));

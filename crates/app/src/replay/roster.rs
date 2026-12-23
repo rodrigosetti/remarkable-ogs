@@ -1,4 +1,5 @@
 use super::*;
+use goban_core::{ClockSystem, GameTerms, Rules};
 use goban_ogs::{ActiveGame, Overview, OverviewError, Player};
 
 fn snapshot(id: u64) -> ActiveGame {
@@ -9,6 +10,7 @@ fn snapshot(id: u64) -> ActiveGame {
         bot: Some(false),
         accepted: None,
     };
+    let time_control = json!({"speed":"correspondence", "system":"byoyomi", "main_time":0, "periods":5, "period_time":30});
     ActiveGame {
         id,
         black: player(7, "Player"),
@@ -16,15 +18,14 @@ fn snapshot(id: u64) -> ActiveGame {
         width: 13,
         height: 13,
         phase: "play".into(),
-        rules: Some("aga".into()),
+        terms: GameTerms::discovery(Some("aga"), &time_control, None, Some(86400.)),
         ranked: Some(true),
         private: Some(false),
         rengo: None,
         bot_game: None,
         move_number: Some(3),
         preview: Some(format!("312{}", "0".repeat(166))),
-        time_per_move: Some(86400.),
-        time_control: json!({"speed":"correspondence", "system":"byoyomi", "main_time":0, "periods":5, "period_time":30}),
+        time_control,
         clock: json!({"last_move":1000, "black_player_id":7,"white_player_id":9,"current_player":7,
             "black_time":{"thinking_time":10,"periods":3}, "white_time":{"thinking_time":20,"periods":4}}),
         pause_control: Value::Null,
@@ -104,10 +105,13 @@ fn mixed_fallback_explicit_speeds_and_live_recovery_are_separate() {
     s.intent(Intent::Lobby, 1);
     let mut live = snapshot(5);
     live.time_control["speed"] = json!("live");
+    live.terms = GameTerms::discovery(Some("aga"), &live.time_control, None, Some(86400.));
     let mut daily = snapshot(2);
-    daily.time_per_move = Some(3600.);
+    daily.terms.time_per_move = Some(3600.);
     let mut unsupported = snapshot(6);
     unsupported.time_control["speed"] = json!("rapid");
+    unsupported.terms =
+        GameTerms::discovery(Some("aga"), &unsupported.time_control, None, Some(86400.));
     overview(&mut s, 1, req, vec![live, daily, unsupported]);
     assert_eq!(ids(&s), [1, 2, 3]);
     assert_eq!(list(&s)["count"], 3);
@@ -139,6 +143,7 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
     assert_eq!(outbound(&mut s)[0], "game/connect");
     let mut d = data();
     d["time_control"].as_object_mut().unwrap().remove("speed");
+    d["time_per_move"] = json!(90);
     sync(&mut s, 1, d.clone());
     assert_eq!(list(&s)["liveCount"], 0);
     assert!(
@@ -200,6 +205,122 @@ fn newer_move_finish_and_proposal_acceptance_win_over_inflight_snapshot() {
     active(&mut s, json!({"id":3,"phase":"play","player_to_move":9}));
     assert_eq!(list(&s)["attention"], 0);
     assert!(s.requests.is_empty());
+}
+
+fn scoring(id: u64, accepted: Option<bool>) -> ActiveGame {
+    let mut game = snapshot(id);
+    game.phase = "stone removal".into();
+    game.black.accepted = accepted;
+    game
+}
+
+#[test]
+fn sparse_scoring_only_overrides_inflight_agreement_with_new_evidence() {
+    for (patch, rest, attention) in [
+        (json!({"black":{"accepted_stones":""}}), false, 1),
+        (json!({"black":{"accepted_stones":"aa"}}), true, 0),
+        (
+            json!({"black":{"accepted_stones":"","accepted":false}}),
+            true,
+            1,
+        ),
+        (
+            json!({"players":{"black":{"accepted_stones":"aa","accepted":true}}}),
+            false,
+            0,
+        ),
+        (
+            json!({"removed":"","black":{"accepted_stones":""}}),
+            false,
+            0,
+        ),
+        (
+            json!({"removed":"aa","black":{"accepted_stones":"","accepted":true}}),
+            true,
+            1,
+        ),
+        (
+            json!({"json":{"removed":"aa","players":{"black":{"accepted_stones":"aa"}}}}),
+            false,
+            0,
+        ),
+    ] {
+        let (mut s, req) = start();
+        overview(&mut s, 1, req, vec![scoring(1, Some(!rest))]);
+        s.intent(Intent::Refresh, 2);
+        let req = request(&mut s, 1);
+        let mut update = patch.clone();
+        update["id"] = json!(1);
+        active(&mut s, update);
+        active(&mut s, json!({"id":1,"white":{"accepted":true}}));
+        overview(&mut s, 1, req, vec![scoring(1, Some(rest)), snapshot(2)]);
+        assert_eq!(list(&s)["attention"], 1 + attention, "{patch}");
+        assert_eq!(ids(&s), [2, 1]); // The move has a known deadline.
+        let row = &list(&s)["rows"][1];
+        assert_eq!(row["action"] == "score", attention == 1, "{patch}");
+        assert!(row["preview"].is_string());
+        assert!(s.requests.is_empty());
+    }
+}
+
+#[test]
+fn agreement_does_not_survive_a_new_round_or_an_authoritative_omission() {
+    let (mut s, req) = start();
+    overview(&mut s, 1, req, vec![scoring(1, Some(true))]);
+    s.intent(Intent::Refresh, 2);
+    let req = request(&mut s, 1);
+    active(&mut s, json!({"id":1,"phase":"play"}));
+    active(&mut s, json!({"id":1,"phase":"stone removal"}));
+    overview(&mut s, 1, req, vec![scoring(1, Some(true))]);
+    assert_eq!(list(&s)["rows"][0]["action"], "score");
+    assert!(list(&s)["rows"][0]["preview"].is_null());
+
+    active(&mut s, json!({"id":1,"black":{"accepted":true}}));
+    assert_eq!(list(&s)["attention"], 0);
+    s.intent(Intent::Refresh, 3);
+    let req = request(&mut s, 1);
+    overview(&mut s, 1, req, vec![scoring(1, None)]);
+    assert_eq!(list(&s)["attention"], 1);
+}
+
+#[test]
+fn sparse_terms_preserve_unsupported_names_and_explicit_speed_over_estimates() {
+    let (mut s, req) = start();
+    active(&mut s, json!({"id":1,"json":{"rules":"nz"}}));
+    active(&mut s, json!({"id":2,"time_control":{"system":"unknown"}}));
+    active(
+        &mut s,
+        json!({"id":3,"speed":"live","json":{"time_control":{"speed":"correspondence"}}}),
+    );
+    active(
+        &mut s,
+        json!({"id":4,"speed":"blitz","time_per_move":86400}),
+    );
+    for id in 1..=4 {
+        active(&mut s, json!({"id":id,"time_per_move":30}));
+    }
+    let mut live = snapshot(3);
+    live.terms.explicit_speed = Some(Speed::Live);
+    overview(
+        &mut s,
+        1,
+        req,
+        vec![snapshot(1), snapshot(2), live, snapshot(4)],
+    );
+    assert_eq!(ids(&s), [1, 2, 3]);
+    assert_eq!(list(&s)["liveCount"], 0);
+    for (i, why) in ["Unsupported rules", "Unsupported clock"]
+        .iter()
+        .enumerate()
+    {
+        let row = &list(&s)["rows"][i];
+        assert_eq!(row["needsOgs"], *why);
+        assert_eq!(row["canOpen"], false);
+    }
+    assert_eq!(list(&s)["rows"][2]["canOpen"], true);
+    active(&mut s, json!({"id":2,"time_control":{"system":"none"}}));
+    assert_eq!(list(&s)["rows"][2]["id"], 2);
+    assert_eq!(list(&s)["rows"][2]["canOpen"], true);
 }
 
 #[test]
@@ -313,7 +434,7 @@ fn confirmed_thumbnails_survive_back_and_hide_during_undo_resync() {
     let mut initial = snapshot(42);
     initial.width = 9;
     initial.height = 9;
-    initial.rules = Some(game["rules"].as_str().unwrap().into());
+    initial.terms = GameTerms::discovery(game["rules"].as_str(), &game["time_control"], None, None);
     initial.ranked = game["ranked"].as_bool();
     initial.time_control = game["time_control"].clone();
     initial.clock = game["clock"].clone();
@@ -379,7 +500,10 @@ fn urgency_uses_total_periods_and_ignores_paused_and_untimed_deadlines() {
         match id {
             1 => g.clock["current_player"] = json!(9),
             2 => g.pause_control = json!({"weekend":true}),
-            3 => g.time_control = json!({"speed":"correspondence","system":"none"}),
+            3 => {
+                g.terms.system = Some(ClockSystem::Untimed);
+                g.time_control = json!({"speed":"correspondence","system":"none"});
+            }
             4 => g.clock["black_time"]["periods"] = json!(4),
             5 => g.clock["black_time"]["thinking_time"] = json!(20),
             _ => (),
@@ -419,7 +543,7 @@ fn private_human_games_and_unsupported_correspondence_stay_visible_but_not_spect
                 g.ranked = Some(false);
             }
             2 => g.width = 9,
-            3 => g.rules = Some("nz".into()),
+            3 => g.terms.rules = Some(Rules::Unsupported),
             4 => g.rengo = Some(true),
             5 => g.white.bot = Some(true),
             6 => g.bot_game = Some(true),

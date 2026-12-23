@@ -1,10 +1,10 @@
 use crate::{
-    game::{FIXTURE, Game, Phase, Speed},
+    game::{FIXTURE, Game, Phase},
     offline::Settings,
     session::{Intent, Session},
 };
 use futures_util::{SinkExt, StreamExt};
-use goban_core::BoardSize;
+use goban_core::{BoardSize, Speed};
 use goban_ogs::{Event, Request};
 use serde_json::{Value, json};
 use tokio::{

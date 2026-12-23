@@ -1,8 +1,8 @@
 mod roster;
 
-use crate::game::{FIXTURE, Game, Phase, Speed};
+use crate::game::{FIXTURE, Game, Phase};
 use crate::offline::{Offline, Opponent, Settings, pending_pass};
-use goban_core::BoardSize;
+use goban_core::{BoardSize, ClockSystem, Speed};
 use goban_ogs::{Event, PlayerRank, Request};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -403,7 +403,7 @@ impl Session {
         } else if uncertain {
             "Action unconfirmed. Waiting for the OGS position; nothing will be resent."
         } else if !self.online && !self.login {
-            if system == Some("none") {
+            if system == Some(ClockSystem::Untimed) {
                 "Connection lost. Waiting for OGS to confirm the position."
             } else {
                 "Connection lost. The server clock may still be running."
@@ -467,7 +467,7 @@ impl Session {
         };
         let mut status = json!({"kind":"status","screen":screen,"local":local,"online":self.online,"connection":connection,"note":note,
             "size":size,"searchSizes":self.search.as_ref().map(|s| &s.sizes),
-            "untimed":offline.is_some() || system == Some("none"),"level":level,"remote":remote,"disconnected":disconnected,
+            "untimed":offline.is_some() || system == Some(ClockSystem::Untimed),"level":level,"remote":remote,"disconnected":disconnected,
             "host":settings.map_or_else(String::new, |s|s.address.ip().to_string()),
             "port":settings.map_or(19190, |s|s.address.port()),
             "options":(screen == "remote").then(|| settings.map(|s|s.options).unwrap_or_default()),

@@ -1,4 +1,4 @@
-use goban_core::Board;
+use goban_core::{Board, Rules};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -29,14 +29,14 @@ pub struct Row {
 }
 
 impl Scoring {
-    pub fn from_game(data: &Value) -> Result<Self, String> {
-        let japanese = data["rules"] == "japanese";
+    pub fn from_game(data: &Value, rules: Rules) -> Result<Self, String> {
+        let japanese = rules == Rules::Japanese;
         let handicap = data["handicap"].as_u64().unwrap_or(0);
         let handicap = if japanese || data["score_handicap"] == false {
             0
         } else if data["aga_handicap_scoring"]
             .as_bool()
-            .unwrap_or(data["rules"] == "aga")
+            .unwrap_or(rules == Rules::Aga)
         {
             handicap.saturating_sub(1)
         } else {

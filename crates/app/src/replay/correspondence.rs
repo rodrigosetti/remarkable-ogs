@@ -353,6 +353,30 @@ fn handicap_undo_scoring_and_server_result_survive_untimed_replacement() {
 }
 
 #[test]
+fn scoring_board_distinguishes_missing_and_empty_proposals_and_honors_flags() {
+    for (removed, stones, flag, accepted) in [
+        (None, "", None, false),
+        (None, "", Some(false), false),
+        (None, "aa", Some(true), true),
+        (Some(""), "", None, true),
+        (Some("aa"), "", Some(true), false),
+    ] {
+        let mut d = daily();
+        d["phase"] = json!("stone removal");
+        if let Some(proposal) = removed {
+            d["removed"] = json!(proposal);
+        }
+        d["players"]["black"]["accepted_stones"] = json!(stones);
+        d["players"]["black"]["accepted"] = json!(flag);
+        let mut s = open(&d, 7);
+        assert_eq!(s.ui.last().unwrap()["accepted"], accepted);
+        s.intent(Intent::BackToGames, 2);
+        let roster = &s.ui.last().unwrap()["roster"];
+        assert_eq!(roster["attention"], usize::from(!accepted));
+    }
+}
+
+#[test]
 fn correspondence_requires_supported_human_positions_and_matching_clocks() {
     let mut d = daily();
     d["width"] = json!(19);

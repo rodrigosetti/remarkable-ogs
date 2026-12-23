@@ -1,3 +1,4 @@
+use crate::{ClockSystem, Speed};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -63,8 +64,9 @@ impl Timing {
                 .filter(|&ms| ms > 0 || key == "main_time")
                 .ok_or_else(|| format!("Invalid clock field: {key}"))
         };
-        match tc["system"].as_str() {
-            Some("byoyomi") => {
+        let name = tc["system"].as_str().unwrap_or("unspecified");
+        match ClockSystem::from(name) {
+            ClockSystem::Byoyomi => {
                 millis("main_time")?;
                 if count(tc, "periods")? == 0 {
                     return Err("Invalid period count".into());
@@ -73,7 +75,7 @@ impl Timing {
                     period_ms: millis("period_time")?,
                 })
             }
-            Some("fischer") => {
+            ClockSystem::Fischer => {
                 let max_ms = millis("max_time")?;
                 if millis("initial_time")? > max_ms {
                     return Err("Fischer starting time exceeds the maximum".into());
@@ -83,14 +85,14 @@ impl Timing {
                     max_ms,
                 })
             }
-            Some("simple") => Ok(Self::Simple {
+            ClockSystem::Simple => Ok(Self::Simple {
                 per_move_ms: millis("per_move")?,
             }),
-            Some("absolute") => {
+            ClockSystem::Absolute => {
                 millis("total_time")?;
                 Ok(Self::Absolute)
             }
-            Some("canadian") => {
+            ClockSystem::Canadian => {
                 millis("main_time")?;
                 let stones = count(tc, "stones_per_period")?;
                 if stones == 0 {
@@ -101,11 +103,8 @@ impl Timing {
                     stones,
                 })
             }
-            Some("none") => Ok(Self::Untimed),
-            other => Err(format!(
-                "Unsupported clock: {}",
-                other.unwrap_or("unspecified")
-            )),
+            ClockSystem::Untimed => Ok(Self::Untimed),
+            ClockSystem::Unsupported => Err(format!("Unsupported clock: {name}")),
         }
     }
 }
@@ -368,7 +367,7 @@ impl Clock {
             Bank::from_wire(&clock["black_time"], timing)?,
             Bank::from_wire(&clock["white_time"], timing)?,
         ];
-        let compact = tc["speed"] == "correspondence"
+        let compact = tc["speed"].as_str().map(Speed::from) == Some(Speed::Correspondence)
             || (tc["speed"].is_null()
                 && banks
                     .iter()

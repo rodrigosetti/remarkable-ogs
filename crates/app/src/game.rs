@@ -1,5 +1,8 @@
 use crate::score::{Score, Scoring};
-use goban_core::{Board, BoardSize, Clock, Display, PauseReason, duration};
+use goban_core::{
+    Board, BoardSize, Clock, ClockSystem, Display, PauseReason, Rules, Speed, duration,
+    score_accepted,
+};
 use goban_ogs::PlayerRank;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -11,25 +14,6 @@ pub enum Phase {
     Play,
     Scoring,
     Finished,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Speed {
-    Live,
-    Correspondence,
-}
-
-impl Speed {
-    fn parse(tc: &Value) -> Result<Self, String> {
-        match tc["speed"].as_str() {
-            Some("live") if matches!(tc["system"].as_str(), Some("fischer" | "byoyomi")) => {
-                Ok(Self::Live)
-            }
-            Some("live") => Err("Choose live byo-yomi or Fischer".into()),
-            Some("correspondence") => Ok(Self::Correspondence),
-            _ => Err("Unsupported game speed".into()),
-        }
-    }
 }
 
 fn check_clock_players(wire: &Value, ids: [u64; 2]) -> Result<(), String> {
@@ -107,8 +91,8 @@ impl Game {
         }
     }
 
-    pub fn system(&self) -> Option<&str> {
-        self.tc["system"].as_str()
+    pub fn system(&self) -> Option<ClockSystem> {
+        self.tc["system"].as_str().map(ClockSystem::from)
     }
 
     // A blocking reason takes precedence over any number of ordinary pauses.
@@ -152,7 +136,15 @@ impl Game {
         now: u64,
     ) -> Result<Self, String> {
         let tc = &data["time_control"];
-        let speed = Speed::parse(tc)?;
+        // Unlike discovery, a subscribed board must supply explicit clock terms.
+        let speed = Speed::from(tc["speed"].as_str().ok_or("Unsupported game speed")?);
+        if speed == Speed::Unsupported {
+            return Err("Unsupported game speed".into());
+        }
+        let system = ClockSystem::from(tc["system"].as_str().ok_or("Missing clock system")?);
+        if speed == Speed::Live && !system.supports(speed) {
+            return Err("Choose live byo-yomi or Fischer".into());
+        }
         if speed != expected {
             return Err("Game speed does not match the selected mode".into());
         }
@@ -184,35 +176,37 @@ impl Game {
         let wire = &data["clock"];
         check_clock_players(wire, ids)?;
         let clock = Clock::from_game(data, server, now)?;
-        let rules = match data["rules"].as_str() {
-            Some("aga") => "AGA",
-            Some("chinese") => "Chinese",
-            _ => "Japanese",
+        let scoring = Scoring::from_game(data, board.rules())?;
+        let rules = match board.rules() {
+            Rules::Aga => "AGA",
+            Rules::Chinese => "Chinese",
+            Rules::Japanese => "Japanese",
+            Rules::Unsupported => unreachable!("validated board"),
         };
         let term = |key: &str| duration(tc[key].as_u64().expect("validated clock duration"));
-        let timing = match tc["system"].as_str() {
-            Some("fischer") => format!(
+        let timing = match system {
+            ClockSystem::Fischer => format!(
                 "Fischer {} + {} (max {})",
                 term("initial_time"),
                 term("time_increment"),
                 term("max_time")
             ),
-            Some("byoyomi") => format!(
+            ClockSystem::Byoyomi => format!(
                 "{} + {} × {}",
                 term("main_time"),
                 tc["periods"],
                 term("period_time")
             ),
-            Some("simple") => format!("{} per move", term("per_move")),
-            Some("absolute") => format!("Absolute {}", term("total_time")),
-            Some("canadian") => format!(
+            ClockSystem::Simple => format!("{} per move", term("per_move")),
+            ClockSystem::Absolute => format!("Absolute {}", term("total_time")),
+            ClockSystem::Canadian => format!(
                 "Canadian {} + {} stones / {}",
                 term("main_time"),
                 tc["stones_per_period"],
                 term("period_time")
             ),
-            Some("none") => "Untimed".into(),
-            _ => return Err("Unsupported clock".into()),
+            ClockSystem::Untimed => "Untimed".into(),
+            ClockSystem::Unsupported => unreachable!("validated clock"),
         };
         let terms = format!(
             "{rating}  /  {rules}  /  {timing}  /  H{}  /  Komi {}",
@@ -224,10 +218,16 @@ impl Game {
             Some("finished") => Phase::Finished,
             _ => return Err("Unsupported game phase".into()),
         };
-        let proposal = data["removed"].as_str().unwrap_or_default().to_owned();
+        let proposal = data["removed"].as_str();
+        let accepted = ["black", "white"].map(|k| {
+            score_accepted(
+                players[k]["accepted_stones"].as_str(),
+                proposal,
+                players[k]["accepted"].as_bool(),
+            ) == Some(true)
+        });
+        let proposal = proposal.unwrap_or_default().to_owned();
         let removed = board.size().decode_points(&proposal)?;
-        let accepted =
-            ["black", "white"].map(|k| players[k]["accepted_stones"].as_str() == Some(&proposal));
         let mut game = Self {
             loaded_moves: board.history().len(),
             undo: None,
@@ -247,7 +247,7 @@ impl Game {
             accepted,
             proposal,
             removed,
-            scoring: Scoring::from_game(data)?,
+            scoring,
             score: None,
         };
         game.set_undo(

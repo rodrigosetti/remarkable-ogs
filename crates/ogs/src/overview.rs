@@ -2,7 +2,7 @@
 //! only the list fields and compact correspondence position.
 use std::fmt;
 
-use goban_core::Board;
+use goban_core::{Board, GameTerms, Speed, score_accepted};
 use serde::{
     Deserialize, Deserializer,
     de::{Error, IgnoredAny, SeqAccess, Visitor},
@@ -55,14 +55,13 @@ pub struct ActiveGame {
     pub width: u32,
     pub height: u32,
     pub phase: String,
-    pub rules: Option<String>,
+    pub terms: GameTerms,
     pub ranked: Option<bool>,
     pub private: Option<bool>,
     pub rengo: Option<bool>,
     pub bot_game: Option<bool>,
     pub move_number: Option<u32>,
     pub preview: Option<String>,
-    pub time_per_move: Option<f64>,
     // Only clock inputs, in the wire shape consumed by goban_core.
     pub time_control: Value,
     pub clock: Value,
@@ -77,6 +76,7 @@ struct Row<'a> {
     white: Player,
     width: u32,
     height: u32,
+    speed: Option<String>,
     time_per_move: Option<f64>,
     ranked: Option<bool>,
     private: Option<bool>,
@@ -90,6 +90,7 @@ struct Row<'a> {
 struct Data<'a> {
     phase: String,
     rules: Option<String>,
+    speed: Option<String>,
     ranked: Option<bool>,
     private: Option<bool>,
     rengo: Option<bool>,
@@ -192,12 +193,10 @@ fn replay(moves: Option<&RawValue>, board: Option<Board>) -> (Option<u32>, Optio
 }
 
 impl Data<'_> {
-    fn setup(&self, width: u32, height: u32, per_move: Option<f64>) -> Option<Board> {
-        let correspondence = match self.time_control["speed"].as_str() {
-            Some(speed) => speed == "correspondence",
-            None => per_move.is_some_and(|t| t == 0. || t > 3600.),
-        };
-        if !correspondence || !matches!(self.phase.as_str(), "play" | "stone removal") {
+    fn setup(&self, width: u32, height: u32, terms: GameTerms) -> Option<Board> {
+        if terms.speed() != Some(Speed::Correspondence)
+            || !matches!(self.phase.as_str(), "play" | "stone removal")
+        {
             return None;
         }
         let mut setup = json!({"rules": self.rules, "width": width, "height": height});
@@ -327,15 +326,21 @@ impl Row<'_> {
             }
             if let Some(state) = state {
                 player.bot = state.bot.or(player.bot);
-                player.accepted = state
-                    .accepted_stones
-                    .as_ref()
-                    .zip(data.removed.as_ref())
-                    .map(|(accepted, proposal)| accepted == proposal)
-                    .or(state.accepted)
-                    .or(player.accepted);
+                player.accepted = score_accepted(
+                    state.accepted_stones.as_deref(),
+                    data.removed.as_deref(),
+                    state.accepted.or(player.accepted),
+                );
             }
         }
+        // Interpret names before bounding the clock projection: an oversized
+        // unknown speed must not become an absent speed eligible for fallback.
+        let terms = GameTerms::discovery(
+            data.rules.as_deref(),
+            &data.time_control,
+            data.speed.as_deref().or(self.speed.as_deref()),
+            self.time_per_move,
+        );
         project(&mut data.time_control, |key, value| match key.as_str() {
             "system" | "time_control" | "speed" => value.as_str().is_some_and(|v| v.len() <= 32),
             "initial_time" | "time_increment" | "max_time" | "main_time" | "period_time"
@@ -349,7 +354,7 @@ impl Row<'_> {
         let (move_number, preview) = replay(
             data.moves,
             data.moves
-                .and_then(|_| data.setup(self.width, self.height, self.time_per_move)),
+                .and_then(|_| data.setup(self.width, self.height, terms)),
         );
         Some(ActiveGame {
             id: self.id,
@@ -358,14 +363,13 @@ impl Row<'_> {
             width: self.width,
             height: self.height,
             phase: data.phase,
-            rules: data.rules,
+            terms,
             ranked: data.ranked.or(self.ranked),
             private: data.private.or(self.private),
             rengo: data.rengo.or(self.rengo),
             bot_game: data.bot_game.or(self.bot_game),
             move_number,
             preview,
-            time_per_move: self.time_per_move,
             time_control: data.time_control,
             clock: data.clock,
             pause_control: data.pause_control,
@@ -486,7 +490,7 @@ mod tests {
         assert_eq!((a.id, a.private, a.move_number), (1, Some(false), Some(0)));
         assert_eq!(a.clock["black_time"], 30000);
         assert_eq!(a.clock["paused"], true);
-        assert_eq!(a.time_per_move, Some(3600.0));
+        assert_eq!(a.terms.time_per_move, Some(3600.0));
         assert_eq!(a.preview, None);
         let b = &list.games[1];
         assert_eq!((b.id, b.private, b.move_number), (2, Some(true), Some(2)));
@@ -505,6 +509,92 @@ mod tests {
         assert_eq!(b.pause_control, json!({"weekend":true,"vacation-7":true}));
         assert_eq!(b.paused_since, Some(1234.5));
         assert!(!format!("{list:?}").contains("discard"));
+    }
+
+    fn entry(id: u64) -> Value {
+        json!({
+            "id":id, "width":9, "height":9, "time_per_move":86400,
+            "black":{"id":7,"username":"A"}, "white":{"id":9,"username":"B"},
+            "json":{"phase":"play","rules":"aga","moves":["aa"]}
+        })
+    }
+
+    #[test]
+    fn scoring_requires_a_pair_of_strings_or_an_explicit_flag() {
+        let mut missing = entry(1);
+        missing["json"]["phase"] = json!("stone removal");
+        missing["json"]["players"] = json!({
+            "black":{"accepted_stones":""},
+            "white":{"accepted_stones":"aa","accepted":true}
+        });
+        let mut empty = missing.clone();
+        empty["id"] = json!(2);
+        empty["json"]["removed"] = json!("");
+        let mut flags = missing.clone();
+        flags["id"] = json!(3);
+        flags["black"]["accepted"] = json!(true);
+        flags["json"]["players"]["white"]["accepted"] = json!(false);
+        let body = json!({"active_games":[missing,empty,flags]}).to_string();
+        let overview = parse(body.as_bytes()).unwrap();
+        let accepted = overview
+            .games
+            .iter()
+            .map(|g| (g.black.accepted, g.white.accepted))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            accepted,
+            [
+                (None, Some(true)),
+                (Some(true), Some(false)),
+                (Some(true), Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_speed_controls_replay_even_when_legacy_estimates_disagree() {
+        use goban_core::{ClockSystem, Rules};
+        for (seconds, top, control, speed) in [
+            (0, None, None, Speed::Correspondence),
+            (9, None, None, Speed::Unsupported),
+            (10, None, None, Speed::Live),
+            (3600, None, None, Speed::Live),
+            (3601, None, None, Speed::Correspondence),
+            (86400, Some("live"), None, Speed::Live),
+            (0, Some("correspondence"), Some("rapid"), Speed::Unsupported),
+            (
+                30,
+                Some("live"),
+                Some("correspondence"),
+                Speed::Correspondence,
+            ),
+        ] {
+            let mut row = entry(1);
+            row["time_per_move"] = json!(seconds);
+            row["speed"] = json!(top);
+            row["json"]["time_control"] = json!({"speed":control});
+            let body = json!({"active_games":[row]}).to_string();
+            let game = parse(body.as_bytes()).unwrap().games.pop().unwrap();
+            assert_eq!(game.terms.speed(), Some(speed));
+            assert_eq!(game.preview.is_some(), speed == Speed::Correspondence);
+            assert_eq!(game.move_number, Some(1));
+            assert_eq!(game.terms.system, None);
+        }
+
+        let mut unknown = entry(1);
+        unknown["json"]["time_control"] = json!({"speed":"x".repeat(40),"system":"y".repeat(40)});
+        let mut rules = entry(2);
+        rules["json"]["rules"] = json!("nz");
+        let mut too_large = entry(3);
+        too_large["json"]["time_control"] = json!({"extra":"x".repeat(8192)});
+        let body = json!({"active_games":[unknown,rules,too_large]}).to_string();
+        let list = parse(body.as_bytes()).unwrap();
+        assert_eq!(list.skipped, 1);
+        assert_eq!(list.games[0].terms.speed(), Some(Speed::Unsupported));
+        assert_eq!(list.games[0].terms.system, Some(ClockSystem::Unsupported));
+        assert_eq!(list.games[0].time_control, json!({}));
+        assert_eq!(list.games[1].terms.rules, Some(Rules::Unsupported));
+        assert!(list.games.iter().all(|game| game.preview.is_none()));
     }
 
     #[test]
