@@ -47,6 +47,7 @@ Rectangle {
             if (msg.screen !== screen || !msg.canAct || msg.undo || msg.disconnected ||
                     (confirming === 'pass' && (!msg.canPlay || msg.handicapLeft)))
                 confirming = ''
+            if (msg.proposal !== session.proposal) board.clearPreview()
             board.showScore(msg.score)
             session = msg; break
         case 'board': board.sync(msg.cells, msg.last, msg.size); break
