@@ -6,7 +6,7 @@ use goban_core::BoardSize;
 use goban_ogs::{Event, PlayerRank, Request};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::SystemTime;
+use std::{collections::HashMap, time::SystemTime};
 use uuid::Uuid;
 
 const QUICK_MATCH_SIZE: &str = "quick-match-size";
@@ -201,6 +201,8 @@ pub struct Session {
     login_options: goban_ogs::LoginOptions,
     pairing: Option<Value>,
     roster: roster::Roster,
+    // Notifications can precede automatch/start or a manual Resume.
+    game_notices: HashMap<String, u64>,
     subscription: Option<Subscription>,
     search: Option<Search>,
     next_id: u64,
@@ -250,6 +252,7 @@ impl Session {
             login_options,
             pairing: None,
             roster: roster::Roster::default(),
+            game_notices: HashMap::new(),
             subscription: None,
             search: None,
             next_id: 2,
@@ -936,7 +939,42 @@ impl Session {
         }
         self.game = Some(game);
         self.pending = None;
+        self.dismiss_live_notices();
         Ok(())
+    }
+
+    fn notification(&mut self, data: &Value) {
+        let Some(id) = data["id"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        match data["type"].as_str() {
+            Some("delete") => {
+                self.game_notices.remove(id);
+            }
+            Some("gameStarted" | "gameEnded") => {
+                if let Some(game_id) = data["game_id"].as_u64() {
+                    self.game_notices.insert(id.into(), game_id);
+                    self.dismiss_live_notices();
+                }
+            }
+            _ => (),
+        }
+    }
+
+    fn dismiss_live_notices(&mut self) {
+        let Some(sub) = self.subscription else {
+            return;
+        };
+        if self.game.is_none() || sub.origin.speed() != Speed::Live {
+            return;
+        }
+        // Fire and forget: never replace a pending game command or its deadline.
+        for (id, _) in self.game_notices.extract_if(|_, game| *game == sub.id) {
+            self.requests.push(Request::Send {
+                generation: self.generation,
+                frame: json!(["notification/delete", {"notification_id":id}]),
+            });
+        }
     }
 
     fn check_open(&mut self) {
@@ -954,6 +992,7 @@ impl Session {
     }
     fn lost(&mut self) {
         self.roster.disconnect();
+        self.game_notices.clear();
         self.online = false;
         self.anchor = None;
         self.pending = None;
@@ -1099,6 +1138,10 @@ impl Session {
         let event = frame[0].as_str().unwrap_or_default();
         let data = &frame[1];
         match event {
+            "notification" => {
+                self.notification(data);
+                return Ok(false);
+            }
             "active_game" => {
                 self.roster.event(data);
                 self.check_open();

@@ -174,6 +174,25 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
         return color.toInt();
     };
     require(stone(60) == 2, "capture target");
+    const auto session = [&] { return root->property("session").value<QJSValue>(); };
+    const int moveNo = session().property("moveNo").toInt(), turn = session().property("turn").toInt();
+    click(135, 288);
+    require(read("preview") == 79, "capture preview");
+    click(141, 288); // Same intersection, different pixel.
+    require(read("preview") == -1, "repeat tap clears candidate");
+    click(590, 902); // Play must now be disabled.
+    settle(60);
+    require(stone(60) == 2 && stone(79) == 0 && session().property("moveNo").toInt() == moveNo &&
+                session().property("turn").toInt() == turn,
+            "repeat tap leaves the position and turn unchanged");
+    click(255, 900);
+    require(root->property("confirming").value<QJSValue>().isObject(), "repeat tap restores Pass");
+    click(180, 900); // Keep playing
+    click(135, 288);
+    require(read("preview") == 79, "third tap previews again");
+    settle(60); // Let the row replace Undo with Cancel.
+    click(412, 900);
+    require(read("preview") == -1, "Cancel still clears candidate");
     click(135, 288);
     click(590, 902);
     require(QTest::qWaitFor([&] { return stone(60) == 0 && stone(79) == 1; }, 2000), "capture");

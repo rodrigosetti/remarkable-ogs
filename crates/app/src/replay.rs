@@ -987,6 +987,7 @@ async fn websocket_match_to_score_and_lobby() {
             macro_rules! send {
                 ($v:tt) => { ws.send(Message::text(json!($v).to_string())).await.unwrap() }
             }
+            let mut dismissed = Vec::new();
             while let Some(Ok(Message::Text(text)))=ws.next().await {
                 let f:Value=serde_json::from_str(&text).unwrap();let payload=&f[1];
                 match f[0].as_str().unwrap(){
@@ -997,7 +998,12 @@ async fn websocket_match_to_score_and_lobby() {
                     }
                     "net/ping"=>send!(["net/pong",{"server":payload["client"],"client":payload["client"]}]),
                     "automatch/list"|"game/latency"=>(),
-                    "automatch/find_match"=>{send!(["automatch/entry",payload]);send!(["automatch/start",{"uuid":payload["uuid"],"game_id":42}]);}
+                    "automatch/find_match"=>{
+                        send!(["automatch/entry",payload]);
+                        send!(["notification",{"type":"gameStarted","id":"start","game_id":42}]);
+                        send!(["automatch/start",{"uuid":payload["uuid"],"game_id":42}]);
+                    }
+                    "notification/delete"=>dismissed.push(f),
                     "game/connect"=>{assert_eq!(payload,&json!({"game_id":42,"chat":false}));let mut d=data();d["ranked"]=json!(true);d["clock"]["last_move"]=json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64);send!(["game/42/gamedata",d]);}
                     "game/move"=>{
                         assert_eq!(payload,&json!({"game_id":42,"move":".."}));send!([f[2],null]);
@@ -1005,8 +1011,18 @@ async fn websocket_match_to_score_and_lobby() {
                         send!(["game/42/phase","stone removal"]);
                     }
                     "game/removed_stones/set"=>{assert_eq!(payload,&json!({"game_id":42,"stones":"dd","removed":true}));send!(["game/42/removed_stones",{"all_removed":"dd","stones":"dd","removed":true}]);}
-                    "game/removed_stones/accept"=>{assert_eq!(payload,&json!({"game_id":42,"stones":"dd","strict_seki_mode":false}));send!(["game/42/removed_stones_accepted",{"phase":"finished","winner":7,"outcome":"2.5 points","score":{"black":{"total":65},"white":{"total":62.5}}}]);}
-                    "game/disconnect"=>return,
+                    "game/removed_stones/accept"=>{
+                        assert_eq!(payload,&json!({"game_id":42,"stones":"dd","strict_seki_mode":false}));
+                        send!(["notification",{"type":"gameEnded","id":"end","game_id":42}]);
+                        send!(["game/42/removed_stones_accepted",{"phase":"finished","winner":7,"outcome":"2.5 points","score":{"black":{"total":65},"white":{"total":62.5}}}]);
+                    }
+                    "game/disconnect"=>{
+                        assert_eq!(dismissed, [
+                            json!(["notification/delete",{"notification_id":"start"}]),
+                            json!(["notification/delete",{"notification_id":"end"}]),
+                        ]);
+                        return;
+                    }
                     other=>panic!("unexpected command {other}")
                 }
             }

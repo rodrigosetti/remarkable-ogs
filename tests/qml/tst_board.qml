@@ -71,8 +71,47 @@ Item {
                 compare(marks.signalArguments[marks.count - 1][0], row * size + col)
                 compare(board.preview, -1)
             }
+            mouseClick(surface, pixel(size, mid), pixel(size, mid))
+            compare(marks.signalArguments[9][0], mid * size + mid)
             mouseClick(surface, 1, pixel(size, mid))
-            compare(marks.count, 9)
+            compare(marks.count, 10)
+        }
+        function test_repeatTapAndDrag_data() { return test_gestures_data() }
+        function test_repeatTapAndDrag(data) {
+            const size = data.size
+            reset(size)
+            const mid = (size - 1) / 2
+            const x = pixel(size, mid), y = pixel(size, mid)
+            const nextX = pixel(size, mid + 1), otherX = pixel(size, mid - 1)
+            const point = mid * size + mid
+            board.delta([[0, 2]], 0)
+            const changes = board.changes, side = board.side
+
+            mouseClick(surface, x, y)
+            compare(board.preview, point)
+            mouseClick(surface, pixel(size, mid + 0.2), y)
+            compare(board.preview, -1)
+            compare(board.changes, changes)
+            compare(board.last, 0)
+            compare(board.side, side)
+            compare(marks.count, 0)
+            mouseClick(surface, x, y)
+            compare(board.preview, point)
+
+            mousePress(surface, x, y)
+            mouseMove(surface, nextX, y)
+            compare(board.preview, point + 1)
+            mouseRelease(surface, nextX, y)
+            compare(board.preview, point + 1)
+
+            mousePress(surface, nextX, y)
+            mouseMove(surface, x, y)
+            mouseMove(surface, nextX, y)
+            mouseRelease(surface, nextX, y)
+            compare(board.preview, point + 1)
+
+            mouseClick(surface, otherX, y)
+            compare(board.preview, point - 1)
         }
         function test_resizeAndMarks() {
             reset(19)
