@@ -10,6 +10,7 @@ Rectangle {
     function unloading() {
         if (!stopped) { stopped = true; endpoint.terminate() }
     }
+    function play(point) { send({action:'play',point:point}) }
     function send(intent) {
         if (stopped) return
         if (session.boardToken) intent.boardToken = session.boardToken
@@ -34,7 +35,7 @@ Rectangle {
         switch (msg.kind) {
         case 'status':
             if (session.boardToken && msg.boardToken !== session.boardToken) {
-                board.preview = -1
+                board.clearPreview()
                 confirming = null
                 if (!msg.boardToken) {
                     black = {text:'--:--', periods:0, overtime:false}
@@ -124,6 +125,8 @@ Rectangle {
                 id: board; objectName: 'board'; y: 234
                 side: session.mine; playable: !!session.canPlay && !root.confirming && !root.recovering
                 scoring: screen === 'scoring' && !!session.canAct && !root.recovering
+                tapToPlay: !!session.tapToPlay
+                onPlay: point => root.play(point)
                 onMark: point => root.send({action:'mark',point:point})
             }
             PlayerClock {
@@ -160,16 +163,17 @@ Rectangle {
                 x: 48; y: 1752; spacing: 24
                 visible: screen === 'play' && !root.confirming && !root.undo && !root.recovering && !session.syncFailed
                 Action { width: 264; label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = {action:'resign', confirmed:true} }
-                Action { label: 'Pass'; enabled: board.playable && !session.handicapLeft && board.preview < 0; onClicked: root.confirming = {action:'pass'} }
+                Action { label: 'Pass'; enabled: board.playable && !session.handicapLeft && !board.hasPreview; onClicked: root.confirming = {action:'pass'} }
                 Action {
-                    width: 344; visible: board.preview < 0
+                    width: 344; visible: !board.hasPreview
                     label: session.local ? 'Undo' : 'Request undo'; enabled: !!session.canUndo
                     onClicked: root.send({action:'requestundo', number:session.moveNo})
                 }
-                Action { width: 344; label: 'Cancel'; visible: board.preview >= 0; onClicked: board.preview = -1 }
+                Action { width: 344; label: 'Cancel'; visible: board.hasPreview; onClicked: board.clearPreview() }
                 Action {
-                    width: 324; label: 'Play'; primary: true; enabled: board.playable && board.preview >= 0
-                    onClicked: { root.send({action:'play',point:board.preview}); board.preview = -1 }
+                    width: 324; label: 'Play'; primary: true; visible: !board.tapToPlay
+                    enabled: board.playable && board.hasPreview
+                    onClicked: { root.play(board.preview); board.clearPreview() }
                 }
             }
             Row {

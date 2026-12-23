@@ -13,6 +13,7 @@ use std::{
 use uuid::Uuid;
 
 const QUICK_MATCH_SIZE: &str = "quick-match-size";
+const TAP_TO_PLAY: &str = "tap-to-play";
 
 fn board_size<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BoardSize, D::Error> {
     BoardSize::new(usize::deserialize(input)?).map_err(serde::de::Error::custom)
@@ -198,7 +199,8 @@ pub struct Session {
     pub local: bool,
     offline: Option<Offline>,
     settings: Settings,
-    preferences: Option<BTreeMap<String, bool>>,
+    preferences: BTreeMap<String, bool>,
+    show_settings: bool,
     quick_match_size: BoardSize,
     pub online: bool,
     user: u64,
@@ -250,8 +252,9 @@ impl Session {
             local,
             offline: None,
             quick_match_size: settings.size(QUICK_MATCH_SIZE),
+            preferences: settings.preferences(),
             settings,
-            preferences: None,
+            show_settings: false,
             online: local,
             user: if local { 7 } else { 0 },
             name: String::new(),
@@ -345,7 +348,7 @@ impl Session {
             None => (None, None),
         };
         let local = self.local || offline.is_some();
-        let screen = if self.preferences.is_some() {
+        let screen = if self.show_settings {
             "settings"
         } else if offline.is_some() && game.is_none() {
             if remote { "remote" } else { "offline" }
@@ -481,7 +484,10 @@ impl Session {
             "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())});
         if let Some(sub) = self.subscription {
             status["boardToken"] = json!(sub.token);
-            status["correspondence"] = json!(sub.origin.speed() == Speed::Correspondence);
+            let live = sub.origin.speed() == Speed::Live;
+            status["correspondence"] = json!(!live);
+            status["tapToPlay"] =
+                json!(live && self.preferences.get(TAP_TO_PLAY).copied().unwrap_or(false));
             status["pending"] = json!(self.submitted.is_some());
             status["uncertain"] = json!(uncertain);
             status["canBackToGames"] = json!(self.can_back());
@@ -490,8 +496,8 @@ impl Session {
         if screen == "signin" {
             status["savedName"] = json!(self.login_options.username);
         }
-        if let Some(preferences) = &self.preferences {
-            status["preferences"] = json!(preferences);
+        if self.show_settings {
+            status["preferences"] = json!(self.preferences);
         }
         if matches!(screen, "lobby" | "live" | "correspondence") && !local {
             self.roster.lobby(self.user, &mut status);
@@ -620,17 +626,18 @@ impl Session {
     }
     fn act(&mut self, intent: Intent, now: u64) -> Result<(), String> {
         use Intent::*;
-        if let Some(preferences) = &mut self.preferences {
+        if self.show_settings {
             match intent {
-                BackFromSettings => self.preferences = None,
-                SetPreference { key, enabled } => {
-                    if preferences.get(&key).copied().unwrap_or(false) != enabled {
-                        preferences.insert(key, enabled);
-                        if self.settings.save_preferences(preferences).is_err() {
-                            *preferences = self.settings.preferences();
-                            return Err("Could not save the setting. Try again.".into());
-                        }
-                    }
+                BackFromSettings => self.show_settings = false,
+                SetPreference { key, enabled }
+                    if self.preferences.get(&key).copied().unwrap_or(false) != enabled =>
+                {
+                    let mut preferences = self.preferences.clone();
+                    preferences.insert(key, enabled);
+                    self.settings
+                        .save_preferences(&preferences)
+                        .map_err(|_| "Could not save the setting. Try again.")?;
+                    self.preferences = preferences;
                 }
                 _ => {}
             }
@@ -652,7 +659,7 @@ impl Session {
         if self.login {
             match intent {
                 Settings if !self.signing_in && !self.leaving => {
-                    self.preferences = Some(self.settings.preferences());
+                    self.show_settings = true;
                 }
                 Offline | Remote if !self.signing_in => {
                     self.offline = Some(crate::offline::Offline::new(

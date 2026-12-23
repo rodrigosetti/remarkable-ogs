@@ -8,6 +8,8 @@ Item {
     property int preview: -1
     property int side: 1
     property bool playable: false
+    property bool tapToPlay: false
+    readonly property bool hasPreview: !tapToPlay && preview >= 0
     property bool scoring: false
     property int last: -1
     property bool counted: false
@@ -15,8 +17,14 @@ Item {
     readonly property real pitch: width / (size + 0.5)
     readonly property real inset: 0.75 * pitch
     signal mark(int point)
+    signal play(int point)
     onSizeChanged: grid.requestPaint()
-    onPlayableChanged: if (!playable) preview = -1
+    onPlayableChanged: if (!playable) clearPreview()
+
+    function clearPreview() {
+        preview = -1
+        touch.moveGesture = false
+    }
 
     function at(index) { return stones.itemAt(index).side }
     function put(index, color) {
@@ -24,14 +32,14 @@ Item {
         if (item.side !== color) { item.side = color; changes++ }
     }
     function sync(cells, point, size = 19) {
-        preview = -1
+        clearPreview()
         showScore(null)
         board.size = size
         for (let i = 0; i < stones.count; i++) put(i, cells[i])
         last = point
     }
     function delta(items, point) {
-        preview = -1
+        clearPreview()
         for (const [i, color] of items) put(i, color)
         last = point
     }
@@ -101,26 +109,39 @@ Item {
         side: point < 0 ? 0 : board.side
     }
     MouseArea {
+        id: touch
         anchors.fill: parent
         enabled: board.playable || board.scoring
         preventStealing: true
         property int cancelPoint: -1
+        property bool moveGesture: false
         function adjust(point) {
             if (point !== cancelPoint) cancelPoint = -1
             board.preview = board.playable && point >= 0 && board.at(point) === 0 ? point : -1
         }
         onPressed: mouse => {
             const point = board.hit(mouse.x, mouse.y)
+            moveGesture = board.tapToPlay && board.playable
             cancelPoint = point === board.preview ? point : -1
             adjust(point)
         }
-        onPositionChanged: mouse => { if (pressed) adjust(board.hit(mouse.x, mouse.y)) }
+        onPositionChanged: mouse => {
+            if (pressed && (!board.tapToPlay || moveGesture)) adjust(board.hit(mouse.x, mouse.y))
+        }
         onReleased: mouse => {
             const point = board.hit(mouse.x, mouse.y)
-            if (cancelPoint >= 0 && point === cancelPoint) board.preview = -1
-            else adjust(point)
-            if (board.scoring && point >= 0) board.mark(point)
+            if (board.scoring && point >= 0) {
+                board.mark(point)
+            } else if (board.tapToPlay) {
+                const submit = moveGesture && board.playable && point >= 0 && board.at(point) === 0
+                board.clearPreview()
+                if (submit) board.play(point)
+            } else if (cancelPoint >= 0 && point === cancelPoint) {
+                board.preview = -1
+            } else {
+                adjust(point)
+            }
         }
-        onCanceled: board.preview = -1
+        onCanceled: board.clearPreview()
     }
 }

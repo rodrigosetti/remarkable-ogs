@@ -559,11 +559,12 @@ async def play(clients, engine, record, directory, settings, saved, preference):
                 cross_mode_switches_checked=switched)
 
 
-async def scenario(directory, size, record, settings, saved=None, preference=None):
+async def scenario(directory, size, record, settings, saved=None, preference=None, *, tap_play=False):
     from websockets.asyncio.server import serve
     from correspondence import NOW, exercise
 
-    daily = size is None
+    daily = size is None and not tap_play
+    active_games = []
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "7-failure.png").unlink(missing_ok=True)
     clients = {}
@@ -610,7 +611,7 @@ async def scenario(directory, size, record, settings, saved=None, preference=Non
             headers = dict(line.split(b": ", 1) for line in request.lower().splitlines()[1:] if line)
             check(not {b"authorization", b"cookie"} & headers.keys(), "credentials on loopback")
             player = int(headers[b"x-goban-test-player"])
-            games = await clients[7].overview(player) if daily else []
+            games = await clients[7].overview(player) if daily else active_games
             status = "503 Unavailable" if games is None else "200 OK"
             body = json.dumps({"active_games": games}).encode()
             writer.write(f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
@@ -623,24 +624,39 @@ async def scenario(directory, size, record, settings, saved=None, preference=Non
         server = await stack.enter_async_context(serve(peer, "127.0.0.1", 0, close_timeout=1))
         http = await stack.enter_async_context(await asyncio.start_server(
             lambda r, w: tasks.create_task(overview(r, w)), "127.0.0.1", 0))
-        for player in (7,) if daily else PLAYERS:
-            device = await stack.enter_async_context(process(
+        @asynccontextmanager
+        async def launch(player, board_size, games=()):
+            active_games[:] = games
+            async with process(
                 ".work/host/goban-host", "acceptance", ".work/acceptance",
                 GOBAN_TEST_DIR=str(directory), GOBAN_TEST_PLAYER=str(player),
                 GOBAN_TEST_SCENARIO="correspondence" if daily else "live",
                 GOBAN_TEST_NOW=str(NOW) if daily else "",
                 GOBAN_OFFLINE_DIR=str(settings / str(player)),
                 GOBAN_TEST_OVERVIEW_PORT=str(http.sockets[0].getsockname()[1]),
-                GOBAN_TEST_PORT=str(server.sockets[0].getsockname()[1])))
-            clients[player] = DailyClient(device) if daily else Client(device, size)
-        if daily:
-            result = await exercise(clients[7])
+                GOBAN_TEST_PORT=str(server.sockets[0].getsockname()[1])) as device:
+                client = DailyClient(device) if daily else Client(device, board_size)
+                clients[player] = client
+                yield client
+
+        if tap_play:
+            from tap_to_play import exercise_tap_to_play
+
+            result = await exercise_tap_to_play(launch, settings / "7")
         else:
-            engine = Referee(await stack.enter_async_context(process(
-                "gnugo", "--mode", "gtp", "--level", "0", "--never-resign", "--chinese-rules", "-r", "23")), size)
-            result = await play(clients, engine, record, directory, settings, saved, preference)
+            for player in (7,) if daily else PLAYERS:
+                await stack.enter_async_context(launch(player, size))
+            if daily:
+                result = await exercise(clients[7])
+            else:
+                engine = Referee(await stack.enter_async_context(process(
+                    "gnugo", "--mode", "gtp", "--level", "0", "--never-resign", "--chinese-rules", "-r", "23")), size)
+                result = await play(clients, engine, record, directory, settings, saved, preference)
     if failures:
         raise failures[0]
+    if tap_play:
+        print(f"PASS Tap to play {result} — {directory}")
+        return result
     if daily:
         check(closed == [7, 7, 7, 7, 9], f"unexpected socket closures: {closed}")
         check(clients[7].commands.empty() and clients[7].subscription is None, "extra command or open game")
@@ -656,7 +672,8 @@ async def scenario(directory, size, record, settings, saved=None, preference=Non
 
 
 async def main(mode):
-    check(mode in ("acceptance", "acceptance-correspondence", "acceptance-beta"), "unknown test mode")
+    check(mode in ("acceptance", "acceptance-correspondence", "acceptance-tap-to-play", "acceptance-beta"),
+          "unknown test mode")
     directory = Path("dist") / mode
     report = directory / "result.json"
     report.unlink(missing_ok=True)
@@ -666,8 +683,12 @@ async def main(mode):
             result = await scenario(directory, 19, await beta_record(), settings, 19, 19)
         elif mode == "acceptance-correspondence":
             result = await scenario(directory, None, None, settings)
+        elif mode == "acceptance-tap-to-play":
+            result = await scenario(directory, 19, None, settings, tap_play=True)
         else:
-            result = {"correspondence": await scenario(directory / "correspondence", None, None, settings)}
+            result = {"correspondence": await scenario(directory / "correspondence", None, None, settings),
+                      "tap_to_play": await scenario(directory / "tap-to-play", 19, None, settings / "tap-to-play",
+                                                     tap_play=True)}
             saved = 19
             for size, preference in [(9, 13), (13, 19), (19, 9)]:
                 result[size] = await scenario(directory / str(size), size, None, settings, saved, preference)

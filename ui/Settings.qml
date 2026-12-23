@@ -19,6 +19,14 @@ Column {
         }
     }
     Rectangle { width: parent.width; height: 5; color: 'black' }
+    Text { text: 'Live'; font.pixelSize: 48; font.bold: true }
+    ToggleRow {
+        width: parent.width
+        label: 'Tap to play'
+        description: 'Play immediately without confirming your move.'
+        checked: !!settings.session.preferences?.['tap-to-play']
+        onToggled: checked => settings.action({action:'setpreference', key:'tap-to-play', enabled:checked})
+    }
     Text {
         visible: text.length > 0
         width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText

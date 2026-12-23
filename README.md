@@ -14,7 +14,7 @@ Play Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/asivery/
 
 [Install a package](#install-on-remarkable-2) · [Build from source](#build-for-remarkable-2) · [Board controls](#board-controls) · [Tests](#reproduce-the-checks) · [License](#license)
 
-**Settings** opens from the main lobby without signing in. Preferences here apply to this device, not an OGS account. There are no options on this screen yet.
+**Settings** opens from the main lobby without signing in. **Live → Tap to play** is off by default. Changes save immediately and apply to this device, not an OGS account.
 
 ## Play offline against GNU Go
 
@@ -58,7 +58,9 @@ If the tablet times out, look for `Connected:` in the terminal. If it never appe
 
 Choose **9×9**, **13×13** or **19×19** before starting an offline or remote game or searching for a rated Quick Match. Each mode remembers its own selection; previous installs without a saved size start at 19×19. A smaller grid still fills the board's width, with more space between intersections.
 
-In an online game **your clock is always below**; the board does not rotate. On your turn, press an empty intersection, drag to adjust and release to preview. **Play** submits. To clear the preview without playing, tap its intersection again, tap **Cancel**, or drag off the grid.
+In an online game **your clock is always below**; the board does not rotate. By default, on your turn, press an empty intersection, drag to adjust and release to preview. **Play** submits. To clear the preview without playing, tap its intersection again, tap **Cancel**, or drag off the grid.
+
+With **Settings → Live → Tap to play** on, lifting your finger on a legal intersection submits the move in new and resumed OGS live games. Drag to adjust before lifting, or lift off the grid to cancel. **Play** and the preview **Cancel** button are hidden. Pass and resignation still require confirmation. Correspondence, offline and remote engine games still require **Play**.
 
 For an online undo, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
 
@@ -190,11 +192,12 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
 | `make test-release-eligibility test-release-draft` | Exercise eligibility, draft creation and interrupted uploads with disposable Git histories and a loopback release API. Requires Git and Python 3.11+; no GitHub credentials or external network access. |
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
+| `make acceptance-tap-to-play` | Check the device setting, gesture submission and confirmations in new and resumed live games against a loopback OGS peer. Verify correspondence, GNU Go and loopback GTP still require **Play**. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |
 | `make acceptance-correspondence` | Switch between synthetic 9×9, 13×13 and 19×19 games in one native client. Check list grouping and updates, open on either turn, preview and Back, scoring, account changes and recovery when a move might or might not have reached the server. Screenshots and `result.json`: `dist/acceptance-correspondence/`. No GNU Go or OGS account needed. |
 | `cargo test --locked -p goban-core --test clock correspondence_wakes_exactly_when_the_visible_bucket_changes` | Jump through a three-day clock in fake time. Check refresh at day, hour, minute and second display boundaries, and no further timer wake once the clock reaches zero. |
-| `make acceptance` | Run the correspondence check, then play full 9×9, 13×13 and 19×19 games between two offscreen Qt clients with GNU Go choosing both sides. Before the 19×19 resume, switch one client from offline 9×9 to remote GTP 13×13 and back to offline 9×9 without restarting. No traffic to OGS. |
+| `make acceptance` | Run the correspondence and tap-to-play checks, then play full 9×9, 13×13 and 19×19 games between two offscreen Qt clients with GNU Go choosing both sides. Before the 19×19 resume, switch one client from offline 9×9 to remote GTP 13×13 and back to offline 9×9 without restarting. No traffic to OGS. |
 | `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
 | `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `confirm-pass.png`, `scoring.png`. |
 | `make profile` | macOS only: same 120-second simulation, then a five-second real-time offline sample with a running clock. |

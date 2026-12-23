@@ -15,6 +15,7 @@ Item {
         side: 1; clock: ({text:'10:00',periods:0,overtime:false})
     }
     SignalSpy { id: marks; target: board; signalName: 'mark' }
+    SignalSpy { id: plays; target: board; signalName: 'play' }
     TestCase {
         name: 'Board'
         when: windowShown
@@ -31,11 +32,13 @@ Item {
             return [[0,0], [end,0], [0,end], [end,end], [mid,0], [end,mid], [mid,end], [0,mid], [mid,mid]]
         }
         function reset(size) {
+            board.tapToPlay = false
             board.playable = true
             board.scoring = false
             board.showScore(null)
             board.sync(empty(size), -1, size)
             marks.clear()
+            plays.clear()
         }
         function test_gestures_data() {
             return [9, 13, 19].map(size => ({tag: String(size), size: size}))
@@ -75,6 +78,7 @@ Item {
             compare(marks.signalArguments[9][0], mid * size + mid)
             mouseClick(surface, 1, pixel(size, mid))
             compare(marks.count, 10)
+            compare(plays.count, 0)
         }
         function test_repeatTapAndDrag_data() { return test_gestures_data() }
         function test_repeatTapAndDrag(data) {
@@ -112,6 +116,48 @@ Item {
 
             mouseClick(surface, otherX, y)
             compare(board.preview, point - 1)
+        }
+        function test_tapToPlay_data() { return test_gestures_data() }
+        function test_tapToPlay(data) {
+            const size = data.size
+            reset(size)
+            board.tapToPlay = true
+            const x = pixel(size, 1), y = pixel(size, 1), next = pixel(size, 2)
+            const touch = touchEvent(surface)
+            touch.press(0, surface, x, y).commit()
+            tryCompare(board, 'preview', size + 1)
+            compare(plays.count, 0)
+            touch.move(0, surface, next, y).commit()
+            tryCompare(board, 'preview', size + 2)
+            compare(plays.count, 0)
+            touch.release(0, surface, next, y).commit()
+            tryCompare(plays, 'count', 1)
+            compare(plays.signalArguments[0][0], size + 2)
+            compare(board.preview, -1)
+
+            mousePress(surface, x, y)
+            mouseMove(surface, 1, y)
+            mouseRelease(surface, 1, y)
+            compare(board.preview, -1)
+            board.delta([[size + 2, 2]], size + 2)
+            mousePress(surface, x, y)
+            mouseRelease(surface, next, y)
+            compare(board.preview, -1)
+            mousePress(surface, x, y)
+            board.clearPreview() // A fresh board arrives while the gesture is held.
+            mouseRelease(surface, x, y)
+            mousePress(surface, x, y)
+            board.playable = false
+            board.playable = true
+            mouseRelease(surface, x, y)
+            compare(plays.count, 1)
+
+            board.playable = false
+            board.scoring = true
+            mouseClick(surface, next, y)
+            compare(marks.count, 1)
+            compare(marks.signalArguments[0][0], size + 2)
+            compare(plays.count, 1)
         }
         function test_resizeAndMarks() {
             reset(19)

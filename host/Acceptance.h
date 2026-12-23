@@ -85,6 +85,9 @@ class Acceptance {
         for (auto text : cmd["absent"].toArray())
             if (find(root, "text", text.toString(), true))
                 throw std::runtime_error(("unexpected visible text: " + text.toString()).toStdString());
+        for (auto label : cmd["absentLabels"].toArray())
+            if (find(root, "label", label.toString(), true))
+                throw std::runtime_error(("unexpected visible control: " + label.toString()).toStdString());
     }
     void row(const QJsonObject &cmd) {
         const auto name = "gameRow" + QString::number(cmd["index"].toInt());
@@ -503,6 +506,22 @@ class Acceptance {
                 !!find(root, "label", "Decline undo") == mine || field("canPlay").toBool())
                 throw std::runtime_error("incorrect undo controls");
             save(view.grabWindow(), count == 1 ? "undo" : "undo-pair");
+        } else if (action == "gesture") {
+            const auto grid = geometry(expectedSize(cmd));
+            const auto index = cmd["point"].toInt();
+            const auto position = index < 0 ? QPoint(1, grid.point(0).y()) : grid.point(index);
+            const auto phase = cmd["phase"].toString();
+            if (phase == "press")
+                QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, position);
+            else if (phase == "drag")
+                QTest::mouseMove(&view, position);
+            else if (phase == "release")
+                QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, position);
+            else
+                tap(position);
+            if (root->property("preview").toInt() != cmd["preview"].toInt(-1))
+                throw std::runtime_error("wrong preview during board gesture");
+            controls(cmd);
         } else if (action == "deny-preview") {
             tap(geometry(expectedSize(cmd)).point(cmd["point"].toInt()));
             if (root->property("preview").toInt() != -1)
