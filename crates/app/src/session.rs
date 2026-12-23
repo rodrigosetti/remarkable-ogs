@@ -1,7 +1,8 @@
 mod roster;
 
 use crate::game::{FIXTURE, Game, Phase};
-use crate::offline::{Offline, Opponent, Settings, pending_pass};
+use crate::offline::{Offline, Opponent, pending_pass};
+use crate::settings::{BoardMode, Settings};
 use goban_core::{BoardSize, Clock, ClockSystem, Speed};
 use goban_ogs::{Event, LoginOptions, PlayerRank, Request};
 use serde::Deserialize;
@@ -12,7 +13,6 @@ use std::{
 };
 use uuid::Uuid;
 
-const QUICK_MATCH_SIZE: &str = "quick-match-size";
 const TAP_TO_PLAY: &str = "tap-to-play";
 const AUTO_ADVANCE: &str = "auto-advance";
 
@@ -263,7 +263,7 @@ impl Session {
             game: None,
             local,
             offline: None,
-            quick_match_size: settings.size(QUICK_MATCH_SIZE),
+            quick_match_size: settings.size(BoardMode::QuickMatch),
             preferences: settings.preferences(),
             settings,
             show_settings: false,
@@ -846,7 +846,11 @@ impl Session {
             {
                 if size != self.quick_match_size {
                     self.quick_match_size = size;
-                    if self.settings.save_size(QUICK_MATCH_SIZE, size).is_err() {
+                    if self
+                        .settings
+                        .save_size(BoardMode::QuickMatch, size)
+                        .is_err()
+                    {
                         self.note = "Could not save the Quick Match size.".into();
                     }
                 }

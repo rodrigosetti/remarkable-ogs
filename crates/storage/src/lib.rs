@@ -4,6 +4,10 @@ use tempfile::NamedTempFile;
 /// Write to a private (0600 on Unix) sibling file, sync it, then atomically
 /// replace the destination. The parent must already exist; callers own its
 /// permissions and policy. This syncs the file, not the parent directory.
+///
+/// # Errors
+///
+/// Returns an error if staging, writing, syncing, or replacing the file fails.
 pub fn replace(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let parent = path
         .parent()
