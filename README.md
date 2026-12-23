@@ -191,6 +191,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 
 | Command | What it runs |
 | --- | --- |
+| `make quality` | Require clean Rust formatting and Clippy, checked release arithmetic, a warning-free host and C++ tests, QML lint, strict Python types, Ruff lint and format, and ShellCheck. Install the tools below first. |
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
 | `make test-release-eligibility test-release-draft` | Exercise eligibility, draft creation and interrupted uploads with disposable Git histories and a loopback release API. Requires Git and Python 3.11+; no GitHub credentials or external network access. |
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
@@ -209,6 +210,22 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make package-rm2` | Cross-build, verify the packaged UI and ARM executables, and write `goban.tar.gz` and `SHA256SUMS` under `dist/rm2/`. |
 | `make package-rm2-release` | Run the same checks and require a public `OGS_CLIENT_ID` in the environment. |
 
+### Quality checks on macOS and Ubuntu
+
+Use Rust 1.100.0 with `rustfmt` and `clippy`, uv 0.13.5 and the Qt build prerequisites above. Use the Ubuntu setup below on Linux. On macOS, from the checkout root:
+
+```sh
+export RUSTUP_TOOLCHAIN=1.100.0
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+make bootstrap
+make quality-tools
+make quality
+```
+
+`make quality-tools` syncs a Python 3.12 environment in `.work/quality` from `scripts/quality-requirements.txt`. Rerun it after tool updates. It includes Pyright 1.1.414 with Node 22.20.0, Ruff 0.14.5, ShellCheck 0.11.0 and Qt 6.9.3’s `qmllint`. The linter uses the same Qt metadata on both hosts; builds and tests still use the native Qt (6.9.3 on macOS, 6.4.2 on Ubuntu). No separate system Node or QML lint installation is required.
+
+`make quality` checks new as well as tracked sources. Run it before submitting changes. It checks all Rust targets both with and without `acceptance`, runs the overflow test under `--release` and rebuilds the C++ host and test drivers with warnings treated as errors on GCC and Clang. It does not install missing tools or contact OGS.
+
 ### Headless checks on Ubuntu 24.04 (x86-64)
 
 Run from a fresh checkout, with Ubuntu's `universe` apt component enabled. The same setup works in a local Linux shell or an `ubuntu-24.04` Actions job. No display server, `.env` file or OGS account is needed.
@@ -222,7 +239,7 @@ export PATH="/usr/games:$PATH"
 mkdir -p .work
 export CARGO_HOME="$PWD/.work/cargo" RUSTUP_HOME="$PWD/.work/rustup"
 curl -fsSLo .work/rustup-init.sh https://sh.rustup.rs
-sh .work/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.100.0
+sh .work/rustup-init.sh -y --no-modify-path --profile minimal --component rustfmt,clippy --default-toolchain 1.100.0
 curl -fsSLo .work/uv-install.sh https://astral.sh/uv/0.13.5/install.sh
 UV_UNMANAGED_INSTALL="$PWD/.work/bin" sh .work/uv-install.sh
 export PATH="$CARGO_HOME/bin:$PWD/.work/bin:$PATH"
@@ -230,6 +247,8 @@ export UV_CACHE_DIR="$PWD/.work/uv-cache"
 
 unset DISPLAY WAYLAND_DISPLAY OGS_CLIENT_ID
 make bootstrap
+make quality-tools
+make quality
 make test
 make acceptance-board
 make acceptance-correspondence
@@ -240,7 +259,7 @@ make test-release-eligibility test-release-draft
 
 This exercises the native Qt host, not upstream AppLoad's Linux emulator or the tablet.
 
-The required GitHub Actions job is **Ubuntu checks** in **Checks**. It runs the four test commands above on pull requests and `main` pushes using `ubuntu-24.04`. The draft workflow reruns those checks on the exact commit behind an eligible tag before packaging. No macOS runner is needed. Full game acceptance is a separate workflow, not a release gate.
+The required GitHub Actions job is **Ubuntu checks** in **Checks**. It runs `make quality` and the four test commands above on pull requests and `main` pushes using `ubuntu-24.04`. The draft workflow reruns those checks on the exact commit behind an eligible tag before packaging. No macOS runner is needed. Full game acceptance is a separate workflow, not a release gate.
 
 ### Manual release procedure (maintainers)
 

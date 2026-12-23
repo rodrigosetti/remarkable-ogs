@@ -441,7 +441,7 @@ class Acceptance : private QtDriver {
             screen("lobby");
             if (grid.item->property("changes").toInt() != changes || grid.item->property("last").toInt() != last)
                 throw std::runtime_error("Back changed stones or last move");
-            if (root->property("preview").toInt() != -1 || root->property("confirming").value<QJSValue>().isObject()
+            if (root->property("preview").toInt() != -1 || !root->property("confirming").toString().isEmpty()
                 || root->property("undo").value<QJSValue>().isObject() || geometry(expectedSize(cmd)).item->property("counted").toBool())
                 throw std::runtime_error("board state survived Back");
             for (const char *key : {"black", "white"})

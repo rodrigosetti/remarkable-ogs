@@ -1,8 +1,11 @@
+pragma Strict
 import QtQuick
 
 Column {
     id: settings
-    required property var session
+    required property bool tapToPlay
+    required property bool autoAdvance
+    required property string note
     signal action(var intent)
     spacing: 28
 
@@ -24,7 +27,7 @@ Column {
         width: parent.width
         label: 'Tap to play'
         description: 'Play immediately without confirming your move.'
-        checked: !!settings.session.preferences?.['tap-to-play']
+        checked: settings.tapToPlay
         onToggled: checked => settings.action({action:'setpreference', key:'tap-to-play', enabled:checked})
     }
     Text { text: 'Correspondence'; font.pixelSize: 48; font.bold: true }
@@ -32,12 +35,12 @@ Column {
         width: parent.width
         label: 'Auto-advance'
         description: 'After playing, open the next game needing attention or return to the game list.'
-        checked: !!settings.session.preferences?.['auto-advance']
+        checked: settings.autoAdvance
         onToggled: checked => settings.action({action:'setpreference', key:'auto-advance', enabled:checked})
     }
     Text {
         visible: text.length > 0
         width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-        font.pixelSize: 36; text: settings.session.note || ''
+        font.pixelSize: 36; text: settings.note
     }
 }

@@ -8,9 +8,9 @@ pub(super) fn daily() -> Value {
     d["bot_game"] = json!(false);
     d["rengo"] = json!(false);
     d["time_control"] = json!({"speed":"correspondence", "system":"fischer",
-        "initial_time":259200, "time_increment":86400, "max_time":604800});
+        "initial_time":259_200, "time_increment":86_400, "max_time":604_800});
     for side in ["black_time", "white_time"] {
-        d["clock"][side] = json!({"thinking_time":223200});
+        d["clock"][side] = json!({"thinking_time":223_200});
     }
     d
 }
@@ -22,7 +22,7 @@ pub(super) fn open(d: &Value, id: u64) -> Session {
             generation: 1,
             id,
             username: "Player".into(),
-            rank: Default::default(),
+            rank: PlayerRank::default(),
         },
         0,
     );
@@ -71,7 +71,7 @@ fn both_colors_can_open_each_clock_but_only_move_on_their_turn() {
     for (control, bank, digits, term) in [
         (
             daily()["time_control"].clone(),
-            json!({"thinking_time":223200}),
+            json!({"thinking_time":223_200}),
             "2d 14h",
             "Fischer 3d + 1d (max 7d)",
         ),
@@ -83,12 +83,12 @@ fn both_colors_can_open_each_clock_but_only_move_on_their_turn() {
         ),
         (
             json!({"system":"simple","per_move":86400}),
-            json!(86400000),
+            json!(86_400_000),
             "1d 00h",
             "1d per move",
         ),
         (
-            json!({"system":"absolute","total_time":604800}),
+            json!({"system":"absolute","total_time":604_800}),
             json!({"thinking_time":36000}),
             "10h 00m",
             "Absolute 7d",
@@ -215,7 +215,7 @@ fn frozen_banks_do_not_grant_or_revoke_turns_and_resume_replaces_all_reasons() {
         let mut clock = d["clock"].clone();
         clock["current_player"] = json!(if locked { 7 } else { 9 });
         clock["pause"] =
-            json!({"paused":false,"paused_since":3600000,"pause_control":d["pause_control"]});
+            json!({"paused":false,"paused_since":3_600_000,"pause_control":d["pause_control"]});
         clock["last_move"] = json!(3_600_000);
         clock["black_time"]["thinking_time"] = json!(7200);
         frame(&mut s, "clock", &clock, 20);
@@ -266,7 +266,7 @@ fn authoritative_clocks_before_and_after_rapid_moves_win_over_projection() {
     let mut clock = d["clock"].clone();
     clock["last_move"] = json!(10);
     clock["current_player"] = json!(9);
-    clock["black_time"]["thinking_time"] = json!(345600);
+    clock["black_time"]["thinking_time"] = json!(345_600);
     frame(&mut s, "clock", &clock, 10);
     assert_eq!(s.ui.last().unwrap()["clockUncertain"], true);
     frame(&mut s, "move", &json!({"move_number":1,"move":"aa"}), 11);
@@ -277,7 +277,7 @@ fn authoritative_clocks_before_and_after_rapid_moves_win_over_projection() {
     assert_eq!(face(&s, 2)["text"], "3d 14h");
     clock["last_move"] = json!(12);
     clock["current_player"] = json!(7);
-    clock["white_time"]["thinking_time"] = json!(432000);
+    clock["white_time"]["thinking_time"] = json!(432_000);
     clock["pause"] = json!({"paused":true,"pause_control":{"weekend":true,"system":true}});
     frame(&mut s, "clock", &clock, 13);
     frame(&mut s, "clock", &d["clock"], 14);

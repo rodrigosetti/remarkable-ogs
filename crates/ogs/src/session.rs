@@ -249,7 +249,7 @@ impl Session {
             .user_jwt
             .filter(|v| !v.is_empty())
             .ok_or(Failure::Unauthorized)?;
-        let id = user.id as u64;
+        let id = user.id.cast_unsigned();
         if *self.player.get_or_insert(id) != id {
             return Err(Failure::Login("OGS account changed. Please sign in again."));
         }
@@ -265,6 +265,11 @@ mod tests {
     fn config_exposes_only_available_account_ranks() {
         for (user, expected) in [
             (serde_json::json!({"id":7,"ranking":13}), Some("17k")),
+            (serde_json::json!({"id":7,"ranking":-0.1}), None),
+            (serde_json::json!({"id":7,"ranking":29.9}), Some("1k")),
+            (serde_json::json!({"id":7,"ranking":56.9}), Some("27d")),
+            (serde_json::json!({"id":7,"ranking":57}), None),
+            (serde_json::json!({"id":7,"ranking":1037.5}), None),
             (
                 serde_json::json!({"id":7,"ranking":13,"ratings":{"overall":{"rating":2000,"deviation":70}}}),
                 Some("1d"),
@@ -275,7 +280,10 @@ mod tests {
             ),
             (serde_json::json!({"id":7,"ranking":-1000}), None),
             (serde_json::json!({"id":7,"ranking":"unknown"}), None),
-            (serde_json::json!({"id":7,"ranking":1037,"professional":true}), Some("1p")),
+            (
+                serde_json::json!({"id":7,"ranking":1037,"professional":true}),
+                Some("1p"),
+            ),
             (serde_json::json!({"id":7}), None),
         ] {
             let config: Config = serde_json::from_value(serde_json::json!({"user":user})).unwrap();

@@ -165,7 +165,7 @@ async fn play(
         failures = failures.saturating_add(1);
         loop {
             tokio::select! {
-                _ = &mut delay => break,
+                () = &mut delay => break,
                 request = rx.recv() => match request {
                     None | Some(Request::Logout) => return Ok(()),
                     Some(Request::Reconnect(target)) if target == *generation => break,
@@ -212,8 +212,8 @@ pub async fn run(mut rx: Receiver<Request>, tx: Sender<Event>) {
         }
     };
     tokio::select! {
-        _ = worker => {}
-        _ = tx.closed() => {}
+        () = worker => {}
+        () = tx.closed() => {}
     }
 }
 

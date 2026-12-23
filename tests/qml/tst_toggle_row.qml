@@ -1,3 +1,4 @@
+pragma Strict
 import QtQuick
 import QtTest
 import '../../ui'
@@ -19,7 +20,7 @@ Item {
         name: 'ToggleRow'
         when: windowShown
 
-        function test_entireRowTogglesAndDisplaysSavedState() {
+        function test_entireRowTogglesAndDisplaysSavedState(): void {
             compare(row.checked, false)
             mouseClick(row, 48, row.height / 2)
             compare(toggles.count, 1)

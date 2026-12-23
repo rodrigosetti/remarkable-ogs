@@ -6,10 +6,11 @@ import os
 import re
 import subprocess
 import sys
-from http.client import HTTPException
+from collections.abc import Iterator
+from http.client import HTTPException, HTTPMessage, HTTPResponse
 from pathlib import Path
+from typing import IO, NamedTuple
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
 PRERELEASE = rf"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
@@ -22,20 +23,30 @@ SHA = re.compile(r"[0-9a-f]{40}")
 ZERO = "0" * 40
 
 
+JsonValue = str | int | float | None | list["JsonValue"] | dict[str, "JsonValue"]
+
+
+class Release(NamedTuple):
+    id: int
+    tag: str
+    draft: bool
+    sha: str
+
+
 class LookupFailure(Exception):
-    def __init__(self, reason):
+    def __init__(self, reason: str):
         self.reason = reason
 
 
 class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(
+        self, req: Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
+    ) -> None:
         return None
 
 
-def git(*args, allow_missing=False):
-    result = subprocess.run(
-        ["git", "--no-replace-objects", *args], capture_output=True, text=True
-    )
+def git(*args: str, allow_missing: bool = False) -> str | None:
+    result = subprocess.run(["git", "--no-replace-objects", *args], capture_output=True, text=True)
     if result.returncode == 0:
         return result.stdout.strip()
     if allow_missing and result.returncode == 1:
@@ -43,61 +54,70 @@ def git(*args, allow_missing=False):
     raise LookupFailure("git_lookup_failed")
 
 
-def resolve(ref):
-    return git("rev-parse", "--verify", "--quiet", "--end-of-options", ref,
-               allow_missing=True)
+def resolve(ref: str) -> str | None:
+    return git("rev-parse", "--verify", "--quiet", "--end-of-options", ref, allow_missing=True)
 
 
-def commit(oid):
+def commit(oid: str) -> str | None:
     return resolve(f"{oid}^{{commit}}")
 
 
-def ancestor(older, newer):
+def ancestor(older: str, newer: str) -> bool:
     return git("merge-base", "--is-ancestor", older, newer, allow_missing=True) is not None
 
 
-def push_ref():
+def push_ref() -> tuple[str, str] | str:
+    """Return the pushed ref and object ID, or a reason to skip."""
     if os.environ.get("GITHUB_EVENT_NAME") != "push":
-        return None, None, "not_tag_push"
+        return "not_tag_push"
     try:
-        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        event: JsonValue = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     except (KeyError, OSError, ValueError) as exc:
         raise LookupFailure("event_lookup_failed") from exc
-    if not isinstance(event, dict) or not isinstance(event.get("ref"), str):
-        return None, None, "invalid_push_event"
-    ref = event["ref"]
+    if not isinstance(event, dict) or not isinstance(ref := event.get("ref"), str):
+        return "invalid_push_event"
     if not ref.startswith("refs/tags/"):
-        return None, None, "not_tag_push"
+        return "not_tag_push"
     if not VERSION_REF.fullmatch(ref):
-        return None, None, "invalid_version_tag"
-    if (event.get("created") is not True or event.get("deleted") is not False
-            or event.get("forced") is not False or event.get("before") != ZERO):
-        return None, None, "not_new_tag_push"
+        return "invalid_version_tag"
+    if (
+        event.get("created") is not True
+        or event.get("deleted") is not False
+        or event.get("forced") is not False
+        or event.get("before") != ZERO
+    ):
+        return "not_new_tag_push"
     after = event.get("after")
     if not isinstance(after, str) or not SHA.fullmatch(after) or after == ZERO:
-        return None, None, "invalid_push_event"
-    return ref, after, None
+        return "invalid_push_event"
+    return ref, after
 
 
-def releases():
+def releases() -> Iterator[Release]:
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     token = os.environ.get("GH_TOKEN")
     if not token or not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII):
         raise LookupFailure("missing_release_api_configuration")
     url = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     opener = build_opener(NoRedirect())
-    seen = set()
+    seen: set[int] = set()
     page = 1
     while True:
-        request = Request(f"{url}/repos/{repository}/releases?per_page=100&page={page}",
-                          headers={"Authorization": f"Bearer {token}",
-                                   "Accept": "application/vnd.github+json",
-                                   "X-GitHub-Api-Version": "2022-11-28"})
+        request = Request(
+            f"{url}/repos/{repository}/releases?per_page=100&page={page}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
         try:
+            response: HTTPResponse
             with opener.open(request, timeout=15) as response:
-                records = json.load(response)
-                next_page = any('rel="next"' in link for link in
-                                response.headers.get_all("Link", []))
+                records: JsonValue = json.load(response)
+                next_page = any(
+                    'rel="next"' in link for link in response.headers.get_all("Link", [])
+                )
         except (OSError, HTTPException, ValueError) as exc:
             raise LookupFailure("release_api_failed") from exc
         if not isinstance(records, list) or (next_page and not records):
@@ -109,19 +129,24 @@ def releases():
             if type(release_id) is not int or release_id <= 0 or release_id in seen:
                 raise LookupFailure("invalid_release_inventory")
             seen.add(release_id)
-            yield record
+            yield parse_release(release_id, record)
         if not next_page and len(records) < 100:
             return
         page += 1
 
 
-def release_commit(record):
+def parse_release(release_id: int, record: dict[str, JsonValue]) -> Release:
     tag = record.get("tag_name")
     target = record.get("target_commitish")
     draft = record.get("draft")
     immutable = record.get("immutable", False)
-    if (not isinstance(tag, str) or not tag or not isinstance(target, str)
-            or type(draft) is not bool or type(immutable) is not bool):
+    if (
+        not isinstance(tag, str)
+        or not tag
+        or not isinstance(target, str)
+        or type(draft) is not bool
+        or type(immutable) is not bool
+    ):
         raise LookupFailure("invalid_release_record")
     ref = f"refs/tags/{tag}"
     if git("check-ref-format", ref, allow_missing=True) is None:
@@ -132,7 +157,7 @@ def release_commit(record):
         # A draft can exist before its tag is created. A published release cannot
         # be recovered from target_commitish if its tag has disappeared.
         if draft and pinned and commit(pinned) == pinned:
-            return pinned
+            return Release(release_id, tag, draft, pinned)
         raise LookupFailure("missing_release_tag")
     sha = commit(oid)
     if sha is None:
@@ -142,13 +167,14 @@ def release_commit(record):
     if not pinned and not immutable:
         # A mutable tag alone cannot show where an earlier release was cut.
         raise LookupFailure("unpinned_release_tag")
-    return sha
+    return Release(release_id, tag, draft, sha)
 
 
-def check(result):
-    ref, pushed, skip = push_ref()
-    if skip:
-        return "skip", skip
+def check(result: dict[str, str]) -> tuple[str, str]:
+    push = push_ref()
+    if isinstance(push, str):
+        return "skip", push
+    ref, pushed = push
     result["tag"] = ref.removeprefix("refs/tags/")
     if git("rev-parse", "--is-shallow-repository") != "false":
         raise LookupFailure("shallow_history")
@@ -172,13 +198,12 @@ def check(result):
     same_commit = 0
     matching_draft = None
     blocked = False
-    for record in releases():
-        previous = release_commit(record)
-        if previous == sha:
+    for release in releases():
+        if release.sha == sha:
             same_commit += 1
-            if record["draft"] and record["tag_name"] == result["tag"]:
-                matching_draft = record["id"]
-        elif ancestor(previous, main) and not ancestor(previous, sha):
+            if release.draft and release.tag == result["tag"]:
+                matching_draft = release.id
+        elif ancestor(release.sha, main) and not ancestor(release.sha, sha):
             # API order, tag names and dates cannot order a Git DAG.
             blocked = True
 
@@ -192,7 +217,7 @@ def check(result):
     return "eligible", "new_mainline_commit"
 
 
-def main():
+def main() -> int:
     result = dict(decision="", reason="", sha="", tag="", tag_oid="", draft_id="")
     try:
         result["decision"], result["reason"] = check(result)

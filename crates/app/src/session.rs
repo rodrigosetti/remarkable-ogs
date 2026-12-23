@@ -2,8 +2,8 @@ mod roster;
 
 use crate::game::{FIXTURE, Game, Phase};
 use crate::offline::{Offline, Opponent, Settings, pending_pass};
-use goban_core::{BoardSize, ClockSystem, Speed};
-use goban_ogs::{Event, PlayerRank, Request};
+use goban_core::{BoardSize, Clock, ClockSystem, Speed};
+use goban_ogs::{Event, LoginOptions, PlayerRank, Request};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -192,6 +192,20 @@ impl Search {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Launch,
+    SigningIn,
+    Active,
+    Leaving,
+}
+
+enum GameUpdate {
+    Ignored,
+    Applied,
+    Resolved,
+}
+
 pub struct Session {
     pub ui: Vec<Value>,
     pub requests: Vec<Request>,
@@ -207,10 +221,8 @@ pub struct Session {
     name: String,
     rank: PlayerRank,
     generation: u64,
-    login: bool,
-    signing_in: bool,
-    leaving: bool,
-    login_options: goban_ogs::LoginOptions,
+    access: Access,
+    login_options: LoginOptions,
     pairing: Option<Value>,
     roster: roster::Roster,
     // Notifications can precede automatch/start or a manual Resume.
@@ -225,10 +237,10 @@ pub struct Session {
     anchor: Option<(i64, u64)>,
 }
 
-fn login_options() -> goban_ogs::LoginOptions {
+fn login_options() -> LoginOptions {
     // The loopback worker has no phone pairing or saved accounts.
     if cfg!(feature = "acceptance") {
-        Default::default()
+        LoginOptions::default()
     } else {
         goban_ogs::login_options()
     }
@@ -241,7 +253,7 @@ impl Session {
 
     pub fn with_settings(local: bool, settings: Settings) -> Self {
         let login_options = if local {
-            Default::default()
+            LoginOptions::default()
         } else {
             login_options()
         };
@@ -260,9 +272,11 @@ impl Session {
             name: String::new(),
             rank: PlayerRank::default(),
             generation: 0,
-            login: !local,
-            signing_in: false,
-            leaving: false,
+            access: if local {
+                Access::Active
+            } else {
+                Access::Launch
+            },
             login_options,
             pairing: None,
             roster: roster::Roster::default(),
@@ -291,14 +305,16 @@ impl Session {
         if self.local {
             return 0;
         }
-        self.anchor
-            .map(|(server, mono)| server.saturating_add_unsigned(now.saturating_sub(mono)))
-            .unwrap_or_else(|| {
-                SystemTime::now()
+        self.anchor.map_or_else(
+            || {
+                let millis = SystemTime::now()
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .unwrap_or_default()
-                    .as_millis() as i64
-            })
+                    .as_millis();
+                i64::try_from(millis).unwrap_or(i64::MAX)
+            },
+            |(server, mono)| server.saturating_add_unsigned(now.saturating_sub(mono)),
+        )
     }
     fn op(&self) -> Option<Operation> {
         self.pending.as_ref().map(|p| p.op)
@@ -314,7 +330,7 @@ impl Session {
             Some(offline) => !offline.busy() && !offline.disconnected(),
             None => {
                 self.online
-                    && !self.login
+                    && self.access == Access::Active
                     && self.pending.is_none()
                     && self.submitted.is_none()
                     && !self.subscription.is_some_and(|s| s.failed)
@@ -336,23 +352,12 @@ impl Session {
                 .is_some_and(|s| s.origin.speed() == Speed::Correspondence)
     }
 
-    pub fn status(&mut self) {
-        let game = self.current_game();
-        let offline = self.offline.as_ref();
-        let thinking = offline.is_some_and(Offline::busy);
-        let remote = offline.is_some_and(Offline::remote);
-        let disconnected = offline.is_some_and(Offline::disconnected);
-        let (level, settings) = match offline.map(|o| o.opponent) {
-            Some(Opponent::GnuGo(level)) => (Some(level), None),
-            Some(Opponent::Remote(settings)) => (None, settings),
-            None => (None, None),
-        };
-        let local = self.local || offline.is_some();
-        let screen = if self.show_settings {
+    fn screen(&self, game: Option<&Game>, remote: bool) -> &'static str {
+        if self.show_settings {
             "settings"
-        } else if offline.is_some() && game.is_none() {
+        } else if self.offline.is_some() && game.is_none() {
             if remote { "remote" } else { "offline" }
-        } else if self.login && offline.is_none() {
+        } else if self.access != Access::Active && self.offline.is_none() {
             "signin"
         } else if let Some(g) = game {
             match g.phase {
@@ -366,33 +371,43 @@ impl Session {
             "live"
         } else {
             "lobby"
-        };
-        let connection = if disconnected {
-            "Disconnected".to_string()
+        }
+    }
+
+    fn connection(&self, remote: bool, disconnected: bool) -> &'static str {
+        if disconnected {
+            "Disconnected"
         } else if remote {
-            "Remote engine".to_string()
-        } else if offline.is_some() {
-            "Offline".to_string()
-        } else if !self.online && !self.login {
-            "Reconnecting".to_string()
+            "Remote engine"
+        } else if self.offline.is_some() {
+            "Offline"
+        } else if !self.online && self.access == Access::Active {
+            "Reconnecting"
         } else if self.local {
-            "Practice · offline".to_string()
-        } else if self.login {
-            String::new()
+            "Practice · offline"
+        } else if self.access != Access::Active {
+            ""
         } else {
-            "Connected".to_string()
-        };
-        let playing = game.filter(|g| g.phase == Phase::Play);
-        let awaiting_turn = playing.is_some_and(Game::awaiting_turn);
-        let system = game.and_then(Game::system);
-        let uncertain = self.submitted.is_some() && self.op() != Some(Operation::Action);
-        let note = if thinking {
-            if offline.is_some_and(|o| o.recovering) {
+            "Connected"
+        }
+    }
+
+    fn status_note(
+        &self,
+        game: Option<&Game>,
+        thinking: Option<&Offline>,
+        uncertain: bool,
+        awaiting_turn: bool,
+    ) -> &str {
+        if let Some(engine) = thinking {
+            if engine.recovering {
                 "Reconnecting and restoring moves…"
-            } else if remote && game.is_none() {
-                "Connecting to the engine…"
-            } else if remote {
-                "Remote engine is thinking…"
+            } else if engine.remote() {
+                if game.is_none() {
+                    "Connecting to the engine…"
+                } else {
+                    "Remote engine is thinking…"
+                }
             } else if game.is_none() {
                 "Starting GNU Go…"
             } else {
@@ -402,15 +417,15 @@ impl Session {
             "Could not confirm the position. Reconnect to check the game on OGS."
         } else if uncertain {
             "Action unconfirmed. Waiting for the OGS position; nothing will be resent."
-        } else if !self.online && !self.login {
-            if system == Some(ClockSystem::Untimed) {
+        } else if !self.online && self.access == Access::Active {
+            if game.and_then(Game::system) == Some(ClockSystem::Untimed) {
                 "Connection lost. Waiting for OGS to confirm the position."
             } else {
                 "Connection lost. The server clock may still be running."
             }
-        } else if self.leaving && offline.is_none() {
+        } else if self.access == Access::Leaving && self.offline.is_none() {
             "Disconnecting from OGS…"
-        } else if self.signing_in {
+        } else if self.access == Access::SigningIn {
             if self.login_options.phone {
                 "Connecting to OGS…"
             } else {
@@ -423,7 +438,7 @@ impl Session {
                 Operation::Join => "Synchronizing game…",
                 Operation::Cancel => "Canceling search…",
                 Operation::Find => "Requesting rated match…",
-                _ => "Waiting for OGS…",
+                Operation::Action => "Waiting for OGS…",
             }
         } else if self.search.is_some() {
             "Searching for a human opponent…"
@@ -432,19 +447,40 @@ impl Session {
                 Phase::Scoring if g.accepted[2 - g.mine as usize] => {
                     "Opponent accepted. Check marks before accepting."
                 }
-                Phase::Scoring if local => {
+                Phase::Scoring if self.local || self.offline.is_some() => {
                     "Tap stones to mark dead groups. Tap empty points to exclude or restore territory."
                 }
                 Phase::Scoring => "Tap stones to mark dead groups. Accept only if you agree.",
                 Phase::Play if awaiting_turn => "Waiting for the matching move or clock from OGS.",
-                Phase::Play if g.clock.as_ref().is_some_and(|c| c.starting()) => {
+                Phase::Play if g.clock.as_ref().is_some_and(Clock::starting) => {
                     "Waiting for the opening move · start countdown"
                 }
                 _ => "",
             }
         } else {
             ""
+        }
+    }
+
+    pub fn status(&mut self) {
+        let game = self.current_game();
+        let offline = self.offline.as_ref();
+        let thinking = offline.filter(|o| o.busy());
+        let remote = offline.is_some_and(Offline::remote);
+        let disconnected = offline.is_some_and(Offline::disconnected);
+        let (level, settings) = match offline.map(|o| o.opponent) {
+            Some(Opponent::GnuGo(level)) => (Some(level), None),
+            Some(Opponent::Remote(settings)) => (None, settings),
+            None => (None, None),
         };
+        let local = self.local || offline.is_some();
+        let screen = self.screen(game, remote);
+        let connection = self.connection(remote, disconnected);
+        let playing = game.filter(|g| g.phase == Phase::Play);
+        let awaiting_turn = playing.is_some_and(Game::awaiting_turn);
+        let system = game.and_then(Game::system);
+        let uncertain = self.submitted.is_some() && self.op() != Some(Operation::Action);
+        let note = self.status_note(game, thinking, uncertain, awaiting_turn);
         let mine = game.map_or(1, |g| g.mine);
         let opponent_passed = game.is_some_and(|g| {
             let moves = g.board.history();
@@ -470,9 +506,9 @@ impl Session {
             "untimed":offline.is_some() || system == Some(ClockSystem::Untimed),"level":level,"remote":remote,"disconnected":disconnected,
             "host":settings.map_or_else(String::new, |s|s.address.ip().to_string()),
             "port":settings.map_or(19190, |s|s.address.port()),
-            "options":(screen == "remote").then(|| settings.map(|s|s.options).unwrap_or_default()),
-            "phone":self.login_options.phone,"saved":self.login_options.saved,"pairing":self.pairing,"leaving":self.leaving,
-            "busy":thinking || self.signing_in || matches!(self.op(),Some(Operation::Cancel|Operation::Join))
+            "options":(screen == "remote").then(|| settings.map_or_else(crate::gtp::Options::default, |s|s.options)),
+            "phone":self.login_options.phone,"saved":self.login_options.saved,"pairing":self.pairing,"leaving":self.access == Access::Leaving,
+            "busy":thinking.is_some() || self.access == Access::SigningIn || matches!(self.op(),Some(Operation::Cancel|Operation::Join))
                 || (game.is_none() && self.subscription.is_some()),"user":self.name,"userRank":self.rank.label(),
             "mine":mine,"turn":game.map_or(1,|g|g.board.turn()),"moveNo":game.map_or(0,|g|g.board.history().len()),
             "handicapLeft":game.map_or(0,|g|g.board.handicap_left()),
@@ -529,7 +565,7 @@ impl Session {
             op,
             until: now + 12000,
         });
-        self.send(json!([name, data, id]));
+        self.send(Value::Array(vec![name.into(), data, id.into()]));
     }
     fn submit(&mut self, action: Action, name: &str, mut data: Value, now: u64) {
         let sub = self.subscription.as_mut().expect("online board");
@@ -655,11 +691,10 @@ impl Session {
         self.status();
     }
     fn act(&mut self, intent: Intent, now: u64) -> Result<(), String> {
-        use Intent::*;
         if self.show_settings {
             match intent {
-                BackFromSettings => self.show_settings = false,
-                SetPreference { key, enabled }
+                Intent::BackFromSettings => self.show_settings = false,
+                Intent::SetPreference { key, enabled }
                     if self.preferences.get(&key).copied().unwrap_or(false) != enabled =>
                 {
                     let mut preferences = self.preferences.clone();
@@ -674,7 +709,7 @@ impl Session {
             return Ok(());
         }
         if let Some(offline) = &mut self.offline {
-            if matches!(intent, Lobby)
+            if matches!(intent, Intent::Lobby)
                 && (offline.disconnected()
                     || offline
                         .game
@@ -686,65 +721,72 @@ impl Session {
             }
             return offline.action(intent, &mut self.ui);
         }
-        if self.login {
-            match intent {
-                Settings if !self.signing_in && !self.leaving => {
-                    self.show_settings = true;
-                }
-                Offline | Remote if !self.signing_in => {
-                    self.offline = Some(crate::offline::Offline::new(
-                        matches!(intent, Remote),
-                        &self.settings,
-                    ));
-                }
-                Login if !self.signing_in && !self.leaving => {
-                    self.signing_in = true;
-                    self.requests.push(Request::Login);
-                }
-                CancelLogin if self.pairing.is_some() => {
-                    self.pairing = None;
-                    self.requests.push(Request::CancelLogin);
-                }
-                Forget if self.login_options.saved && !self.signing_in && !self.leaving => {
-                    self.signing_in = true;
-                    self.requests.push(Request::Forget);
-                }
-                _ => {}
-            }
+        if self.access != Access::Active {
+            self.launch_action(&intent);
             return Ok(());
         }
-        if matches!(intent, BackToGames) && self.can_back()
-            || matches!(intent, Lobby)
+        self.active_action(intent, now)
+    }
+
+    fn launch_action(&mut self, intent: &Intent) {
+        match intent {
+            Intent::Settings if self.access == Access::Launch => {
+                self.show_settings = true;
+            }
+            Intent::Offline | Intent::Remote if self.access != Access::SigningIn => {
+                self.offline = Some(Offline::new(
+                    matches!(intent, Intent::Remote),
+                    &self.settings,
+                ));
+            }
+            Intent::Login if self.access == Access::Launch => {
+                self.access = Access::SigningIn;
+                self.requests.push(Request::Login);
+            }
+            Intent::CancelLogin if self.pairing.is_some() => {
+                self.pairing = None;
+                self.requests.push(Request::CancelLogin);
+            }
+            Intent::Forget if self.login_options.saved && self.access == Access::Launch => {
+                self.access = Access::SigningIn;
+                self.requests.push(Request::Forget);
+            }
+            _ => {}
+        }
+    }
+
+    fn active_action(&mut self, intent: Intent, now: u64) -> Result<(), String> {
+        if matches!(intent, Intent::BackToGames) && self.can_back()
+            || matches!(intent, Intent::Lobby)
                 && self.submitted.is_none()
                 && self
                     .game
                     .as_ref()
                     .is_some_and(|g| g.phase == Phase::Finished)
         {
-            if matches!(intent, Lobby) {
+            if matches!(intent, Intent::Lobby) {
                 self.roster.show_live = false;
             }
             self.leave();
             return Ok(());
         }
-        if matches!(intent, Home)
+        if matches!(intent, Intent::Home)
             && !self.local
             && self.subscription.is_none()
             && self.search.is_none()
             && self.pending.is_none()
         {
             self.clear_account();
-            self.login = true;
-            self.leaving = true;
+            self.access = Access::Leaving;
             self.requests.push(Request::Logout);
             return Ok(());
         }
         if !self.local && self.subscription.is_none() && self.search.is_none() {
             match intent {
-                Refresh => self.refresh(),
-                Live => self.roster.enter_live(),
-                Page { page } => self.roster.set_page(page),
-                Lobby => self.roster.show_live = false,
+                Intent::Refresh => self.refresh(),
+                Intent::Live => self.roster.enter_live(),
+                Intent::Page { page } => self.roster.set_page(page),
+                Intent::Lobby => self.roster.show_live = false,
                 _ => (),
             }
         }
@@ -752,7 +794,7 @@ impl Session {
             return Ok(());
         }
         if let Some(search) = &self.search {
-            if matches!(intent, Cancel) && self.op() != Some(Operation::Cancel) {
+            if matches!(intent, Intent::Cancel) && self.op() != Some(Operation::Cancel) {
                 self.command(
                     Operation::Cancel,
                     "automatch/cancel",
@@ -767,67 +809,81 @@ impl Session {
         }
         if let Some(sub) = self.subscription
             && sub.failed
-            && matches!(intent, Reconnect)
+            && matches!(intent, Intent::Reconnect)
         {
             self.join(sub.id, sub.origin, now);
             return Ok(());
         }
         if self.game.is_none() {
-            match intent {
-                Practice if self.local => self.practice(now),
-                Open { id } if !self.local => {
-                    let row = self
-                        .roster
-                        .selection(id, self.user)
-                        .ok_or("Game unavailable or unsupported. Refresh the list.")?;
-                    self.join(id, Origin::List(row), now);
-                }
-                Find { rated: true, size }
-                    if !self.local && self.roster.show_live && !self.roster.has_live(self.user) =>
-                {
-                    if size != self.quick_match_size {
-                        self.quick_match_size = size;
-                        if self.settings.save_size(QUICK_MATCH_SIZE, size).is_err() {
-                            self.note = "Could not save the Quick Match size.".into();
-                        }
-                    }
-                    let uuid = Uuid::new_v4().to_string();
-                    let wire = match_size(size);
-                    self.command(
-                        Operation::Find,
-                        "automatch/find_match",
-                        json!({
-                            "uuid": uuid,
-                            "size_speed_options": [
-                                {"size":wire,"speed":"live","system":"fischer"},
-                                {"size":wire,"speed":"live","system":"byoyomi"}
-                            ],
-                            "lower_rank_diff": 3,
-                            "upper_rank_diff": 3,
-                            "rules": {"condition":"preferred","value":"aga"},
-                            "handicap": {"condition":"required","value":"disabled"}
-                        }),
-                        now,
-                    );
-                    self.search = Some(Search {
-                        uuid,
-                        sizes: vec![size.side()],
-                    });
-                }
-                _ => {}
-            }
-            return Ok(());
+            return self.start_game(&intent, now);
         }
         if !self.can_act() {
             return Ok(());
         }
-        let playable = self.can_play();
+        if self
+            .game
+            .as_ref()
+            .is_some_and(|g| g.phase == Phase::Scoring)
+        {
+            self.scoring_action(intent, now)
+        } else {
+            self.play_action(&intent, now)
+        }
+    }
+
+    fn start_game(&mut self, intent: &Intent, now: u64) -> Result<(), String> {
+        match *intent {
+            Intent::Practice if self.local => self.practice(now),
+            Intent::Open { id } if !self.local => {
+                let row = self
+                    .roster
+                    .selection(id, self.user)
+                    .ok_or("Game unavailable or unsupported. Refresh the list.")?;
+                self.join(id, Origin::List(row), now);
+            }
+            Intent::Find { rated: true, size }
+                if !self.local && self.roster.show_live && !self.roster.has_live(self.user) =>
+            {
+                if size != self.quick_match_size {
+                    self.quick_match_size = size;
+                    if self.settings.save_size(QUICK_MATCH_SIZE, size).is_err() {
+                        self.note = "Could not save the Quick Match size.".into();
+                    }
+                }
+                let uuid = Uuid::new_v4().to_string();
+                let wire = match_size(size);
+                self.command(
+                    Operation::Find,
+                    "automatch/find_match",
+                    json!({
+                        "uuid": uuid,
+                        "size_speed_options": [
+                            {"size":wire,"speed":"live","system":"fischer"},
+                            {"size":wire,"speed":"live","system":"byoyomi"}
+                        ],
+                        "lower_rank_diff": 3,
+                        "upper_rank_diff": 3,
+                        "rules": {"condition":"preferred","value":"aga"},
+                        "handicap": {"condition":"required","value":"disabled"}
+                    }),
+                    now,
+                );
+                self.search = Some(Search {
+                    uuid,
+                    sizes: vec![size.side()],
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn play_action(&mut self, intent: &Intent, now: u64) -> Result<(), String> {
         let game = self.game.as_mut().unwrap();
-        let scoring = game.phase == Phase::Scoring;
         let ply = game.board.history().len();
-        match intent {
-            Play { .. } | Pass if playable => {
-                let point = if let Play { point } = intent {
+        match *intent {
+            Intent::Play { .. } | Intent::Pass if game.my_turn() => {
+                let point = if let Intent::Play { point } = *intent {
                     Some(point)
                 } else {
                     None
@@ -845,7 +901,9 @@ impl Session {
                     );
                 }
             }
-            RequestUndo { number } if number == ply && game.can_request_undo(self.local) => {
+            Intent::RequestUndo { number }
+                if number == ply && game.can_request_undo(self.local) =>
+            {
                 if self.local {
                     game.undo_practice(&mut self.ui)?;
                 } else {
@@ -857,7 +915,7 @@ impl Session {
                     );
                 }
             }
-            AcceptUndo { number, count }
+            Intent::AcceptUndo { number, count }
                 if number == ply && game.undo.is_some_and(|u| !u.mine && u.count == count) =>
             {
                 self.submit(
@@ -867,7 +925,7 @@ impl Session {
                     now,
                 );
             }
-            CancelUndo { number, mine }
+            Intent::CancelUndo { number, mine }
                 if number == ply && game.undo.is_some_and(|u| u.mine == mine) =>
             {
                 self.submit(
@@ -877,16 +935,23 @@ impl Session {
                     now,
                 );
             }
-            Resign { confirmed: true } if !scoring => {
+            Intent::Resign { confirmed: true } => {
                 if self.local {
                     game.finish(&json!({"winner":9,"outcome":"Resignation"}))?;
                 } else {
                     self.submit(Action::Resign, "game/resign", json!({}), now);
                 }
             }
-            Mark { point }
-                if scoring
-                    && point < game.board.size().area()
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn scoring_action(&mut self, intent: Intent, now: u64) -> Result<(), String> {
+        let game = self.game.as_mut().unwrap();
+        match intent {
+            Intent::Mark { point }
+                if point < game.board.size().area()
                     && (self.local || game.board.cells()[point] != 0) =>
             {
                 let (stones, removed) = game.mark_group(point)?;
@@ -901,10 +966,8 @@ impl Session {
                     );
                 }
             }
-            Accept { proposal }
-                if scoring
-                    && proposal == game.proposal
-                    && !game.accepted[game.mine as usize - 1] =>
+            Intent::Accept { proposal }
+                if proposal == game.proposal && !game.accepted[game.mine as usize - 1] =>
             {
                 if self.local {
                     game.finish_local();
@@ -917,7 +980,7 @@ impl Session {
                     );
                 }
             }
-            Reject if scoring => {
+            Intent::Reject => {
                 if self.local {
                     game.resume();
                     if let Some(clock) = &mut game.clock {
@@ -1077,9 +1140,9 @@ impl Session {
     pub fn event(&mut self, event: Event, now: u64) {
         // A reconnect may already be in flight. Only the worker's return to
         // idle can enable another login; local play need not wait for it.
-        if self.leaving {
+        if self.access == Access::Leaving {
             if matches!(event, Event::LoginRequired(_)) {
-                self.leaving = false;
+                self.access = Access::Launch;
                 self.login_options = login_options();
                 if self.offline.is_none() {
                     self.status();
@@ -1091,7 +1154,7 @@ impl Session {
             return;
         }
         match event {
-            Event::Pairing { callback, modules } if self.signing_in => {
+            Event::Pairing { callback, modules } if self.access == Access::SigningIn => {
                 self.pairing = Some(json!({"callback":callback,"modules":modules}));
             }
             Event::Authorizing => self.pairing = None,
@@ -1108,8 +1171,7 @@ impl Session {
                 }
                 self.generation = generation;
                 self.online = true;
-                self.login = false;
-                self.signing_in = false;
+                self.access = Access::Active;
                 self.pairing = None;
                 self.user = id;
                 self.name = username;
@@ -1137,8 +1199,7 @@ impl Session {
             }
             Event::LoginRequired(note) => {
                 self.clear_account();
-                self.login = true;
-                self.signing_in = false;
+                self.access = Access::Launch;
                 self.pairing = None;
                 self.login_options = login_options();
                 self.note = note;
@@ -1251,149 +1312,165 @@ impl Session {
                 self.join(id, Origin::Automatch, now);
             }
             // Unscoped ERROR frames cannot reject the current board's action.
-            _ => {
-                let Some(sub) = self.subscription else {
-                    return Ok(false);
-                };
-                let id = sub.id;
-                let Some(kind) = event.strip_prefix(&format!("game/{id}/")) else {
-                    return Ok(false);
-                };
-                if data.get("game_id").is_some_and(|v| *v != id)
-                    || kind == "gamedata" && data.get("id").is_some_and(|v| *v != id)
-                    || data["clock"].get("game_id").is_some_and(|v| *v != id)
-                {
-                    return Ok(false);
-                }
-                if kind == "error" {
-                    self.rejected();
-                    return Ok(true);
-                }
-                if kind == "gamedata" {
-                    if let Err(error) = self.load(data, now) {
-                        if self.game.is_none() {
-                            self.roster.rejected(id, data, self.user);
-                        }
-                        self.failed_sync(format!("{error}. Check the game on OGS."));
-                    }
-                    return Ok(true);
-                }
-                let op = self.op();
-                if op == Some(Operation::Join)
-                    && !(kind == "removed_stones_accepted" && data["phase"] == "finished")
-                {
-                    return Ok(false);
-                }
-                let server = self.server_ms(now);
-                let Some(g) = &mut self.game else {
-                    return Ok(false);
-                };
-                if g.phase == Phase::Finished {
-                    return Ok(false);
-                }
-                let undo_pending = matches!(
-                    self.submitted,
-                    Some(Action::RequestUndo | Action::AnswerUndo)
-                );
-                let mut resolved = false;
-                match kind {
-                    "move" => {
-                        let submitted = match self.submitted {
-                            Some(Action::Move { ply, point }) => Some((ply, point)),
-                            _ => None,
-                        };
-                        if !g.broadcast(data, submitted, now, &mut self.ui)? {
-                            return Ok(false);
-                        }
-                        self.note.clear();
-                        resolved = undo_pending || submitted.is_some();
-                    }
-                    "clock" => {
-                        g.update_clock(data, server, now)?;
-                        g.sync_clocks(now, &mut self.ui);
-                    }
-                    "phase" if data == "stone removal" => {
-                        g.undo = None;
-                        resolved = undo_pending;
-                        g.begin_scoring()?;
-                        self.note.clear();
-                    }
-                    "phase" if data == "play" && g.phase == Phase::Scoring => {
-                        self.roster.invalidate_position(id);
-                        self.recover();
-                    }
-                    "phase" if data == "finished" => {
-                        self.roster.finish(id);
-                        self.subscription.as_mut().unwrap().awaiting_result = true;
-                        self.join(id, sub.origin, now);
-                    }
-                    "removed_stones" if data["all_removed"].is_string() => {
-                        g.change_proposal(data["all_removed"].as_str().unwrap())?;
-                        resolved = self
-                            .submitted
-                            .is_some_and(|a| matches!(a, Action::Mark { .. }) && a.observed(g));
-                    }
-                    "removed_stones_accepted"
-                        if data["phase"] == "finished"
-                            && matches!(self.submitted, Some(Action::Move { .. })) =>
-                    {
-                        self.subscription.as_mut().unwrap().awaiting_result = true;
-                        self.join(id, sub.origin, now);
-                    }
-                    "removed_stones_accepted" => {
-                        g.accept(data)?;
-                        if g.phase == Phase::Finished {
-                            self.route(None);
-                            resolved = true;
-                        } else if self.submitted == Some(Action::Accept)
-                            && Action::Accept.observed(g)
-                        {
-                            resolved = true;
-                        }
-                    }
-                    "undo_requested" => {
-                        if !g.set_undo(
-                            data.get("move_number").unwrap_or(data),
-                            &data["requested_by"],
-                            &data["undo_move_count"],
-                        ) {
-                            return Ok(false);
-                        }
-                        resolved = self.submitted == Some(Action::RequestUndo)
-                            && Action::RequestUndo.observed(g);
-                        self.note.clear();
-                    }
-                    "undo_canceled" if *data == g.board.history().len() => {
-                        g.undo = None;
-                        resolved = undo_pending;
-                        self.note = "Undo canceled.".into();
-                    }
-                    // Only a fresh snapshot can restore captures, ko history and both clocks.
-                    "undo_accepted" => {
-                        self.roster.invalidate_position(id);
-                        self.join(id, sub.origin, now);
-                    }
-                    _ => return Ok(false),
-                }
-                let confirmed_move = if resolved {
-                    self.pending = None;
-                    self.submitted.take().filter(|_| kind == "move")
-                } else {
-                    None
-                };
-                if matches!(
-                    kind,
-                    "move" | "clock" | "phase" | "removed_stones" | "removed_stones_accepted"
-                ) && let Some(game) = &self.game
-                {
-                    self.roster.board(id, game, server, now, kind == "move");
-                }
-                if let Some(action) = confirmed_move {
-                    self.advance_after_play(action, now);
-                }
-            }
+            _ => return self.game_frame(event, data, now),
         }
         Ok(true)
+    }
+
+    fn game_frame(&mut self, event: &str, data: &Value, now: u64) -> Result<bool, String> {
+        let Some(sub) = self.subscription else {
+            return Ok(false);
+        };
+        let id = sub.id;
+        let Some(kind) = event.strip_prefix(&format!("game/{id}/")) else {
+            return Ok(false);
+        };
+        if data.get("game_id").is_some_and(|v| *v != id)
+            || kind == "gamedata" && data.get("id").is_some_and(|v| *v != id)
+            || data["clock"].get("game_id").is_some_and(|v| *v != id)
+        {
+            return Ok(false);
+        }
+        if kind == "error" {
+            self.rejected();
+            return Ok(true);
+        }
+        if kind == "gamedata" {
+            if let Err(error) = self.load(data, now) {
+                if self.game.is_none() {
+                    self.roster.rejected(id, data, self.user);
+                }
+                self.failed_sync(format!("{error}. Check the game on OGS."));
+            }
+            return Ok(true);
+        }
+        let op = self.op();
+        if op == Some(Operation::Join)
+            && !(kind == "removed_stones_accepted" && data["phase"] == "finished")
+        {
+            return Ok(false);
+        }
+        let server = self.server_ms(now);
+        let confirmed_move = match self.update_game(sub, kind, data, server, now)? {
+            GameUpdate::Ignored => return Ok(false),
+            GameUpdate::Applied => None,
+            GameUpdate::Resolved => {
+                self.pending = None;
+                self.submitted.take().filter(|_| kind == "move")
+            }
+        };
+        if matches!(
+            kind,
+            "move" | "clock" | "phase" | "removed_stones" | "removed_stones_accepted"
+        ) && let Some(game) = &self.game
+        {
+            self.roster.board(id, game, server, now, kind == "move");
+        }
+        if let Some(action) = confirmed_move {
+            self.advance_after_play(action, now);
+        }
+        Ok(true)
+    }
+
+    fn update_game(
+        &mut self,
+        sub: Subscription,
+        kind: &str,
+        data: &Value,
+        server: i64,
+        now: u64,
+    ) -> Result<GameUpdate, String> {
+        let id = sub.id;
+        let Some(g) = self.game.as_mut().filter(|g| g.phase != Phase::Finished) else {
+            return Ok(GameUpdate::Ignored);
+        };
+        let undo_pending = matches!(
+            self.submitted,
+            Some(Action::RequestUndo | Action::AnswerUndo)
+        );
+        let mut resolved = false;
+        match kind {
+            "move" => {
+                let submitted = match self.submitted {
+                    Some(Action::Move { ply, point }) => Some((ply, point)),
+                    _ => None,
+                };
+                if !g.broadcast(data, submitted, now, &mut self.ui)? {
+                    return Ok(GameUpdate::Ignored);
+                }
+                self.note.clear();
+                resolved = undo_pending || submitted.is_some();
+            }
+            "clock" => {
+                g.update_clock(data, server, now)?;
+                g.sync_clocks(now, &mut self.ui);
+            }
+            "phase" if data == "stone removal" => {
+                g.undo = None;
+                resolved = undo_pending;
+                g.begin_scoring()?;
+                self.note.clear();
+            }
+            "phase" if data == "play" && g.phase == Phase::Scoring => {
+                self.roster.invalidate_position(id);
+                self.recover();
+            }
+            "phase" if data == "finished" => {
+                self.roster.finish(id);
+                self.subscription.as_mut().unwrap().awaiting_result = true;
+                self.join(id, sub.origin, now);
+            }
+            "removed_stones" if data["all_removed"].is_string() => {
+                g.change_proposal(data["all_removed"].as_str().unwrap())?;
+                resolved = self
+                    .submitted
+                    .is_some_and(|a| matches!(a, Action::Mark { .. }) && a.observed(g));
+            }
+            "removed_stones_accepted"
+                if data["phase"] == "finished"
+                    && matches!(self.submitted, Some(Action::Move { .. })) =>
+            {
+                self.subscription.as_mut().unwrap().awaiting_result = true;
+                self.join(id, sub.origin, now);
+            }
+            "removed_stones_accepted" => {
+                g.accept(data)?;
+                if g.phase == Phase::Finished {
+                    self.route(None);
+                    resolved = true;
+                } else if self.submitted == Some(Action::Accept) && Action::Accept.observed(g) {
+                    resolved = true;
+                }
+            }
+            "undo_requested" => {
+                if !g.set_undo(
+                    data.get("move_number").unwrap_or(data),
+                    &data["requested_by"],
+                    &data["undo_move_count"],
+                ) {
+                    return Ok(GameUpdate::Ignored);
+                }
+                resolved =
+                    self.submitted == Some(Action::RequestUndo) && Action::RequestUndo.observed(g);
+                self.note.clear();
+            }
+            "undo_canceled" if *data == g.board.history().len() => {
+                g.undo = None;
+                resolved = undo_pending;
+                self.note = "Undo canceled.".into();
+            }
+            // Only a fresh snapshot can restore captures, ko history and both clocks.
+            "undo_accepted" => {
+                self.roster.invalidate_position(id);
+                self.join(id, sub.origin, now);
+            }
+            _ => return Ok(GameUpdate::Ignored),
+        }
+        Ok(if resolved {
+            GameUpdate::Resolved
+        } else {
+            GameUpdate::Applied
+        })
     }
 
     pub fn delay(&self, now: u64) -> Option<u64> {

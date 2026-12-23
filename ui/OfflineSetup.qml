@@ -1,17 +1,13 @@
+pragma Strict
 import QtQuick
 
 Column {
     id: setup
-    required property var session
+    required property string note
     signal action(var intent)
     property int level
     property int size: 19
-    Component.onCompleted: {
-        level = session.level
-        size = session.size
-    }
     spacing: 36
-    enabled: !session.busy
 
     Column {
         width: parent.width; spacing: 20
@@ -63,8 +59,8 @@ Column {
     }
     Text {
         objectName: 'offlineError'
-        visible: !!setup.session.note; width: parent.width; font.pixelSize: 36
+        visible: !!setup.note; width: parent.width; font.pixelSize: 36
         textFormat: Text.PlainText; wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight
-        text: setup.session.note
+        text: setup.note
     }
 }

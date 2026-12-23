@@ -5,7 +5,7 @@ use crate::{
 };
 use futures_util::{SinkExt, StreamExt};
 use goban_core::{BoardSize, Speed};
-use goban_ogs::{Event, Request};
+use goban_ogs::{Event, PlayerRank, Request};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
@@ -19,7 +19,7 @@ fn connected(generation: u64) -> Event {
         generation,
         id: 7,
         username: "Player".into(),
-        rank: Default::default(),
+        rank: PlayerRank::default(),
     }
 }
 fn data() -> Value {
@@ -29,7 +29,8 @@ fn event(generation: u64, frame: Value) -> Event {
     Event::Frame { generation, frame }
 }
 fn sync(s: &mut Session, generation: u64, d: Value) {
-    s.event(event(generation, json!(["game/42/gamedata", d])), 0);
+    let frame = Value::Array(vec!["game/42/gamedata".into(), d]);
+    s.event(event(generation, frame), 0);
 }
 fn live(s: &mut Session) {
     s.input(json!({"action":"live"}), 0);
@@ -106,7 +107,7 @@ fn offline_setup_cannot_queue_sign_in_or_take_over_a_live_game() {
         );
         let status = s.ui.last().unwrap();
         assert_eq!(status["busy"], false);
-        assert!(!status["note"].as_str().unwrap().is_empty());
+        assert_ne!(status["note"].as_str().unwrap(), "");
     }
     s.intent(Intent::Lobby, 0);
     s.intent(Intent::Login, 0);
@@ -273,7 +274,7 @@ fn discovery_and_open_reject_ineligible_games() {
     for patch in [
         json!({"width": 9, "height": 13}),
         json!({"width": 11, "height": 11}),
-        json!({"width": 4294967305_u64, "height": 9}),
+        json!({"width": 4_294_967_305_u64, "height": 9}),
         json!({"bot_game":true}),
         json!({"rengo":true}),
         json!({"time_per_move":3600,"time_control":{"speed":"correspondence"}}),
@@ -540,7 +541,7 @@ fn board_terms_use_starting_values_not_remaining_banks() {
         ),
         (
             Speed::Correspondence,
-            json!({"system":"absolute","total_time":604800}),
+            json!({"system":"absolute","total_time":604_800}),
             "Absolute 7d",
         ),
         (
@@ -1003,7 +1004,7 @@ fn area_scoring_includes_komi_and_handicap_compensation() {
         let game = Game::new(&d, 7, Speed::Live, 0, 0).unwrap();
         let score = json!(game.score);
         assert_eq!(score["rows"][0]["total"], 3.0);
-        assert_eq!(score["rows"][1]["total"], 1.5 + adjustment as f64);
+        assert_eq!(score["rows"][1]["total"], 1.5 + f64::from(adjustment));
     }
 }
 
@@ -1060,7 +1061,16 @@ async fn websocket_match_to_score_and_lobby() {
                         send!(["automatch/start",{"uuid":payload["uuid"],"game_id":42}]);
                     }
                     "notification/delete"=>dismissed.push(f),
-                    "game/connect"=>{assert_eq!(payload,&json!({"game_id":42,"chat":false}));let mut d=data();d["ranked"]=json!(true);d["clock"]["last_move"]=json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64);send!(["game/42/gamedata",d]);}
+                    "game/connect" => {
+                        assert_eq!(payload, &json!({"game_id":42,"chat":false}));
+                        let mut d = data();
+                        d["ranked"] = json!(true);
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap();
+                        d["clock"]["last_move"] = json!(now.as_millis());
+                        send!(["game/42/gamedata", d]);
+                    }
                     "game/move"=>{
                         assert_eq!(payload,&json!({"game_id":42,"move":".."}));send!([f[2],null]);
                         for n in [41,42] {send!(["game/42/move",{"move_number":n,"move":[-1,-1]}]);}

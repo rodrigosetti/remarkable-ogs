@@ -55,6 +55,55 @@ async fn reply(mut socket: TcpStream, status: &str, body: &str) {
     socket.write_all(response.as_bytes()).await.unwrap();
 }
 
+async fn check_game_traffic(
+    peer: &mut Peer,
+    commands: &mpsc::Sender<Request>,
+    events: &mut mpsc::Receiver<Event>,
+    ping: &Value,
+) {
+    for (generation, id) in [(7, Some(9)), (6, Some(22)), (6, None)] {
+        commands
+            .send(Request::Game { generation, id })
+            .await
+            .unwrap();
+    }
+    commands.send(Request::Reconnect(6)).await.unwrap();
+    commands
+        .send(Request::Send {
+            generation: 6,
+            frame: json!(["old", {}, 2]),
+        })
+        .await
+        .unwrap();
+    let current = json!(["game/connect", {"game_id": 9, "chat": false}, 2]);
+    commands
+        .send(Request::Send {
+            generation: 7,
+            frame: current.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(read(peer).await, current);
+    push(peer, json!(["user/jwt", "private"])).await;
+    push(peer, json!(["net/pong", {"client": 0, "server": 1000}])).await;
+    push(
+        peer,
+        json!(["net/pong", {"client": ping[1]["client"], "server": 50_000}]),
+    )
+    .await;
+    let latency = read(peer).await;
+    assert_eq!(latency[0], "game/latency");
+    assert_eq!(latency[1]["game_id"], 9);
+    let expected = 50_000 + latency[1]["latency"].as_i64().unwrap() / 2;
+    assert!(
+        matches!(events.recv().await, Some(Event::Time { generation: 7, server_ms }) if server_ms == expected)
+    );
+    push(peer, json!([2])).await;
+    assert!(
+        matches!(events.recv().await, Some(Event::Frame { generation: 7, frame }) if frame == json!([2]))
+    );
+}
+
 #[tokio::test]
 async fn authenticates_before_delivery_and_never_replays_stale_generations() {
     let (socket, mut peer) = pair().await;
@@ -70,7 +119,11 @@ async fn authenticates_before_delivery_and_never_replays_stale_generations() {
         assert_eq!(auth[2], 1);
         let active = json!(["active_game", {"id": 9}]);
         push(&mut peer, active.clone()).await;
-        push(&mut peer, json!([1,{"id": 23, "username": "Player", "ranking": 13}])).await;
+        push(
+            &mut peer,
+            json!([1,{"id": 23, "username": "Player", "ranking": 13}]),
+        )
+        .await;
         let ping = read(&mut peer).await;
         assert_eq!(ping[0], "net/ping");
         assert!(
@@ -106,51 +159,7 @@ async fn authenticates_before_delivery_and_never_replays_stale_generations() {
                 result: Err(OverviewError::Busy)
             })
         ));
-        for (generation, id) in [(7, Some(9)), (6, Some(22)), (6, None)] {
-            commands
-                .send(Request::Game { generation, id })
-                .await
-                .unwrap();
-        }
-        commands.send(Request::Reconnect(6)).await.unwrap();
-        commands
-            .send(Request::Send {
-                generation: 6,
-                frame: json!(["old", {}, 2]),
-            })
-            .await
-            .unwrap();
-        let current = json!(["game/connect", {"game_id": 9, "chat": false}, 2]);
-        commands
-            .send(Request::Send {
-                generation: 7,
-                frame: current.clone(),
-            })
-            .await
-            .unwrap();
-        assert_eq!(read(&mut peer).await, current);
-        push(&mut peer, json!(["user/jwt", "private"])).await;
-        push(
-            &mut peer,
-            json!(["net/pong", {"client": 0, "server": 1000}]),
-        )
-        .await;
-        push(
-            &mut peer,
-            json!(["net/pong", {"client": ping[1]["client"], "server": 50_000}]),
-        )
-        .await;
-        let latency = read(&mut peer).await;
-        assert_eq!(latency[0], "game/latency");
-        assert_eq!(latency[1]["game_id"], 9);
-        let expected = 50_000 + latency[1]["latency"].as_i64().unwrap() / 2;
-        assert!(
-            matches!(events.recv().await, Some(Event::Time { generation: 7, server_ms }) if server_ms == expected)
-        );
-        push(&mut peer, json!([2])).await;
-        assert!(
-            matches!(events.recv().await, Some(Event::Frame { generation: 7, frame }) if frame == json!([2]))
-        );
+        check_game_traffic(&mut peer, &commands, &mut events, &ping).await;
         reply(
             delayed,
             "200 OK",

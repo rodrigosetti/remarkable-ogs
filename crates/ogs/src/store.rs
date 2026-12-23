@@ -114,7 +114,7 @@ impl Store {
     }
 
     fn remove(&self, path: PathBuf) -> io::Result<()> {
-        match self.check_directory().and_then(|_| fs::remove_file(path)) {
+        match self.check_directory().and_then(|()| fs::remove_file(path)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         }

@@ -8,6 +8,7 @@ const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
 
 /// Exact, compact time-control terms (wire durations are in seconds).
+#[must_use]
 pub fn duration(seconds: u64) -> String {
     for (unit, suffix) in [(DAY, 'd'), (HOUR, 'h'), (MINUTE, 'm')] {
         if seconds != 0 && seconds.is_multiple_of(unit) {
@@ -179,10 +180,17 @@ struct Bank {
 
 fn bank_ms(value: &Value, scale: f64) -> Result<u64, String> {
     let ms = value.as_f64().ok_or("Missing clock duration")? * scale;
-    if !(0.0..u64::MAX as f64).contains(&ms) {
+    // 2^64 is exactly representable; u64::MAX is not.
+    if !(0.0..2.0_f64.powi(64)).contains(&ms) {
         return Err("Invalid clock duration".into());
     }
-    Ok(ms.round() as u64)
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "Rust has no checked f64-to-u64 conversion; the range check excludes negative, nonfinite and overflowing milliseconds, and round removes the fraction"
+    )]
+    let rounded = ms.round() as u64;
+    Ok(rounded)
 }
 
 impl Bank {
@@ -226,7 +234,8 @@ impl Bank {
         let extra = match timing {
             Timing::Byoyomi { period_ms, .. } => {
                 // The period in progress counts, even exactly at its start.
-                periods = u64::from(periods).saturating_sub(used / period_ms) as u32;
+                let spent = u32::try_from(used / period_ms).unwrap_or(u32::MAX);
+                periods = periods.saturating_sub(spent);
                 let partial = used % period_ms;
                 if main == 0 && periods != 0 {
                     left = period_ms - partial;
@@ -331,8 +340,7 @@ impl Pause {
                     _ => key
                         .strip_prefix("vacation-")
                         .and_then(|id| id.parse().ok())
-                        .map(PauseReason::Vacation)
-                        .unwrap_or(PauseReason::Unknown),
+                        .map_or(PauseReason::Unknown, PauseReason::Vacation),
                 });
             }
         }
@@ -376,6 +384,11 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// Anchor an OGS clock update to server and monotonic time in milliseconds.
+    ///
+    /// # Errors
+    /// Rejects unsupported time controls and invalid players, timestamps,
+    /// time banks or pause controls.
     pub fn from_wire(
         clock: &Value,
         tc: &Value,
@@ -386,6 +399,10 @@ impl Clock {
     }
 
     /// Full gamedata may carry pause control alongside the clock, even when untimed.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::from_wire`], including invalid
+    /// pause controls supplied at the game level.
     pub fn from_game(game: &Value, server_ms: i64, mono_ms: u64) -> Result<Self, String> {
         Self::parse(
             &game["clock"],
@@ -465,6 +482,9 @@ impl Clock {
     }
 
     /// Replace the snapshot without re-reading terms or gamedata pause metadata.
+    ///
+    /// # Errors
+    /// Invalid clock data leaves the previous snapshot unchanged.
     pub fn refresh(&mut self, clock: &Value, server_ms: i64, mono_ms: u64) -> Result<(), String> {
         *self = Self::from_snapshot(
             clock,
@@ -477,6 +497,7 @@ impl Clock {
         Ok(())
     }
 
+    #[must_use]
     pub fn system(&self) -> ClockSystem {
         match self.timing {
             Timing::Byoyomi { .. } => ClockSystem::Byoyomi,
@@ -489,6 +510,7 @@ impl Clock {
     }
 
     /// Starting terms, independent of the current banks and overtime counters.
+    #[must_use]
     pub fn terms(&self) -> impl fmt::Display + '_ {
         &self.timing
     }
@@ -508,23 +530,28 @@ impl Clock {
             .as_ref()
             .map_or(now, |p| p.since)
             .saturating_sub(self.last_move)
-            .max(0) as u64
+            .max(0)
+            .cast_unsigned()
     }
 
     /// Side to move, including during pauses. Zero only for an absent untimed clock.
+    #[must_use]
     pub fn turn(&self) -> u8 {
         self.current
     }
 
+    #[must_use]
     pub fn pause_reasons(&self) -> &[PauseReason] {
         self.pause.as_ref().map_or(&[], |p| &p.reasons)
     }
 
+    #[must_use]
     pub fn starting(&self) -> bool {
         self.start
     }
 
     /// Side whose thinking time is running, not permission to play.
+    #[must_use]
     pub fn active(&self) -> u8 {
         if self.pause.is_some() || self.start || matches!(self.timing, Timing::Untimed) {
             0
@@ -533,6 +560,9 @@ impl Clock {
         }
     }
 
+    /// # Panics
+    /// With a current player, `color` must be 1 (Black) or 2 (White).
+    #[must_use]
     pub fn project(&self, color: u8, mono_ms: u64) -> Projection {
         if self.current == 0 {
             return Projection::default();
@@ -545,7 +575,7 @@ impl Clock {
         if self.start {
             if let Some(deadline) = self.expiration {
                 let end = self.pause.as_ref().map_or(now, |p| p.since);
-                let left = deadline.saturating_sub(end).max(0) as u64;
+                let left = deadline.saturating_sub(end).max(0).cast_unsigned();
                 return Projection {
                     left_ms: Some(left),
                     total_ms: Some(left),
@@ -571,6 +601,10 @@ impl Clock {
         self.start = false;
     }
 
+    /// # Panics
+    /// As with [`Self::project`], `color` must identify Black or White
+    /// when there is a current player.
+    #[must_use]
     pub fn display(&self, color: u8, mono_ms: u64) -> Display {
         let face = self.project(color, mono_ms);
         Display {
@@ -585,6 +619,7 @@ impl Clock {
     }
 
     /// Delay to the next change of digits, overtime state, or period count.
+    #[must_use]
     pub fn next_ms(&self, mono_ms: u64) -> Option<u64> {
         if self.pause.is_some() || (self.start && self.expiration.is_none()) || self.current == 0 {
             return None;
@@ -592,7 +627,6 @@ impl Clock {
         let face = self.project(self.current, mono_ms);
         let ms = face.left_ms?;
         let delay = match ms {
-            0 => return None,
             // OGS rounds the last millisecond to zero before changing periods.
             1 if !self.start
                 && (face.periods > 0
@@ -604,13 +638,16 @@ impl Clock {
             {
                 1
             }
-            1 => return None,
+            0 | 1 => return None,
             _ => ms - Digits::new(ms, self.compact).next_seconds() * 1000 - 1,
         };
         let lead = if self.start {
             0
         } else {
-            self.last_move.saturating_sub(self.now(mono_ms)).max(0) as u64
+            self.last_move
+                .saturating_sub(self.now(mono_ms))
+                .max(0)
+                .cast_unsigned()
         };
         Some(lead.saturating_add(delay))
     }

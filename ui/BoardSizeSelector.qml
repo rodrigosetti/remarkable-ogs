@@ -1,3 +1,5 @@
+pragma Strict
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Row {

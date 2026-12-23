@@ -115,7 +115,7 @@ impl Roster {
                 self.rows.remove(&id);
             } else {
                 keep.insert(id, Changes::default());
-                self.rows.insert(id, Row::overview(game, server));
+                self.replace_snapshot(id, Row::overview(game, server));
             }
         }
         if self.stale {
@@ -128,6 +128,18 @@ impl Roster {
             self.rows.retain(|id, _| keep.contains_key(id));
         }
         true
+    }
+
+    fn replace_snapshot(&mut self, id: u64, mut row: Row) {
+        // Snapshots replace game terms and scoring evidence, but can omit
+        // a rank learned from the account stream for the same player.
+        let previous = self.rows.entry(id).or_default();
+        for (side, old) in row.players.iter_mut().zip(&previous.players) {
+            if side.id.is_some() && side.id == old.id {
+                side.rank = side.rank.or(old.rank);
+            }
+        }
+        *previous = row;
     }
 
     pub fn invalidate_position(&mut self, id: u64) {
@@ -158,13 +170,14 @@ impl Roster {
         let old = self.rows.entry(id);
         let existing = matches!(old, std::collections::btree_map::Entry::Occupied(_));
         let old = old.or_default();
-        let changed = existing && (row.position_conflicts(old) || row.unverifiable_turn(old));
-        if !changed {
+        let position_changed =
+            existing && (row.position_conflicts(old) || row.unverifiable_turn(old));
+        if !position_changed {
             row.preview = old.preview.take();
         }
         if let Some(fetch) = &mut self.pending {
             let changes = fetch.touched.entry(id).or_default();
-            changes.position |= changed;
+            changes.position |= position_changed;
             if row.different_round(old) {
                 // Even if play returns to scoring at the same ply, agreement
                 // from the earlier round cannot be recovered from this GET.
@@ -200,7 +213,7 @@ impl Roster {
                 changes.position = true;
                 changes.record(&row);
             }
-            self.rows.insert(id, row);
+            self.replace_snapshot(id, row);
         }
     }
 
@@ -458,19 +471,36 @@ fn deadline(clock: &Clock, server: i64, now: u64) -> Option<i64> {
     Some(server.saturating_add_unsigned(total))
 }
 
+fn timestamp(value: f64) -> i64 {
+    // 2^63, the first positive integer outside i64's range.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if value >= LIMIT {
+        return i64::MAX;
+    }
+    if value <= -LIMIT {
+        return i64::MIN;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Finite JSON timestamps are range-checked and truncated to whole wire units; std has no TryFrom<f64> for i64"
+    )]
+    let whole = value.trunc() as i64;
+    whole
+}
+
 fn expiration(value: &Value) -> Option<i64> {
     let t = value.as_f64().filter(|&v| v > 0.)?;
     // GameListEntry can use Unix seconds, whereas goban clocks use ms.
-    Some(if (1e9..1e10).contains(&t) {
+    Some(timestamp(if (1e9..1e10).contains(&t) {
         (t * 1000.).round()
     } else {
         t
-    } as i64)
+    }))
 }
 
 impl Row {
     fn overview(game: ActiveGame, server: i64) -> Self {
-        let mut data = json!({"paused_since":game.paused_since.map(|t| t as i64)});
+        let mut data = json!({"paused_since":game.paused_since.map(timestamp)});
         data["clock"] = game.clock;
         data["time_control"] = game.time_control;
         data["pause_control"] = game.pause_control;

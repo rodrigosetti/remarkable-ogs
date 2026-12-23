@@ -4,7 +4,9 @@
     <file>Board.qml</file>
     <file>BoardSizeSelector.qml</file>
     <file>Stone.qml</file>
+    <file>Stones.qml</file>
     <file>PlayerClock.qml</file>
+    <file>PlayerState.qml</file>
     <file>PlayerLabel.qml</file>
     <file>ScoreLine.qml</file>
     <file>Action.qml</file>

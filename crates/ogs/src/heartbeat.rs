@@ -10,6 +10,10 @@ const PONG_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_INTERVAL: Duration = Duration::from_secs(10);
 const GAME_INTERVAL: Duration = Duration::from_secs(5);
 
+fn millis(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Stamp {
     at: Instant,
@@ -20,10 +24,11 @@ impl Stamp {
     pub fn now() -> Self {
         Self {
             at: Instant::now(),
-            wall_ms: SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64,
+            wall_ms: millis(
+                SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default(),
+            ),
         }
     }
 }
@@ -80,7 +85,7 @@ impl Heartbeat {
         let wall = now.wall_ms - self.sent.wall_ms;
         if elapsed >= IDLE_INTERVAL + PONG_TIMEOUT
             || (self.waiting && elapsed >= PONG_TIMEOUT)
-            || wall.abs_diff(elapsed.as_millis() as i64) > 1500
+            || wall.abs_diff(millis(elapsed)) > 1500
         {
             Err(Failure::Network)
         } else {
@@ -92,7 +97,7 @@ impl Heartbeat {
         if !self.waiting || data["client"].as_i64()? != self.sent.wall_ms {
             return None;
         }
-        let latency = (now.at - self.sent.at).as_millis() as i64;
+        let latency = millis(now.at - self.sent.at);
         // GobanSocket measures round trip, not one-way latency. Server time
         // at receipt is the server's ping timestamp plus half the round trip.
         let server_ms = data["server"].as_i64()?.checked_add(latency / 2)?;

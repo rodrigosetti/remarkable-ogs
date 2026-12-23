@@ -22,6 +22,26 @@ fn check_clock_players(wire: &Value, ids: [u64; 2]) -> Result<(), String> {
     Ok(())
 }
 
+// Unlike discovery, a subscribed board must supply explicit clock terms.
+fn validated_speed(tc: &Value, expected: Speed) -> Result<Speed, String> {
+    let speed = Speed::from(tc["speed"].as_str().ok_or("Unsupported game speed")?);
+    if speed == Speed::Unsupported {
+        return Err("Unsupported game speed".into());
+    }
+    let system = ClockSystem::from(tc["system"].as_str().ok_or("Missing clock system")?);
+    if speed == Speed::Live && !system.supports(speed) {
+        return Err("Choose live byo-yomi or Fischer".into());
+    }
+    if speed != expected {
+        return Err("Game speed does not match the selected mode".into());
+    }
+    Ok(speed)
+}
+
+fn last_point(point: Option<usize>) -> i32 {
+    point.map_or(-1, |p| i32::try_from(p).expect("board point fits in i32"))
+}
+
 #[derive(Clone, Copy, serde::Serialize)]
 pub struct UndoRequest {
     pub mine: bool,
@@ -94,17 +114,16 @@ impl Game {
 
     // A blocking reason takes precedence over any number of ordinary pauses.
     pub fn pause(&self) -> Option<(&'static str, bool)> {
-        use PauseReason::*;
         let mut ordinary = None;
         for reason in self.clock.as_ref()?.pause_reasons() {
             ordinary = Some(match reason {
-                Weekend => "Weekend",
-                Vacation(_) => "Vacation",
-                Player(_) => "Player",
-                Moderator(_) => return Some(("Moderator", true)),
-                Server | System => return Some(("System", true)),
-                StoneRemoval => return Some(("Stone removal", true)),
-                Unknown => return Some(("Unknown", true)),
+                PauseReason::Weekend => "Weekend",
+                PauseReason::Vacation(_) => "Vacation",
+                PauseReason::Player(_) => "Player",
+                PauseReason::Moderator(_) => return Some(("Moderator", true)),
+                PauseReason::Server | PauseReason::System => return Some(("System", true)),
+                PauseReason::StoneRemoval => return Some(("Stone removal", true)),
+                PauseReason::Unknown => return Some(("Unknown", true)),
             });
         }
         ordinary.map(|label| (label, self.speed != Some(Speed::Correspondence)))
@@ -132,30 +151,20 @@ impl Game {
         server: i64,
         now: u64,
     ) -> Result<Self, String> {
-        let tc = &data["time_control"];
-        // Unlike discovery, a subscribed board must supply explicit clock terms.
-        let speed = Speed::from(tc["speed"].as_str().ok_or("Unsupported game speed")?);
-        if speed == Speed::Unsupported {
-            return Err("Unsupported game speed".into());
-        }
-        let system = ClockSystem::from(tc["system"].as_str().ok_or("Missing clock system")?);
-        if speed == Speed::Live && !system.supports(speed) {
-            return Err("Choose live byo-yomi or Fischer".into());
-        }
-        if speed != expected {
-            return Err("Game speed does not match the selected mode".into());
-        }
+        let speed = validated_speed(&data["time_control"], expected)?;
         let board = Board::from_data(data)?;
         let players = &data["players"];
         let ids = ["black", "white"].map(|k| players[k]["id"].as_u64().unwrap_or(0));
         if ids.contains(&0) || ids[0] == ids[1] {
             return Err("Expected two distinct players".into());
         }
-        let mine = ids
-            .iter()
-            .position(|&id| id == user)
-            .ok_or("You are not a player in this game")? as u8
-            + 1;
+        let mine = if ids[0] == user {
+            1
+        } else if ids[1] == user {
+            2
+        } else {
+            return Err("You are not a player in this game".into());
+        };
         if ["black", "white"]
             .iter()
             .any(|&k| players[k]["bot"] == true)
@@ -265,15 +274,15 @@ impl Game {
         let count = if count.is_null() {
             1
         } else {
-            count.as_u64().unwrap_or(0)
+            count
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0)
         };
-        if count == 0 || count > n as u64 {
+        if count == 0 || count > n {
             return false;
         }
-        self.undo = Some(UndoRequest {
-            mine,
-            count: count as usize,
-        });
+        self.undo = Some(UndoRequest { mine, count });
         true
     }
 
@@ -334,7 +343,7 @@ impl Game {
             "kind": "board",
             "size": self.board.size().side(),
             "cells": self.board.cells(),
-            "last": self.board.history().last().copied().flatten().map_or(-1, |p| p as i32)
+            "last": last_point(self.board.history().last().copied().flatten())
         }));
     }
 
@@ -373,7 +382,7 @@ impl Game {
                 self.begin_scoring()?;
             }
         }
-        self.proposal = s.to_owned();
+        s.clone_into(&mut self.proposal);
         Ok(())
     }
 
@@ -395,7 +404,7 @@ impl Game {
         if data["phase"] == "finished" {
             if let Some(s) = data["removed"].as_str().or_else(|| data["stones"].as_str()) {
                 self.removed = self.board.size().decode_points(s)?;
-                self.proposal = s.to_owned();
+                s.clone_into(&mut self.proposal);
             }
             self.finish(data)?;
         } else if let Some(s) = data["stones"].as_str()
@@ -457,7 +466,8 @@ impl Game {
         now: u64,
         ui: &mut Vec<Value>,
     ) -> Result<bool, String> {
-        let n = data["move_number"].as_u64().ok_or("Missing move number")? as usize;
+        let n = usize::try_from(data["move_number"].as_u64().ok_or("Missing move number")?)
+            .map_err(|_| "Out-of-order move")?;
         let point = self.board.size().unpack(&data["move"])?;
         if n > 0 && self.board.history().get(n - 1) == Some(&point) {
             return Ok(false);
@@ -475,7 +485,7 @@ impl Game {
     pub fn place(&mut self, point: Option<usize>, ui: &mut Vec<Value>) -> Result<(), String> {
         let changes = self.board.play(point)?;
         self.undo = None;
-        ui.push(json!({"kind":"delta","changes":changes,"last":point.map_or(-1,|p|p as i32)}));
+        ui.push(json!({"kind":"delta","changes":changes,"last":last_point(point)}));
         Ok(())
     }
 

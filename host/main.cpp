@@ -184,11 +184,10 @@ static void exercise(QQuickView &view, QProcess &child, const QString &mode) {
     QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(135, 80));
     require(read("preview") == -1, "drag off board");
     auto stone = [board](int index) {
-        QVariant color;
-        require(QMetaObject::invokeMethod(board, "at", Q_RETURN_ARG(QVariant, color),
-                                          Q_ARG(QVariant, QVariant(index))),
+        int color = 0;
+        require(QMetaObject::invokeMethod(board, "at", Q_RETURN_ARG(int, color), Q_ARG(int, index)),
                 "inspect intersection");
-        return color.toInt();
+        return color;
     };
     require(stone(60) == 2, "capture target");
     const int moveNo = session().property("moveNo").toInt(), turn = session().property("turn").toInt();

@@ -1,3 +1,5 @@
+// Each roster page is an IPC snapshot. Row objects vary by game and availability.
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
@@ -13,8 +15,8 @@ Item {
     readonly property int span: width - 2 * margin
     readonly property int rowHeight: 173
 
-    function page(number) { action({action:'page', page:number}) }
-    function remaining(row, now) {
+    function page(number: int): void { action({action:'page', page:number}) }
+    function remaining(row: var, now: double): string {
         if (row.paused) return 'Paused'
         if (row.untimed) return 'Untimed'
         if (!row.deadlineMs) return 'Time unknown'
@@ -36,7 +38,7 @@ Item {
     Action {
         objectName: 'gamesBack'; visible: games.live
         x: games.margin; y: 48; width: 240
-        label: 'Back'; enabled: !session.busy
+        label: 'Back'; enabled: !games.session.busy
         onClicked: games.action({action:'lobby'})
     }
     Item {
@@ -49,21 +51,21 @@ Item {
         PlayerLabel {
             x: 156; width: parent.width - x - home.width - 32; height: parent.height
             verticalAlignment: Text.AlignVCenter; font.pixelSize: 44
-            player: session.user || ''; rank: session.userRank || ''
+            player: games.session.user || ''; rank: games.session.userRank || ''
         }
         Action {
             id: home
             objectName: 'ogsBack'; width: 440; anchors.right: parent.right
-            label: session.canBackToGames ? 'Back to games' : 'Back to main lobby'
-            enabled: !session.busy || !!session.canBackToGames
-            onClicked: games.action({action:session.canBackToGames ? 'backtogames' : 'home'})
+            label: games.session.canBackToGames ? 'Back to games' : 'Back to main lobby'
+            enabled: !games.session.busy || !!games.session.canBackToGames
+            onClicked: games.action({action:games.session.canBackToGames ? 'backtogames' : 'home'})
         }
     }
     Action {
         objectName: 'playLive'; visible: !games.live
         x: games.margin; y: 172; width: games.span; height: 112
         label: games.roster.liveCount ? 'Resume live game' : 'Play live'
-        primary: true; enabled: !session.busy
+        primary: true; enabled: !games.session.busy
         onClicked: games.action({action:'live'})
     }
     Text {
@@ -108,7 +110,7 @@ Item {
         property bool ready: false
 
         // IPC replaces the page as a whole. Reuse delegates by ID across slots.
-        function sync() {
+        function sync(): void {
             const next = []
             for (let slot = 0; slot < rows.length; ++slot) {
                 const row = rows[slot]
@@ -170,13 +172,14 @@ Item {
                 maximumLineCount: 2
                 text: entry.row.canOpen ? games.remaining(entry.row, games.now) : (entry.row.needsOgs || 'Incomplete game') + ' · Use OGS'
             }
-            Loader {
+            Repeater {
                 id: preview
-                objectName: 'gamePreviewLoader'
-                active: !games.live && !!entry.row.preview
-                anchors.right: parent.right; y: 15; width: 144; height: width
-                sourceComponent: Canvas {
+                readonly property bool active: !games.live && !!entry.row.preview
+                model: active ? 1 : 0
+                anchors.right: parent.right; width: 144
+                Canvas {
                     objectName: 'gamePreview'
+                    x: preview.x; y: 15; width: preview.width; height: width
                     readonly property string cells: entry.row.preview || ''
                     onCellsChanged: requestPaint()
                     onPaint: {
@@ -232,7 +235,7 @@ Item {
             MouseArea {
                 id: tap
                 anchors.fill: parent
-                property var pressedId
+                property double pressedId
                 property int pressedSlot
                 onPressed: { pressedId = entry.row.id; pressedSlot = entry.slot }
                 onClicked: {
@@ -264,7 +267,7 @@ Item {
         visible: games.quickMatch; x: 144; y: 390; width: 1116; spacing: 42
         property int size: games.session.size
         // OGS Play/SPEED_OPTIONS.ts, live presets (minutes).
-        readonly property var preset: ({9: [3, 30, 5], 13: [5, 30, 10], 19: [10, 60, 20]})[size]
+        readonly property list<int> preset: ({9: [3, 30, 5], 13: [5, 30, 10], 19: [10, 60, 20]})[size]
         Text { text: 'Rated Quick Match'; font.pixelSize: 54; font.bold: true }
         BoardSizeSelector {
             objectName: 'matchBoardSize'; selected: match.size; enabled: games.available

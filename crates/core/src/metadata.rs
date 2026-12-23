@@ -65,6 +65,7 @@ impl From<&str> for ClockSystem {
 }
 
 impl ClockSystem {
+    #[must_use]
     pub fn supports(self, speed: Speed) -> bool {
         match speed {
             Speed::Live => matches!(self, Self::Byoyomi | Self::Fischer),
@@ -85,6 +86,7 @@ pub struct GameTerms {
 }
 
 impl GameTerms {
+    #[must_use]
     pub fn discovery(
         rules: Option<&str>,
         tc: &Value,
@@ -99,6 +101,7 @@ impl GameTerms {
         }
     }
 
+    #[must_use]
     pub fn speed(self) -> Option<Speed> {
         self.explicit_speed.or_else(|| {
             self.time_per_move.map(|seconds| {
@@ -123,6 +126,7 @@ impl GameTerms {
 
 /// Only compare evidence from the same payload. An empty proposal is real;
 /// a missing one says nothing about whether the player agreed.
+#[must_use]
 pub fn score_accepted(
     accepted_stones: Option<&str>,
     removed: Option<&str>,

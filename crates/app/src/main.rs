@@ -61,7 +61,8 @@ async fn main() -> Result<()> {
     let mut wakes = 0_u64;
     let mut started = false;
     loop {
-        let elapsed = || start.elapsed().as_millis() as u64;
+        let elapsed =
+            || u64::try_from(start.elapsed().as_millis()).expect("elapsed milliseconds fit in u64");
         let delay = if simulated {
             None
         } else {
@@ -92,7 +93,7 @@ async fn main() -> Result<()> {
             }
             Some(event)=incoming.recv(),if !local=>session.event(event,elapsed()),
             ()=session.engine_reply()=>{}
-            _=timer(delay)=>{wakes+=1;session.wake(elapsed());}
+            ()=timer(delay)=>{wakes+=1;session.wake(elapsed());}
         }
         for frame in session.ui.drain(..) {
             ipc::write(&mut writer, &frame).await?;

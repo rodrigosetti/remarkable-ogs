@@ -1,3 +1,4 @@
+pragma Strict
 import QtQuick
 import '../../ui'
 
@@ -10,8 +11,9 @@ Rectangle {
     property bool scoring: false
     readonly property int preview: grid.preview
     readonly property string removed: 'aa' + String.fromCharCode(96 + size) + 'a'
-    property var session: ({ screen: scoring ? 'scoring' : 'play', moveNo: moves,
-                             canAct: true, canPlay: !scoring, remote: true, proposal: removed })
+    // Match the JSON status snapshot read by the native acceptance driver.
+    readonly property var session: ({ screen: scoring ? 'scoring' : 'play', moveNo: moves,
+                                      canAct: true, canPlay: !scoring, remote: true, proposal: removed })
     Board {
         id: grid; objectName: 'board'; y: 234
         size: root.size

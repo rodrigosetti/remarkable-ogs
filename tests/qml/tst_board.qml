@@ -21,17 +21,17 @@ Item {
         when: windowShown
 
         // Physical coordinates on the half-scale surface, independent of Board.hit().
-        function pitch(size) { return ({9: 73.894737, 13: 52, 19: 36})[size] }
-        function pixel(size, n) { return Math.round(pitch(size) * (0.75 + n)) }
-        function red(image, size, col, row, dx = 0, dy = 0) {
+        function pitch(size: int): real { return ({9: 73.894737, 13: 52, 19: 36})[size] }
+        function pixel(size: int, n: real): int { return Math.round(pitch(size) * (0.75 + n)) }
+        function red(image: var, size: int, col: int, row: int, dx: int, dy: int): int {
             return image.red(pixel(size, col) + dx, pixel(size, row) + dy)
         }
-        function empty(size) { return Array(size * size).fill(0) }
-        function points(size) {
+        function empty(size: int): var { return Array(size * size).fill(0) }
+        function points(size: int): var {
             const end = size - 1, mid = end / 2
             return [[0,0], [end,0], [0,end], [end,end], [mid,0], [end,mid], [mid,end], [0,mid], [mid,mid]]
         }
-        function reset(size) {
+        function reset(size: int): void {
             board.tapToPlay = false
             board.playable = true
             board.scoring = false
@@ -40,10 +40,10 @@ Item {
             marks.clear()
             plays.clear()
         }
-        function test_gestures_data() {
+        function test_gestures_data(): var {
             return [9, 13, 19].map(size => ({tag: String(size), size: size}))
         }
-        function test_gestures(data) {
+        function test_gestures(data: var): void {
             const size = data.size
             reset(size)
             const end = size - 1, mid = end / 2
@@ -80,8 +80,8 @@ Item {
             compare(marks.count, 10)
             compare(plays.count, 0)
         }
-        function test_repeatTapAndDrag_data() { return test_gestures_data() }
-        function test_repeatTapAndDrag(data) {
+        function test_repeatTapAndDrag_data(): var { return test_gestures_data() }
+        function test_repeatTapAndDrag(data: var): void {
             const size = data.size
             reset(size)
             const mid = (size - 1) / 2
@@ -117,8 +117,8 @@ Item {
             mouseClick(surface, otherX, y)
             compare(board.preview, point - 1)
         }
-        function test_tapToPlay_data() { return test_gestures_data() }
-        function test_tapToPlay(data) {
+        function test_tapToPlay_data(): var { return test_gestures_data() }
+        function test_tapToPlay(data: var): void {
             const size = data.size
             reset(size)
             board.tapToPlay = true
@@ -150,7 +150,7 @@ Item {
             compare(marks.signalArguments[0][0], size + 2)
             compare(plays.count, 1)
         }
-        function test_invalidatedGesture_data() {
+        function test_invalidatedGesture_data(): var {
             const rows = []
             for (const size of [9, 13, 19])
                 for (const mode of ['preview', 'tap', 'scoring'])
@@ -158,7 +158,7 @@ Item {
                         rows.push({tag: `${size}-${mode}-${change}`, size, mode, change})
             return rows
         }
-        function test_invalidatedGesture(data) {
+        function test_invalidatedGesture(data: var): void {
             const size = data.size
             reset(size)
             board.tapToPlay = data.mode === 'tap'
@@ -176,7 +176,7 @@ Item {
                 break
             case 'delta': board.delta([[0, 1]], 0); break
             case 'cancel': board.clearPreview(); break
-            case 'token': board.boardToken = (board.boardToken || 0) + 1; break
+            case 'token': board.boardToken++; break
             case 'tapMode': board.tapToPlay = !board.tapToPlay; break
             case 'scoringMode':
                 // Keep the MouseArea enabled across the mode change.
@@ -225,7 +225,7 @@ Item {
                 compare(marks.count, 0)
             }
         }
-        function test_resizeAndMarks() {
+        function test_resizeAndMarks(): void {
             reset(19)
             for (const size of [19, 9, 9, 13, 19]) {
                 const end = size - 1, mid = end / 2, star = size === 9 ? 2 : 3
@@ -240,7 +240,7 @@ Item {
                 const image = grabImage(surface)
                 for (const [col, row] of points(size))
                     compare(red(image, size, col, row, dx, dx), col === end && row === end ? 255 : 0)
-                compare(red(image, size, 0, 0), 255) // Last move on black.
+                compare(red(image, size, 0, 0, 0, 0), 255) // Last move on black.
                 verify(red(image, size, end, end, Math.round(pitch(size) * 0.44), 0) < 128) // White outline.
                 compare(red(image, size, star, star, dot, dot), 0)
                 compare(red(image, size, mid, star, dot, dot), size === 19 ? 0 : 255)
@@ -255,13 +255,13 @@ Item {
                 const scored = grabImage(surface)
                 compare(red(scored, size, 0, 0, dx, dx), 255) // Dead cross.
                 compare(red(scored, size, star, end, dot, dot), 0) // Black territory.
-                compare(red(scored, size, star, 0), 255) // White territory interior.
+                compare(red(scored, size, star, 0, 0, 0), 255) // White territory interior.
                 verify(red(scored, size, star, 0, dx, -dx) < 128) // White territory outline.
                 mouseClick(surface, pixel(size, star), pixel(size, star))
                 compare(board.preview, star * size + star)
             }
         }
-        function test_clockTicks() {
+        function test_clockTicks(): void {
             reset(19)
             tryVerify(() => board.paints > 0)
             grabImage(surface)

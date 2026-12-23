@@ -6,7 +6,7 @@ fn snapshot(id: u64) -> ActiveGame {
     let player = |id, name: &str| Player {
         id,
         username: name.into(),
-        rank: Default::default(),
+        rank: PlayerRank::default(),
         bot: Some(false),
         accepted: None,
     };
@@ -70,7 +70,8 @@ fn overview(s: &mut Session, generation: u64, request_id: u64, games: Vec<Active
 }
 
 fn active(s: &mut Session, data: Value) {
-    s.event(event(1, json!(["active_game", data])), 1);
+    let frame = Value::Array(vec!["active_game".into(), data]);
+    s.event(event(1, frame), 1);
 }
 
 fn list(s: &Session) -> &Value {
@@ -513,7 +514,7 @@ fn urgency_uses_total_periods_and_ignores_paused_and_untimed_deadlines() {
     overview(&mut s, 1, req, games);
     assert_eq!(ids(&s), [6, 7, 5, 4, 2, 3, 1]);
     let rows = &list(&s)["rows"];
-    assert_eq!(rows[0]["deadlineMs"], 101000);
+    assert_eq!(rows[0]["deadlineMs"], 101_000);
     assert_eq!(rows[4]["paused"], true);
     assert_eq!(rows[5]["untimed"], true);
     assert_eq!(list(&s)["attention"], 6);
@@ -628,7 +629,7 @@ fn refresh_retry_partial_reconnect_omissions_and_account_isolation() {
     s.intent(Intent::Login, 10);
     assert!(matches!(s.requests.pop(), Some(Request::Login)));
     let relogin = connect(&mut s, 3);
-    assert!(ids(&s).is_empty());
+    assert_eq!(list(&s)["rows"], json!([]));
     overview(&mut s, 3, relogin, vec![snapshot(4)]);
     assert_eq!(ids(&s), [4]);
     assert!(list(&s)["rows"][0]["preview"].is_string());
@@ -637,7 +638,7 @@ fn refresh_retry_partial_reconnect_omissions_and_account_isolation() {
             generation: 4,
             id: 9,
             username: "Other".into(),
-            rank: Default::default(),
+            rank: PlayerRank::default(),
         },
         11,
     );
@@ -646,7 +647,7 @@ fn refresh_retry_partial_reconnect_omissions_and_account_isolation() {
         event(3, json!(["active_game",{"id":99,"time_per_move":0}])),
         12,
     );
-    assert!(ids(&s).is_empty());
+    assert_eq!(list(&s)["rows"], json!([]));
     assert_eq!(s.ui.last().unwrap()["size"], 19);
 }
 
@@ -663,7 +664,7 @@ fn bounded_pages_and_one_board_refresh_without_background_joins() {
     overview(&mut s, 1, req, games);
     assert_eq!(list(&s)["count"], 512);
     let mut displayed = vec![];
-    let pages = list(&s)["pages"].as_u64().unwrap() as usize;
+    let pages = usize::try_from(list(&s)["pages"].as_u64().unwrap()).unwrap();
     assert_eq!(pages, 74);
     for page in 0..pages {
         s.intent(Intent::Page { page }, 1);

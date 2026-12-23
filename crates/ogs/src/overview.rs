@@ -179,7 +179,7 @@ fn replay(moves: Option<&RawValue>, board: Option<Board>) -> (Option<u32>, Optio
                 }
                 Some(board.thumbnail())
             });
-            Ok((Some((moves.len() / 2) as u32), preview))
+            Ok((u32::try_from(moves.len() / 2).ok(), preview))
         }
     }
 
@@ -431,11 +431,12 @@ pub(super) async fn fetch(request: reqwest::RequestBuilder) -> Result<Overview, 
             super::Failure::Unauthorized => OverviewError::Unauthorized,
             _ => OverviewError::Unavailable,
         })?;
-    let length = response.content_length().unwrap_or(0);
-    if length > MAX_BYTES as u64 {
+    let length = usize::try_from(response.content_length().unwrap_or(0))
+        .map_err(|_| OverviewError::TooLarge)?;
+    if length > MAX_BYTES {
         return Err(OverviewError::TooLarge);
     }
-    let mut body = Vec::with_capacity(length as usize);
+    let mut body = Vec::with_capacity(length);
     while let Some(chunk) = response
         .chunk()
         .await

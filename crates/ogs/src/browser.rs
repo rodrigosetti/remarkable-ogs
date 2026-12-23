@@ -233,7 +233,7 @@ pub(super) async fn authorize(
                     return Ok(Grant { code, verifier, redirect });
                 }
                 Ok(Ok(Callback::Denied)) => return Err("OGS sign-in was declined."),
-                _ => continue,
+                _ => {}
             }
         }
     })

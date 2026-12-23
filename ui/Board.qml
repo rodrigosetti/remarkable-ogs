@@ -1,19 +1,21 @@
+pragma Strict
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
     id: board
     width: 1404; height: width
     property int paints: 0
-    property int changes: 0
+    readonly property int changes: stones.changes
     property int preview: -1
     property int side: 1
     property bool playable: false
     property bool tapToPlay: false
     readonly property bool hasPreview: !tapToPlay && preview >= 0
     property bool scoring: false
-    property var boardToken
+    property double boardToken: 0
     property int last: -1
-    property bool counted: false
+    readonly property bool counted: stones.counted
     property int size: 19
     readonly property real pitch: width / (size + 0.5)
     readonly property real inset: 0.75 * pitch
@@ -25,39 +27,29 @@ Item {
     onTapToPlayChanged: clearPreview()
     onBoardTokenChanged: clearPreview()
 
-    function clearPreview() {
+    function clearPreview(): void {
         touch.gestureActive = false
         preview = -1
     }
 
-    function at(index) { return stones.itemAt(index).side }
-    function put(index, color) {
-        const item = stones.itemAt(index)
-        if (item.side !== color) { item.side = color; changes++ }
-    }
-    function sync(cells, point, size = 19) {
+    function at(index: int): int { return stones.at(index) }
+    // Board snapshots, [point, color] deltas and score markers are JSON arrays.
+    function sync(cells: var, point: int, size: int): void {
         clearPreview()
         showScore(null)
-        board.size = size
-        for (let i = 0; i < stones.count; i++) put(i, cells[i])
+        // Older snapshots omit size; an omitted int is coerced to 0 on newer Qt.
+        board.size = size || 19
+        stones.sync(cells)
         last = point
     }
-    function delta(items, point) {
+    function delta(items: var, point: int): void {
         clearPreview()
-        for (const [i, color] of items) put(i, color)
+        stones.delta(items)
         last = point
     }
-    function showScore(score) {
-        if (!score && !counted) return
-        counted = !!score
-        for (let i = 0; i < stones.count; i++) {
-            const item = stones.itemAt(i)
-            const mark = score ? score.markers[i] : 0
-            if (item.mark !== mark) item.mark = mark
-        }
-    }
-    function intersection(n) { return inset + pitch * n }
-    function hit(px, py) {
+    function showScore(score: var): void { stones.showScore(score) }
+    function intersection(n: int): real { return inset + pitch * n }
+    function hit(px: real, py: real): int {
         const col = Math.round((px - inset) / pitch), row = Math.round((py - inset) / pitch)
         if (col < 0 || row < 0 || col >= size || row >= size) return -1
         return col + size * row
@@ -81,9 +73,11 @@ Item {
             }
             const near = board.size === 9 ? 2 : 3
             const middle = last / 2
-            const far = last - near
-            for (const y of [near, middle, far]) {
-                for (const x of [near, middle, far]) {
+            const stars = [near, middle, last - near]
+            for (let row = 0; row < stars.length; ++row) {
+                const y = stars[row]
+                for (let col = 0; col < stars.length; ++col) {
+                    const x = stars[col]
                     if (board.size !== 19 && (x === middle) !== (y === middle)) continue
                     g.beginPath()
                     g.arc(board.intersection(x), board.intersection(y), 10 * board.pitch / 72, 0, Math.PI * 2)
@@ -98,7 +92,7 @@ Item {
         y: board.intersection(Math.floor(point / board.size)) - height / 2
         scale: board.pitch / 72
     }
-    Repeater {
+    Stones {
         id: stones
         model: board.size * board.size
         PositionedStone {
@@ -119,7 +113,7 @@ Item {
         preventStealing: true
         property int cancelPoint: -1
         property bool gestureActive: false
-        function adjust(point) {
+        function adjust(point: int): void {
             if (point !== cancelPoint) cancelPoint = -1
             board.preview = point >= 0 && board.at(point) === 0 ? point : -1
         }

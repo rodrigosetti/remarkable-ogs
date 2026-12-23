@@ -38,7 +38,7 @@ pub async fn connect(path: &Path, stream: bool) -> Result<UnixStream> {
                         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                     ) =>
             {
-                tokio::time::sleep(Duration::from_millis(25)).await
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
             Err(e) => return Err(e.into()),
         }
@@ -71,7 +71,7 @@ pub async fn write(writer: &mut tokio::net::unix::OwnedWriteHalf, message: &Valu
     ensure!(bytes.len() <= LIMIT, "oversized UI message");
     let mut header = [0; 8];
     header[..4].copy_from_slice(&101_i32.to_ne_bytes());
-    header[4..].copy_from_slice(&(bytes.len() as u32).to_ne_bytes());
+    header[4..].copy_from_slice(&u32::try_from(bytes.len())?.to_ne_bytes());
     // These MUST be two writes: on Linux each is a separate SEQPACKET record.
     writer.write_all(&header).await?;
     writer.write_all(&bytes).await?;

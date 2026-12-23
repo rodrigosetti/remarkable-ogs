@@ -1,0 +1,16 @@
+[tool.pyright]
+include = ["scripts", "tests"]
+venvPath = ".work"
+venv = "quality"
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+cache-dir = ".work/ruff-cache"
+
+[tool.ruff.lint]
+# Acceptance checks compare the exact multiplication and minus signs rendered by Qt.
+allowed-confusables = ["×", "−"]
+select = ["E4", "E7", "E9", "F", "I", "B", "ASYNC", "RUF"]

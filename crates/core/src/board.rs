@@ -22,6 +22,8 @@ fn unsigned(value: &Value) -> Option<usize> {
 }
 
 impl BoardSize {
+    /// # Errors
+    /// Returns an error unless `side` is 9, 13 or 19.
     pub fn new(side: usize) -> Result<Self, String> {
         match side {
             9 => Ok(Self::Nine),
@@ -31,6 +33,8 @@ impl BoardSize {
         }
     }
 
+    /// # Errors
+    /// Returns an error for a non-square board or unsupported side length.
     pub fn from_dimensions(width: usize, height: usize) -> Result<Self, String> {
         if width != height {
             return Err(BAD_SIZE.into());
@@ -38,15 +42,20 @@ impl BoardSize {
         Self::new(width)
     }
 
+    #[must_use]
     pub const fn side(self) -> usize {
         self as usize
     }
 
+    #[must_use]
     pub const fn area(self) -> usize {
         self.side() * self.side()
     }
 
     /// Row-major from the upper left. Check both axes before flattening.
+    ///
+    /// # Errors
+    /// Returns an error if either coordinate is outside the board.
     pub fn point(self, x: usize, y: usize) -> Result<usize, String> {
         if x >= self.side() || y >= self.side() {
             return Err(BAD_POINT.into());
@@ -68,6 +77,9 @@ impl BoardSize {
     }
 
     /// OGS wire coordinates are x then y, including 'i'.
+    ///
+    /// # Errors
+    /// Returns an error for an off-board point. `None` encodes a pass.
     pub fn encode(self, point: Option<usize>) -> Result<String, String> {
         match point {
             None => Ok("..".into()),
@@ -75,19 +87,28 @@ impl BoardSize {
         }
     }
 
+    /// Concatenate OGS coordinates in the given order.
+    ///
+    /// # Errors
+    /// Returns an error if any point is outside the board.
     pub fn encode_points(self, points: impl IntoIterator<Item = usize>) -> Result<String, String> {
+        const AXIS: &[u8; BoardSize::Nineteen.side()] = b"abcdefghijklmnopqrs";
         let points = points.into_iter();
         let mut text = String::with_capacity(2 * points.size_hint().0.min(self.area()));
         for p in points {
             if p >= self.area() {
                 return Err(BAD_POINT.into());
             }
-            text.push((b'a' + (p % self.side()) as u8) as char);
-            text.push((b'a' + (p / self.side()) as u8) as char);
+            text.push(char::from(AXIS[p % self.side()]));
+            text.push(char::from(AXIS[p / self.side()]));
         }
         Ok(text)
     }
 
+    /// Decode one OGS coordinate or `..` for a pass.
+    ///
+    /// # Errors
+    /// Returns an error for a malformed or off-board coordinate.
     pub fn decode(self, s: &str) -> Result<Option<usize>, String> {
         self.decode_pair(s.as_bytes())
     }
@@ -103,6 +124,9 @@ impl BoardSize {
     }
 
     /// Packed moves may have a time delta, color slot and extra metadata after x,y.
+    ///
+    /// # Errors
+    /// Rejects edited moves, unsupported formats and invalid coordinates.
     pub fn unpack(self, mv: &Value) -> Result<Option<usize>, String> {
         let (x, y) = match mv {
             Value::String(s) => return self.decode(s),
@@ -123,6 +147,10 @@ impl BoardSize {
             .map(move |pair| self.decode_pair(pair))
     }
 
+    /// Decode the marked intersections in an OGS score proposal.
+    ///
+    /// # Errors
+    /// Rejects passes and malformed or off-board coordinates.
     pub fn decode_points(self, text: &str) -> Result<BTreeSet<usize>, String> {
         self.pairs(text)
             .map(|p| p?.ok_or_else(|| "Pass in score proposal".into()))
@@ -208,10 +236,12 @@ impl Board {
         }
     }
 
+    #[must_use]
     pub fn chinese(size: BoardSize) -> Self {
         Self::area_game(size, Rules::Chinese)
     }
 
+    #[must_use]
     pub fn aga(size: BoardSize) -> Self {
         Self::area_game(size, Rules::Aga)
     }
@@ -222,12 +252,16 @@ impl Board {
         board
     }
 
+    #[must_use]
     pub fn rules(&self) -> Rules {
         self.positions.as_ref().map_or(Rules::Japanese, |p| p.rules)
     }
 
     /// Count after virtual removal. A dead stone is a prisoner and its
     /// intersection can score, but its cross takes priority over a square.
+    ///
+    /// # Errors
+    /// Returns an error if any mark is outside the board.
     pub fn count(&self, marks: &BTreeSet<usize>) -> Result<Count, String> {
         if marks.last().is_some_and(|&p| p >= self.size.area()) {
             return Err(BAD_POINT.into());
@@ -280,11 +314,7 @@ impl Board {
         Ok(count)
     }
 
-    pub fn from_data(data: &Value) -> Result<Self, String> {
-        let size = BoardSize::from_dimensions(
-            unsigned(&data["width"]).ok_or(BAD_SIZE)?,
-            unsigned(&data["height"]).ok_or(BAD_SIZE)?,
-        )?;
+    fn validate_rules(data: &Value) -> Result<Rules, String> {
         let name = data["rules"].as_str().unwrap_or("unspecified");
         let rules = Rules::from(name);
         if rules == Rules::Unsupported {
@@ -318,8 +348,26 @@ impl Board {
         if data["rengo"] == true {
             return Err("Team games are not supported".into());
         }
+        Ok(rules)
+    }
+
+    /// Reconstruct an OGS game from its setup stones and move history.
+    ///
+    /// # Errors
+    /// Rejects unsupported board sizes, rules and team games, invalid setup
+    /// data, and malformed or illegal moves.
+    pub fn from_data(data: &Value) -> Result<Self, String> {
+        let size = BoardSize::from_dimensions(
+            unsigned(&data["width"]).ok_or(BAD_SIZE)?,
+            unsigned(&data["height"]).ok_or(BAD_SIZE)?,
+        )?;
+        let rules = Self::validate_rules(data)?;
         let handicap = match data.get("handicap") {
-            Some(v) => v.as_u64().filter(|&h| h <= 9).ok_or("Invalid handicap")? as u8,
+            Some(v) => v
+                .as_u64()
+                .and_then(|h| u8::try_from(h).ok())
+                .filter(|&h| h <= 9)
+                .ok_or("Invalid handicap")?,
             None => 0,
         };
         let free = data["free_handicap_placement"]
@@ -328,9 +376,8 @@ impl Board {
         let fixed = handicap >= 2 && !free;
         let turn = match data.get("initial_player").map(Value::as_str) {
             Some(Some("white")) => WHITE,
-            Some(Some("black")) => BLACK,
             None if fixed => WHITE,
-            None => BLACK,
+            Some(Some("black")) | None => BLACK,
             _ => return Err("Invalid initial player".into()),
         };
         let mut board = Self::empty(size, turn, if free { handicap } else { 0 });
@@ -366,7 +413,7 @@ impl Board {
             let center = matches!(handicap, 5 | 7 | 9);
             for (x, y) in stars
                 .into_iter()
-                .take(handicap as usize - usize::from(center))
+                .take(usize::from(handicap) - usize::from(center))
             {
                 board.cells[size.point(x, y)?] = BLACK;
             }
@@ -398,20 +445,28 @@ impl Board {
         Ok(board)
     }
 
+    #[must_use]
     pub fn size(&self) -> BoardSize {
         self.size
     }
+
+    #[must_use]
     pub fn cells(&self) -> &[u8] {
         &self.cells
     }
+
+    #[must_use]
     pub fn turn(&self) -> u8 {
         self.turn
     }
+
+    #[must_use]
     pub fn history(&self) -> &[Option<usize>] {
         &self.history
     }
 
     /// Row-major ASCII cells: empty/black/white (0/1/2), or last black/white (3/4).
+    #[must_use]
     pub fn thumbnail(&self) -> String {
         let last = self.history.last().copied().flatten();
         let mut cells = String::with_capacity(self.cells.len());
@@ -422,10 +477,18 @@ impl Board {
     }
 
     /// One-based, or zero if this color has not played (setup stones don't count).
+    ///
+    /// # Panics
+    /// Panics unless `color` is 1 (Black) or 2 (White).
+    #[must_use]
     pub fn last_move_number(&self, color: u8) -> usize {
         self.last_moves[usize::from(color - 1)]
     }
 
+    /// Apply moves in order, discarding the cell changes.
+    ///
+    /// # Errors
+    /// Stops at the first illegal move, keeping all preceding moves.
     pub fn replay(&mut self, moves: &[Option<usize>]) -> Result<(), String> {
         self.history.reserve(moves.len());
         for &point in moves {
@@ -434,6 +497,7 @@ impl Board {
         Ok(())
     }
 
+    #[must_use]
     pub fn group(&self, index: usize) -> Vec<usize> {
         if index >= self.size.area() || self.cells[index] == 0 {
             return Vec::new();
@@ -443,6 +507,7 @@ impl Board {
         groups.stones().to_vec()
     }
 
+    #[must_use]
     pub fn handicap_left(&self) -> u8 {
         self.handicap_left
     }
@@ -455,6 +520,11 @@ impl Board {
         }
     }
 
+    /// Check a play or pass without modifying the board.
+    ///
+    /// # Errors
+    /// Rejects off-board or occupied points, suicide, ko or superko
+    /// violations, and passes during handicap placement.
     pub fn check(&self, point: Option<usize>) -> Result<(), String> {
         let mut captures = Groups::new();
         self.inspect(point, &mut captures)?;
@@ -468,6 +538,10 @@ impl Board {
         Ok(())
     }
 
+    /// Apply a play or pass and return the changed cells and their new colors.
+    ///
+    /// # Errors
+    /// Leaves the board unchanged if [`Self::check`] would reject the move.
     pub fn play(&mut self, point: Option<usize>) -> Result<Vec<(usize, u8)>, String> {
         let mut changes = Vec::new();
         self.apply(point, |p, color| changes.push((p, color)))?;

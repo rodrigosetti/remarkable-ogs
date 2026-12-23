@@ -1,6 +1,15 @@
 SHELL := /bin/bash
+.DEFAULT_GOAL := doctor
 .PHONY: doctor bootstrap build dev live emulator example linux-smoke test test-release-eligibility test-release-draft profile screenshots package-rm2 package-rm2-release
 .PHONY: acceptance acceptance-correspondence acceptance-tap-to-play acceptance-beta acceptance-board acceptance-offline acceptance-remote katago
+
+.PHONY: quality-tools quality
+quality-tools:
+	uv venv --allow-existing --python 3.12 .work/quality
+	uv pip sync --strict --python .work/quality/bin/python scripts/quality-requirements.txt
+
+quality:
+	@bash scripts/quality.sh
 
 doctor:
 	@bash scripts/doctor.sh

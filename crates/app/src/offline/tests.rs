@@ -3,6 +3,7 @@ use crate::{
     gtp::{Options, Style},
     session::Session,
 };
+use goban_ogs::PlayerRank;
 use serde_json::json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -159,7 +160,7 @@ fn device_preferences_save_immediately_and_survive_restarts_and_account_changes(
                 generation,
                 id,
                 username: format!("Player {id}"),
-                rank: Default::default(),
+                rank: PlayerRank::default(),
             },
             0,
         );
@@ -203,7 +204,7 @@ fn setup_sizes_are_independent_of_legacy_level_and_address() {
                 generation: 1,
                 id: 7,
                 username: "Player".into(),
-                rank: Default::default(),
+                rank: PlayerRank::default(),
             },
             0,
         );
@@ -234,6 +235,24 @@ fn setup_sizes_are_independent_of_legacy_level_and_address() {
     check(9, 13, 9);
     settings.save(size_file(false), "10").unwrap();
     check(19, 13, 9);
+}
+
+async fn plain_peer(listener: &TcpListener, setup: &[(&str, &str)]) {
+    let preamble = [
+        ("name", "= GNU Go\n\n"),
+        (
+            "list_commands",
+            "= boardsize\nclear_board\nkomi\nplay\ngenmove\nundo\nfinal_status_list\n\n",
+        ),
+    ];
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut peer = BufReader::new(socket);
+    for &(command, reply) in preamble.iter().chain(setup) {
+        let mut line = String::new();
+        peer.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), command);
+        peer.write_all(reply.as_bytes()).await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -271,23 +290,6 @@ async fn plain_gtp_size_refusal_keeps_last_successful_settings() {
         options,
         size,
     };
-    async fn plain_peer(listener: &TcpListener, setup: &[(&str, &str)]) {
-        let preamble = [
-            ("name", "= GNU Go\n\n"),
-            (
-                "list_commands",
-                "= boardsize\nclear_board\nkomi\nplay\ngenmove\nundo\nfinal_status_list\n\n",
-            ),
-        ];
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut peer = BufReader::new(socket);
-        for &(command, reply) in preamble.iter().chain(setup) {
-            let mut line = String::new();
-            peer.read_line(&mut line).await.unwrap();
-            assert_eq!(line.trim(), command);
-            peer.write_all(reply.as_bytes()).await.unwrap();
-        }
-    }
     let server = async {
         for size in [13, 9] {
             let command = format!("boardsize {size}");
@@ -296,7 +298,11 @@ async fn plain_gtp_size_refusal_keeps_last_successful_settings() {
             }
             plain_peer(
                 &engine,
-                &[(&command, "=\n\n"), ("clear_board", "=\n\n"), ("komi 7.5", "=\n\n")],
+                &[
+                    (&command, "=\n\n"),
+                    ("clear_board", "=\n\n"),
+                    ("komi 7.5", "=\n\n"),
+                ],
             )
             .await;
         }
@@ -316,7 +322,10 @@ async fn plain_gtp_size_refusal_keeps_last_successful_settings() {
             start(
                 limited_port,
                 BoardSize::Nine,
-                Options { color: 2, ..options },
+                Options {
+                    color: 2,
+                    ..options
+                },
             ),
             0,
         );
@@ -324,7 +333,12 @@ async fn plain_gtp_size_refusal_keeps_last_successful_settings() {
         let status = session.ui.last().unwrap();
         assert_eq!(status["screen"], "remote");
         assert_eq!(status["busy"], false);
-        assert!(status["note"].as_str().unwrap().contains("refused a 9×9 board"));
+        assert!(
+            status["note"]
+                .as_str()
+                .unwrap()
+                .contains("refused a 9×9 board")
+        );
         assert!(!session.ui.iter().any(|frame| frame["kind"] == "board"));
 
         let restored = open_setup();
@@ -462,6 +476,59 @@ async fn replay_after_lost_move_and_partial_undo_preserves_turn_and_rank() {
     }
 }
 
+async fn replay_peer(
+    listener: TcpListener,
+    size: BoardSize,
+    right: &str,
+    top: &str,
+    outside: &str,
+) {
+    let black = format!("play b {right}");
+    let white = format!("play w {top}");
+    connection(&listener, size, &[(&black, ""), ("genmove w", "DROP")]).await;
+    // An out-of-range file must not wrap into the next row on retry.
+    connection(&listener, size, &[(&black, ""), ("genmove w", outside)]).await;
+    connection(
+        &listener,
+        size,
+        &[
+            (&black, ""),
+            ("genmove w", top),
+            ("undo", ""),
+            ("undo", "DROP"),
+        ],
+    )
+    .await;
+    connection(
+        &listener,
+        size,
+        &[
+            (&black, ""),
+            (&white, ""),
+            ("undo", ""),
+            ("undo", ""),
+            (&black, ""),
+            ("genmove w", "pass"),
+            ("play b pass", ""),
+            ("final_status_list dead", outside),
+        ],
+    )
+    .await;
+    // An invalid dead stone must discard the entire reply and trigger recovery.
+    connection(
+        &listener,
+        size,
+        &[
+            (&black, ""),
+            ("play w pass", ""),
+            ("play b pass", ""),
+            ("final_status_list dead", right),
+            ("genmove w", "Resign"),
+        ],
+    )
+    .await;
+}
+
 async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -470,52 +537,7 @@ async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
         rank: 3,
         ..Options::default()
     };
-    let server = async {
-        let black = format!("play b {right}");
-        let white = format!("play w {top}");
-        connection(&listener, size, &[(&black, ""), ("genmove w", "DROP")]).await;
-        // An out-of-range file must not wrap into the next row on retry.
-        connection(&listener, size, &[(&black, ""), ("genmove w", outside)]).await;
-        connection(
-            &listener,
-            size,
-            &[
-                (&black, ""),
-                ("genmove w", top),
-                ("undo", ""),
-                ("undo", "DROP"),
-            ],
-        )
-        .await;
-        connection(
-            &listener,
-            size,
-            &[
-                (&black, ""),
-                (&white, ""),
-                ("undo", ""),
-                ("undo", ""),
-                (&black, ""),
-                ("genmove w", "pass"),
-                ("play b pass", ""),
-                ("final_status_list dead", outside),
-            ],
-        )
-        .await;
-        // An invalid dead stone must discard the entire reply and trigger recovery.
-        connection(
-            &listener,
-            size,
-            &[
-                (&black, ""),
-                ("play w pass", ""),
-                ("play b pass", ""),
-                ("final_status_list dead", right),
-                ("genmove w", "Resign"),
-            ],
-        )
-        .await;
-    };
+    let server = replay_peer(listener, size, right, top, outside);
     let client = async {
         let dir = TestDir::new();
         let mut s = Session::with_settings(false, dir.settings());
@@ -584,14 +606,12 @@ async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
         assert_eq!(s.ui.last().unwrap()["score"]["markers"][point], 3);
         s.intent(Intent::Mark { point }, 0);
         assert_eq!(s.ui.last().unwrap()["proposal"], "");
-        assert_eq!(
-            s.ui.last().unwrap()["score"]["rows"][0]["total"],
-            size.area() as f64
-        );
+        let area = f64::from(u32::try_from(size.area()).unwrap());
+        assert_eq!(s.ui.last().unwrap()["score"]["rows"][0]["total"], area);
         s.intent(Intent::Mark { point: 0 }, 0);
         assert_eq!(
             s.ui.last().unwrap()["score"]["rows"][0]["total"],
-            (size.area() - 1) as f64
+            area - 1.0
         );
         s.intent(Intent::Reject, 0);
         s.engine_reply().await;

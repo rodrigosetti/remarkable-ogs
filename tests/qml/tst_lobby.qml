@@ -13,18 +13,26 @@ Item {
     TestCase {
         name: 'Lobby'
         when: windowShown
-        function init() { requests.clear() }
+        function init(): void { requests.clear() }
 
-        function sizeButton(selector, label) {
-            for (let i = 0; i < selector.children.length; ++i) {
-                const item = selector.children[i]
-                if (item.label === label)
-                    return item
+        function actionNamed(container: Item, label: string): Action {
+            for (let i = 0; i < container.children.length; ++i) {
+                const child = container.children[i]
+                const action = child as Action
+                if (action && action.label === label) return action
+                const match = actionNamed(child, label)
+                if (match) return match
             }
-            fail('No size button labelled ' + label)
+            return null
         }
 
-        function test_savedAccountSignIn() {
+        function sizeButton(selector: BoardSizeSelector, label: string): Action {
+            const button = actionNamed(selector, label)
+            if (!button) fail('No size button labelled ' + label)
+            return button
+        }
+
+        function test_savedAccountSignIn(): void {
             const launch = {screen:'signin',local:false,online:false,connection:'',note:'',busy:false,phone:true,saved:true}
             lobby.session = launch
             waitForRendering(lobby)
@@ -38,7 +46,7 @@ Item {
             compare(signIn.label, 'Pair with phone')
         }
 
-        function test_settingsFromMainLobbyWithSavedAccount() {
+        function test_settingsFromMainLobbyWithSavedAccount(): void {
             const launch = {screen:'signin',local:false,online:false,phone:true,saved:true,
                             savedName:'Alice',busy:false,note:'Could not sign in. '.repeat(30)}
             lobby.session = launch
@@ -57,7 +65,7 @@ Item {
             compare(requests.signalArguments[1][0], {action:'backfromsettings'})
         }
 
-        function test_offlineLevelLimitsAndRetry() {
+        function test_offlineLevelLimitsAndRetry(): void {
             const saved = {screen:'offline',local:false,online:false,connection:'Offline',note:'',busy:false,level:0,size:19}
             lobby.session = saved
             waitForRendering(lobby)
@@ -87,7 +95,7 @@ Item {
             compare(requests.signalArguments[1][0], {action:'startoffline',level:9,color:2,size:9})
         }
 
-        function test_remoteRetryPreservesSettingsAndFitsTablet() {
+        function test_remoteRetryPreservesSettingsAndFitsTablet(): void {
             const options = {opponent:'modern',rank:-19,year:1970,color:1,variety:'normal',resign:true}
             const config = {screen:'remote',local:true,online:false,connection:'Remote engine',
                             host:'192.168.100.254',port:19190,options:options,size:13,note:'',busy:false}
@@ -129,13 +137,24 @@ Item {
             mouseClick(sizeButton(selector, '19×19'))
             mouseClick(start)
             compare(requests.signalArguments[2][0].size, 19)
+
+            // Qt 6.4 does not reliably convert nested modelData arrays to typed lists.
+            for (const label of ['Classical human', 'White', 'High', 'No']) {
+                const button = actionNamed(lobby, label)
+                verify(button && button.visible, label)
+                mouseClick(button)
+                verify(button.primary, label)
+            }
+            mouseClick(start)
+            compare(requests.signalArguments[3][0].options,
+                    {opponent:'classical',rank:9,year:1970,color:2,variety:'high',resign:false})
         }
 
         readonly property var saved: ({screen:'lobby',local:false,online:true,user:'Test',connection:'Connected',
                                         note:'',busy:false,size:13,roster:{count:0,attention:0,rows:[],state:'empty',
                                         liveCount:0,page:0,pages:0,refreshing:false}})
 
-        function enterLive(count) {
+        function enterLive(count: int): void {
             lobby.session = Object.assign({}, saved, {roster:Object.assign({}, saved.roster, {liveCount:count})})
             waitForRendering(lobby)
             const live = findChild(lobby, 'playLive')
@@ -146,7 +165,7 @@ Item {
             requests.clear()
         }
 
-        function test_backToMainLobby() {
+        function test_backToMainLobby(): void {
             lobby.session = saved
             waitForRendering(lobby)
             const back = findChild(lobby, 'ogsBack')
@@ -165,9 +184,9 @@ Item {
             tryVerify(() => !findChild(lobby, 'ogsBack'))
         }
 
-        function test_browse_data() { return [{tag:'Live', live:true}, {tag:'Correspondence', live:false}] }
+        function test_browse_data(): var { return [{tag:'Live', live:true}, {tag:'Correspondence', live:false}] }
 
-        function test_browse(data) {
+        function test_browse(data: var): void {
             if (data.live)
                 enterLive(2)
             else
@@ -233,7 +252,7 @@ Item {
             compare(requests.count, 6)
         }
 
-        function test_findRated_data() {
+        function test_findRated_data(): var {
             return [
                 {tag:'9×9', size:9, initial:3, cap:30, main:5},
                 {tag:'13×13', size:13, initial:5, cap:30, main:10},
@@ -241,7 +260,7 @@ Item {
             ]
         }
 
-        function test_findRated(row) {
+        function test_findRated(row: var): void {
             enterLive(0)
             const live = Object.assign({}, saved, {screen:'live'})
             lobby.session = live

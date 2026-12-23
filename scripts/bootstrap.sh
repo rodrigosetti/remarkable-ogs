@@ -15,6 +15,6 @@ if ! bash scripts/qt.sh >/dev/null 2>&1; then
         bash scripts/qt.sh
         exit 1
     fi
-    uvx --from aqtinstall aqt install-qt mac desktop 6.9.3 clang_64 -O "$PWD/.work/qt"
+    uvx --managed-python --python 3.12 --from aqtinstall==3.3.0 aqt install-qt mac desktop 6.9.3 clang_64 -O "$PWD/.work/qt"
 fi
 bash scripts/qt.sh

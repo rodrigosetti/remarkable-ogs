@@ -1,6 +1,6 @@
 use goban_core::BoardSize;
 use serde::{Deserialize, Serialize};
-use std::{io, net::SocketAddrV4, path::PathBuf, process::Stdio, time::Duration};
+use std::{fmt::Write, io, net::SocketAddrV4, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -131,6 +131,17 @@ pub struct Gtp {
     output: BufReader<Box<dyn AsyncRead + Unpin>>,
 }
 
+fn lower_search_priority(child: &Child) {
+    if let Some(pid) = child.id() {
+        // SAFETY: This unreaped child owns its PID. setpriority takes only
+        // scalar arguments. Failure leaves GNU Go running at normal priority.
+        #[expect(unsafe_code, reason = "no std API for POSIX child priority")]
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, pid, 10);
+        }
+    }
+}
+
 impl Gtp {
     pub async fn start(level: u8, size: BoardSize) -> io::Result<Self> {
         let mut child = Command::new(executable()?)
@@ -147,11 +158,7 @@ impl Gtp {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
-        if let Some(pid) = child.id() {
-            // Best effort: favor the UI over search on a busy tablet. The
-            // unreaped child still owns its PID; setpriority takes no pointers.
-            unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, 10) };
-        }
+        lower_search_priority(&child);
         let mut gtp = Self {
             size,
             input: Box::new(child.stdin.take().unwrap()),
@@ -230,7 +237,7 @@ impl Gtp {
             }
             let profile = match options.opponent {
                 Style::Historical => {
-                    name.push_str(&format!(" · Pro {}", options.year));
+                    write!(name, " · Pro {}", options.year).unwrap();
                     format!("proyear_{}", options.year)
                 }
                 Style::Modern | Style::Classical => {
@@ -241,7 +248,7 @@ impl Gtp {
                     };
                     let suffix = if options.rank < 0 { 'k' } else { 'd' };
                     let rank = format!("{}{suffix}", options.rank.unsigned_abs());
-                    name.push_str(&format!(" · {label} {rank}"));
+                    write!(name, " · {label} {rank}").unwrap();
                     format!("{prefix}_{rank}")
                 }
                 Style::Katago => unreachable!(),

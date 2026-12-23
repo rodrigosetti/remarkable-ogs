@@ -5,7 +5,14 @@ source scripts/qt.sh
 build=.work/host
 if [[ $1 = verify ]]; then build=.work/verify; fi
 mkdir -p "$build"
-(cd "$build"; "$qmake" ../../host/host.pro "${flags[@]}"; make -j4) >"$build/build.log" 2>&1 || { tail -40 "$build/build.log"; exit 1; }
+(
+    cd "$build"
+    "$qmake" ../../host/host.pro "${flags[@]}"
+    # qmake doesn't invalidate old objects when only compiler flags change.
+    if [[ $1 = quality ]]; then make -s clean; fi
+    make -s -j4
+)
+if [[ $1 = quality ]]; then exit 0; fi
 if [[ $1 = verify ]]; then exec "$build/goban-host" verify "$2"; fi
 if [[ $1 = board-acceptance ]]; then
     export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1
