@@ -407,6 +407,90 @@ fn ack_duplicate_snapshot_and_unrelated_events_cannot_release_a_submission() {
 }
 
 #[test]
+fn auto_advance_requires_a_confirmed_correspondence_stone() {
+    let dir = std::env::temp_dir().join(format!("goban-{}", uuid::Uuid::new_v4()));
+    let settings = Settings::in_directory(dir.clone());
+    settings
+        .save_preferences(&[("auto-advance".into(), true)].into())
+        .unwrap();
+    for (point, reconnect, confirmed, next) in [
+        (None, false, true, true),
+        (Some(0), true, false, true),
+        (Some(0), true, true, true),
+        (Some(0), false, true, true),
+        (Some(0), false, true, false),
+    ] {
+        let mut s = Session::with_settings(false, Settings::in_directory(dir.clone()));
+        s.event(connected(1), 0);
+        on_connection(&mut s);
+        list(&mut s, 42, daily());
+        if next {
+            list(&mut s, 51, daily());
+        }
+        select(&mut s, 42);
+        sync(&mut s, 1, daily());
+        routed(&mut s, 1, Some(42));
+        let intent = point.map_or_else(
+            || json!({"action":"pass"}),
+            |p| json!({"action":"play","point":p}),
+        );
+        input(&mut s, intent);
+        let sent = outbound(&mut s);
+        s.event(event(1, json!([sent[2], null])), 2);
+        locked(&mut s, false);
+        if reconnect {
+            s.event(Event::Disconnected, 3);
+            s.event(connected(2), 4);
+            assert_eq!(on_connection(&mut s)[0], "game/connect");
+            locked(&mut s, true);
+            let mut d = daily();
+            if confirmed {
+                d["moves"] = json!(["aa", "bb"]);
+            }
+            sync(&mut s, 2, d);
+            if !confirmed {
+                routed(&mut s, 2, Some(42));
+                assert_eq!(status(&s)["canPlay"], true);
+                continue;
+            }
+        } else {
+            s.event(
+                event(
+                    1,
+                    json!(["game/42/move",{"move_number":1,"move":sent[1]["move"]}]),
+                ),
+                3,
+            );
+            if point.is_none() {
+                assert_eq!(status(&s)["moveNo"], 1);
+                back(&mut s, 1, 42);
+                continue;
+            }
+        }
+        if next {
+            let [
+                Request::Send {
+                    frame: disconnect, ..
+                },
+                Request::Game { id: None, .. },
+                Request::Send { frame: connect, .. },
+            ] = s.requests.as_slice()
+            else {
+                panic!("expected disconnect, route reset and next subscription");
+            };
+            assert_eq!(*disconnect, json!(["game/disconnect",{"game_id":42}]));
+            assert_eq!(
+                *connect,
+                json!(["game/connect",{"game_id":51,"chat":false},status(&s)["boardToken"]])
+            );
+        } else {
+            returned(&mut s, 1, 42);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn lost_move_reply_reconciles_at_submitted_ply_even_after_conditional_reply() {
     for moves in [
         json!([]),

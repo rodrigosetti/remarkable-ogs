@@ -693,7 +693,7 @@ fn rejected_duplicate_and_gapped_moves() {
         event(1, json!(["game/42/move",{"move_number":43,"move":[0,0]}])),
         6,
     );
-    assert!(!s.online);
+    assert!(!s.online());
     assert!(matches!(s.requests.as_slice(), [Request::Reconnect(1)]));
 }
 
@@ -929,7 +929,7 @@ fn proposal_changes_invalidate_acceptance_and_resume_resyncs() {
     s.intent(Intent::Reject, 0);
     assert_eq!(outbound(&mut s)[0], "game/removed_stones/reject");
     s.event(event(1, json!(["game/42/phase", "play"])), 0);
-    assert!(!s.online);
+    assert!(!s.online());
     s.event(connected(2), 1);
     sync(&mut s, 2, data());
     assert_eq!(s.game.as_ref().unwrap().phase, Phase::Play);
@@ -1102,7 +1102,7 @@ async fn websocket_match_to_score_and_lobby() {
         while let Some(e)=incoming.recv().await {
             s.event(e,0);
             let action=match (&s.game,step){
-                (None,0) if s.online=>{
+                (None,0) if s.online()=>{
                     live(&mut s);
                     Some(Intent::Find{rated:true,size:BoardSize::Nineteen})
                 },

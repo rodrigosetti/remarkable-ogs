@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
                             fake=end;
                             session.ui.push(json!({"kind":"metrics","elapsed":fake,"wakeups":wakes}));
                         }else if simulated && data["action"]=="connection" {
-                            session.online=data["online"]==true;session.status();
+                            session.simulate_connection(data["online"]==true);
                         }else {session.input(data,now);}
                     }
                     _=>continue
