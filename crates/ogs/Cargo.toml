@@ -5,11 +5,16 @@ edition = "2024"
 license.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 goban-core = { path = "../core" }
+goban-storage = { path = "../storage" }
+httparse = "1"
 qrcode = { version = "0.14.1", default-features = false }
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }

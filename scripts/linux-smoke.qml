@@ -10,12 +10,12 @@ Timer {
     property bool sent: false
     property bool closing: false
 
-    function awaitExit() {
+    function awaitExit(): void {
         closing = true
         interval = 500 // Let QProcess report the child exit before Qt quits.
     }
 
-    function find(item, predicate) {
+    function find(item: Item, predicate: var): Item {
         if (predicate(item)) return item
         for (let i = 0; i < item.children.length; ++i) {
             const hit = find(item.children[i], predicate)
@@ -24,22 +24,22 @@ Timer {
         return null
     }
 
-    function example() {
+    function example(): void {
         if (!sent) {
             const label = find(view, item => item.text === "Send 'Hello'")
             if (!label) return
-            const button = find(label.parent, item => item instanceof MouseArea)
+            const button = find(label.parent, item => item instanceof MouseArea) as MouseArea
             sent = true
             button.clicked(null)
             return
         }
-        const reply = find(view, item => item.text === "Backend says: Backend responds to message Hello")
+        const reply = find(view, item => item.text === "Backend says: Backend responds to message Hello") as Text
         if (!reply) return
         console.log(reply.text)
         // This upstream example does not implement close or unloading.
         for (let i = 0; i < reply.parent.data.length; ++i) {
-            const obj = reply.parent.data[i]
-            if (obj instanceof AppLoad) {
+            const obj = reply.parent.data[i] as AppLoad
+            if (obj) {
                 obj.terminate()
                 awaitExit()
                 return
@@ -47,8 +47,8 @@ Timer {
         }
     }
 
-    function goban() {
-        const app = find(view, item => item.objectName === "goban")
+    // The emulator loads the application root from a separate resource bundle.
+    function goban(app: var): void {
         if (!app) return
         if (!sent && app.screen === "play") {
             sent = true
@@ -68,7 +68,7 @@ Timer {
         } else if (view && AppLoadEmuOnly.startApp === "example") {
             example()
         } else if (view && AppLoadEmuOnly.startApp === "goban") {
-            goban()
+            goban(find(view, item => item.objectName === "goban"))
         }
     }
 }

@@ -5,74 +5,30 @@ use crate::{
     game::{Game, Phase},
     gtp::{BoardSizeRefused, EngineMove, Gtp, Remote},
     session::Intent,
+    settings::{BoardMode, Settings},
 };
 use goban_core::{Board, BoardSize};
 use serde_json::Value;
 use std::{
-    env, fs,
     future::{Future, pending},
     io,
     net::SocketAddrV4,
-    os::unix::fs::DirBuilderExt,
-    path::PathBuf,
     pin::Pin,
     time::Duration,
 };
 
-fn settings_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("GOBAN_OFFLINE_DIR") {
-        return Some(dir.into());
-    }
-    let home = if cfg!(all(target_arch = "arm", target_os = "linux")) {
-        PathBuf::from("/home/root")
+pub(super) fn pending_pass(history: &[Option<usize>]) -> bool {
+    // Every pair has already triggered scoring, even if play has since resumed.
+    let trailing_passes = history.iter().rev().take_while(|point| point.is_none());
+    trailing_passes.count() % 2 == 1
+}
+
+fn size_mode(remote: bool) -> BoardMode {
+    if remote {
+        BoardMode::Remote
     } else {
-        env::var_os("HOME")?.into()
-    };
-    Some(home.join(".goban"))
-}
-
-#[derive(Default)]
-pub struct Settings(Option<PathBuf>);
-
-impl Settings {
-    pub fn new() -> Self {
-        Self(settings_dir())
+        BoardMode::GnuGo
     }
-
-    fn read(&self, file: &str) -> Option<String> {
-        fs::read_to_string(self.0.as_ref()?.join(file)).ok()
-    }
-
-    fn save(&self, file: &str, value: impl AsRef<[u8]>) -> io::Result<()> {
-        let dir = self.0.as_ref().ok_or(io::ErrorKind::NotFound)?;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(dir)?;
-        fs::write(dir.join(file), value)
-    }
-
-    pub fn size(&self, file: &str) -> BoardSize {
-        self.read(file)
-            .and_then(|s| s.trim().parse().ok())
-            .and_then(|n| BoardSize::new(n).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn save_size(&self, file: &str, size: BoardSize) -> io::Result<()> {
-        self.save(file, size.side().to_string())
-    }
-
-    fn save_opponent(&self, opponent: Opponent) -> io::Result<()> {
-        match opponent {
-            Opponent::GnuGo(level) => self.save("gnugo-level", level.to_string()),
-            Opponent::Remote(remote) => self.save("remote.json", serde_json::to_vec(&remote)?),
-        }
-    }
-}
-
-fn size_file(remote: bool) -> &'static str {
-    if remote { "remote-size" } else { "gnugo-size" }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -125,36 +81,23 @@ pub struct Offline {
     pub game: Option<Game>,
     engine: Option<Gtp>,
     search: Option<Search>,
-    passed: bool,
 }
 
 impl Offline {
     pub fn new(remote: bool, settings: &Settings) -> Self {
         let opponent = if remote {
-            Opponent::Remote(
-                settings
-                    .read("remote.json")
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .filter(Remote::valid),
-            )
+            Opponent::Remote(settings.remote())
         } else {
-            Opponent::GnuGo(
-                settings
-                    .read("gnugo-level")
-                    .and_then(|s| s.trim().parse().ok())
-                    .filter(|&n| n <= 10)
-                    .unwrap_or(3),
-            )
+            Opponent::GnuGo(settings.gnugo_level())
         };
         Self {
             opponent,
-            size: settings.size(size_file(remote)),
+            size: settings.size(size_mode(remote)),
             recovering: false,
             operation: None,
             game: None,
             engine: None,
             search: None,
-            passed: false,
         }
     }
 
@@ -170,80 +113,82 @@ impl Offline {
         self.recovering && !self.busy()
     }
 
+    fn start(&mut self, intent: Intent) -> Result<(), String> {
+        match (self.opponent, intent) {
+            (Opponent::GnuGo(_), Intent::StartOffline { level, color, size }) => {
+                if level > 10 || !matches!(color, 1 | 2) {
+                    return Err("Choose a level from 0 to 10 and a stone color.".into());
+                }
+                self.search = Some(search(120, async move {
+                    let name = format!("GNU Go · Level {level}");
+                    let opponent = Opponent::GnuGo(level);
+                    Ok((
+                        Gtp::start(level, size).await?,
+                        Reply::Started {
+                            color,
+                            name,
+                            opponent,
+                        },
+                    ))
+                }));
+            }
+            (
+                Opponent::Remote(_),
+                Intent::StartRemote {
+                    host,
+                    port,
+                    options,
+                    size,
+                },
+            ) => {
+                let ip = host
+                    .parse()
+                    .map_err(|_| "Enter the server’s private IPv4 address.")?;
+                let port = port
+                    .try_into()
+                    .map_err(|_| "Enter a port from 1 to 65535.")?;
+                let remote = crate::gtp::Remote {
+                    address: SocketAddrV4::new(ip, port),
+                    options,
+                };
+                if !remote.valid() {
+                    return Err("Check the private IPv4 address, port and game settings.".into());
+                }
+                let color = match options.color {
+                    0 => 1 + (uuid::Uuid::new_v4().as_bytes()[0] & 1),
+                    side => side,
+                };
+                self.search = Some(search(10, async move {
+                    let (engine, name) = Gtp::connect(remote, size).await?;
+                    let opponent = Opponent::Remote(Some(remote));
+                    Ok((
+                        engine,
+                        Reply::Started {
+                            color,
+                            name,
+                            opponent,
+                        },
+                    ))
+                }));
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
     pub fn action(&mut self, intent: Intent, ui: &mut Vec<Value>) -> Result<(), String> {
-        use Intent::*;
+        use Intent::{Accept, Mark, Pass, Play, Reject, RequestUndo, Resign};
         if self.busy() {
             return Ok(());
         }
         if self.disconnected() {
-            if matches!(intent, Reconnect) {
+            if matches!(intent, Intent::Reconnect) {
                 self.reconnect();
             }
             return Ok(());
         }
         let Some(game) = self.game.as_mut() else {
-            match (self.opponent, intent) {
-                (Opponent::GnuGo(_), StartOffline { level, color, size }) => {
-                    if level > 10 || !matches!(color, 1 | 2) {
-                        return Err("Choose a level from 0 to 10 and a stone color.".into());
-                    }
-                    self.search = Some(search(120, async move {
-                        let name = format!("GNU Go · Level {level}");
-                        let opponent = Opponent::GnuGo(level);
-                        Ok((
-                            Gtp::start(level, size).await?,
-                            Reply::Started {
-                                color,
-                                name,
-                                opponent,
-                            },
-                        ))
-                    }));
-                }
-                (
-                    Opponent::Remote(_),
-                    StartRemote {
-                        host,
-                        port,
-                        options,
-                        size,
-                    },
-                ) => {
-                    let ip = host
-                        .parse()
-                        .map_err(|_| "Enter the server’s private IPv4 address.")?;
-                    let port = port
-                        .try_into()
-                        .map_err(|_| "Enter a port from 1 to 65535.")?;
-                    let remote = crate::gtp::Remote {
-                        address: SocketAddrV4::new(ip, port),
-                        options,
-                    };
-                    if !remote.valid() {
-                        return Err(
-                            "Check the private IPv4 address, port and game settings.".into()
-                        );
-                    }
-                    let color = match options.color {
-                        0 => 1 + (uuid::Uuid::new_v4().as_bytes()[0] & 1),
-                        side => side,
-                    };
-                    self.search = Some(search(10, async move {
-                        let (engine, name) = Gtp::connect(remote, size).await?;
-                        let opponent = Opponent::Remote(Some(remote));
-                        Ok((
-                            engine,
-                            Reply::Started {
-                                color,
-                                name,
-                                opponent,
-                            },
-                        ))
-                    }));
-                }
-                _ => (),
-            }
-            return Ok(());
+            return self.start(intent);
         };
         match intent {
             Play { .. } | Pass if game.my_turn() => {
@@ -252,9 +197,8 @@ impl Offline {
                 } else {
                     None
                 };
+                let score = point.is_none() && pending_pass(game.board.history());
                 game.place(point, ui)?;
-                let score = self.passed && point.is_none();
-                self.passed = point.is_none();
                 let mine = game.mine;
                 let op = if score {
                     Operation::Score
@@ -284,7 +228,6 @@ impl Offline {
             }
             Reject if game.phase == Phase::Scoring => {
                 game.resume();
-                self.passed = false;
                 if !game.my_turn() {
                     let color = game.board.turn();
                     self.run(Operation::Generate(color), None);
@@ -329,10 +272,46 @@ impl Offline {
             // A human move is already in history; a lost genmove is not.
             // Rebuild even after a partially acknowledged two-command undo.
             for (index, point) in moves.into_iter().enumerate() {
-                engine.play(1 + (index % 2) as u8, point).await?;
+                engine
+                    .play(if index.is_multiple_of(2) { 1 } else { 2 }, point)
+                    .await?;
             }
             op.run(engine).await
         }));
+    }
+
+    fn search_failed(&mut self, error: &io::Error) -> Result<&'static str, String> {
+        if !self.remote() {
+            return Err(if self.game.is_none() {
+                "Could not start GNU Go. Check the engine installation."
+            } else {
+                "GNU Go stopped responding. Start a new offline game."
+            }
+            .into());
+        }
+        if self.game.is_none() {
+            if let Some(refusal) = error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<BoardSizeRefused>())
+            {
+                return Err(refusal.to_string());
+            }
+            return Ok(match error.kind() {
+                io::ErrorKind::InvalidInput => {
+                    "These settings need KataGo with HumanSL. Start the server with make katago."
+                }
+                io::ErrorKind::Unsupported => {
+                    "This GTP engine needs play, genmove, undo and final_status_list."
+                }
+                io::ErrorKind::InvalidData => "The server did not accept the GTP game settings.",
+                _ => "Could not connect. Check the GTP server, address and port.",
+            });
+        }
+        if self.recovering {
+            return Ok("Game kept. Check the server and your connection, then reconnect.");
+        }
+        self.reconnect();
+        Ok("")
     }
 
     // Keep the future (including partially read GTP lines and its deadline)
@@ -349,41 +328,7 @@ impl Offline {
         self.search = None;
         let (engine, reply) = match result {
             Ok(response) => response,
-            Err(_) if !self.remote() => {
-                return Err(if self.game.is_none() {
-                    "Could not start GNU Go. Check the engine installation."
-                } else {
-                    "GNU Go stopped responding. Start a new offline game."
-                }
-                .into());
-            }
-            Err(error) if self.game.is_none() => {
-                if let Some(refusal) = error
-                    .get_ref()
-                    .and_then(|cause| cause.downcast_ref::<BoardSizeRefused>())
-                {
-                    return Err(refusal.to_string());
-                }
-                return Ok(match error.kind() {
-                    io::ErrorKind::InvalidInput => {
-                        "These settings need KataGo with HumanSL. Start the server with make katago."
-                    }
-                    io::ErrorKind::Unsupported => {
-                        "This GTP engine needs play, genmove, undo and final_status_list."
-                    }
-                    io::ErrorKind::InvalidData => {
-                        "The server did not accept the GTP game settings."
-                    }
-                    _ => "Could not connect. Check the GTP server, address and port.",
-                });
-            }
-            Err(_) if !self.recovering => {
-                self.reconnect();
-                return Ok("");
-            }
-            Err(_) => {
-                return Ok("Game kept. Check the server and your connection, then reconnect.");
-            }
+            Err(error) => return self.search_failed(&error),
         };
         self.recovering = false;
         let size = engine.size;
@@ -402,9 +347,14 @@ impl Offline {
                 if color == 2 {
                     self.run(Operation::Generate(1), None);
                 }
-                let save_failed = changed && settings.save_opponent(opponent).is_err();
+                let save_failed = changed
+                    && match opponent {
+                        Opponent::GnuGo(level) => settings.save_gnugo_level(level),
+                        Opponent::Remote(remote) => settings.save_remote(remote),
+                    }
+                    .is_err();
                 let size_failed = self.size != size
-                    && settings.save_size(size_file(self.remote()), size).is_err();
+                    && settings.save_size(size_mode(self.remote()), size).is_err();
                 self.size = size;
                 if save_failed || size_failed {
                     return Ok("Could not save the engine settings.");
@@ -415,6 +365,7 @@ impl Offline {
             }
             Reply::Move(EngineMove::Play(point)) => {
                 let game = self.game.as_mut().unwrap();
+                let score = point.is_none() && pending_pass(game.board.history());
                 if let Err(error) = game.place(point, ui) {
                     if !self.remote() {
                         return Err(error);
@@ -423,10 +374,9 @@ impl Offline {
                     self.recovering = true;
                     return Ok("Illegal engine move. Reconnect to restore the game.");
                 }
-                if point.is_none() && self.passed {
+                if score {
                     self.run(Operation::Score, None);
                 }
-                self.passed = point.is_none();
             }
             Reply::Undone => {
                 let remote = self.remote();
@@ -438,7 +388,6 @@ impl Offline {
                 };
                 let moves = game.board.history();
                 board.replay(&moves[..moves.len() - 2])?;
-                self.passed = board.history().last() == Some(&None);
                 game.board = board;
                 game.snapshot(ui);
             }

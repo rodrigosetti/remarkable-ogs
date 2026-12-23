@@ -1,11 +1,11 @@
 use crate::{
-    game::{FIXTURE, Game, Phase, Speed},
-    offline::Settings,
+    game::{FIXTURE, Game, Phase},
     session::{Intent, Session},
+    settings::Settings,
 };
 use futures_util::{SinkExt, StreamExt};
-use goban_core::BoardSize;
-use goban_ogs::{Event, Request};
+use goban_core::{BoardSize, Speed};
+use goban_ogs::{Event, PlayerRank, Request};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
@@ -19,7 +19,7 @@ fn connected(generation: u64) -> Event {
         generation,
         id: 7,
         username: "Player".into(),
-        rank: Default::default(),
+        rank: PlayerRank::default(),
     }
 }
 fn data() -> Value {
@@ -29,10 +29,11 @@ fn event(generation: u64, frame: Value) -> Event {
     Event::Frame { generation, frame }
 }
 fn sync(s: &mut Session, generation: u64, d: Value) {
-    s.event(event(generation, json!(["game/42/gamedata", d])), 0);
+    let frame = Value::Array(vec!["game/42/gamedata".into(), d]);
+    s.event(event(generation, frame), 0);
 }
 fn live(s: &mut Session) {
-    s.input(json!({"action":"games","page":0,"live":true}), 0);
+    s.input(json!({"action":"live"}), 0);
     assert_eq!(s.ui.last().unwrap()["screen"], "live");
 }
 
@@ -106,7 +107,7 @@ fn offline_setup_cannot_queue_sign_in_or_take_over_a_live_game() {
         );
         let status = s.ui.last().unwrap();
         assert_eq!(status["busy"], false);
-        assert!(!status["note"].as_str().unwrap().is_empty());
+        assert_ne!(status["note"].as_str().unwrap(), "");
     }
     s.intent(Intent::Lobby, 0);
     s.intent(Intent::Login, 0);
@@ -273,7 +274,7 @@ fn discovery_and_open_reject_ineligible_games() {
     for patch in [
         json!({"width": 9, "height": 13}),
         json!({"width": 11, "height": 11}),
-        json!({"width": 4294967305_u64, "height": 9}),
+        json!({"width": 4_294_967_305_u64, "height": 9}),
         json!({"bot_game":true}),
         json!({"rengo":true}),
         json!({"time_per_move":3600,"time_control":{"speed":"correspondence"}}),
@@ -521,6 +522,62 @@ fn fischer(d: &mut Value, seconds: u64) {
 }
 
 #[test]
+fn board_terms_use_starting_values_not_remaining_banks() {
+    for (speed, mut tc, label) in [
+        (
+            Speed::Live,
+            json!({"speed":"live","system":"byoyomi","main_time":0,"periods":3,"period_time":30}),
+            "0s + 3 × 30s",
+        ),
+        (
+            Speed::Live,
+            json!({"speed":"live","system":"fischer","initial_time":2400,"time_increment":10,"max_time":3600}),
+            "Fischer 40m + 10s (max 1h)",
+        ),
+        (
+            Speed::Correspondence,
+            json!({"system":"simple","per_move":86400}),
+            "1d per move",
+        ),
+        (
+            Speed::Correspondence,
+            json!({"system":"absolute","total_time":604_800}),
+            "Absolute 7d",
+        ),
+        (
+            Speed::Correspondence,
+            json!({"system":"canadian","main_time":86400,"stones_per_period":5,"period_time":3600}),
+            "Canadian 1d + 5 stones / 1h",
+        ),
+        (Speed::Correspondence, json!({"system":"none"}), "Untimed"),
+    ] {
+        if speed == Speed::Correspondence {
+            tc["speed"] = json!("correspondence");
+        }
+        let mut d = data();
+        d["time_control"] = tc;
+        for side in ["black_time", "white_time"] {
+            d["clock"][side] = json!({
+                "thinking_time":65, "periods":2, "moves_left":1, "block_time":90
+            });
+        }
+        let mut g = Game::new(&d, 7, speed, 0, 0).unwrap();
+        let terms = format!("Unrated  /  Japanese  /  {label}  /  H0  /  Komi 6.5");
+        assert_eq!(g.terms, terms);
+
+        d["clock"]["black_time"]["thinking_time"] = json!(40);
+        g.update_clock(&d["clock"], 0, 0).unwrap();
+        let expected = if label == "Untimed" {
+            "Untimed"
+        } else {
+            "00:40"
+        };
+        assert_eq!(g.clock.as_ref().unwrap().display(1, 0).text, expected);
+        assert_eq!(g.terms, terms);
+    }
+}
+
+#[test]
 fn custom_fischer_keeps_forty_minutes_and_adds_ten_seconds() {
     let mut s = Session::new(false);
     s.event(connected(1), 0);
@@ -636,7 +693,7 @@ fn rejected_duplicate_and_gapped_moves() {
         event(1, json!(["game/42/move",{"move_number":43,"move":[0,0]}])),
         6,
     );
-    assert!(!s.online);
+    assert!(!s.online());
     assert!(matches!(s.requests.as_slice(), [Request::Reconnect(1)]));
 }
 
@@ -872,7 +929,7 @@ fn proposal_changes_invalidate_acceptance_and_resume_resyncs() {
     s.intent(Intent::Reject, 0);
     assert_eq!(outbound(&mut s)[0], "game/removed_stones/reject");
     s.event(event(1, json!(["game/42/phase", "play"])), 0);
-    assert!(!s.online);
+    assert!(!s.online());
     s.event(connected(2), 1);
     sync(&mut s, 2, data());
     assert_eq!(s.game.as_ref().unwrap().phase, Phase::Play);
@@ -947,7 +1004,7 @@ fn area_scoring_includes_komi_and_handicap_compensation() {
         let game = Game::new(&d, 7, Speed::Live, 0, 0).unwrap();
         let score = json!(game.score);
         assert_eq!(score["rows"][0]["total"], 3.0);
-        assert_eq!(score["rows"][1]["total"], 1.5 + adjustment as f64);
+        assert_eq!(score["rows"][1]["total"], 1.5 + f64::from(adjustment));
     }
 }
 
@@ -1004,7 +1061,16 @@ async fn websocket_match_to_score_and_lobby() {
                         send!(["automatch/start",{"uuid":payload["uuid"],"game_id":42}]);
                     }
                     "notification/delete"=>dismissed.push(f),
-                    "game/connect"=>{assert_eq!(payload,&json!({"game_id":42,"chat":false}));let mut d=data();d["ranked"]=json!(true);d["clock"]["last_move"]=json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64);send!(["game/42/gamedata",d]);}
+                    "game/connect" => {
+                        assert_eq!(payload, &json!({"game_id":42,"chat":false}));
+                        let mut d = data();
+                        d["ranked"] = json!(true);
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap();
+                        d["clock"]["last_move"] = json!(now.as_millis());
+                        send!(["game/42/gamedata", d]);
+                    }
                     "game/move"=>{
                         assert_eq!(payload,&json!({"game_id":42,"move":".."}));send!([f[2],null]);
                         for n in [41,42] {send!(["game/42/move",{"move_number":n,"move":[-1,-1]}]);}
@@ -1036,7 +1102,7 @@ async fn websocket_match_to_score_and_lobby() {
         while let Some(e)=incoming.recv().await {
             s.event(e,0);
             let action=match (&s.game,step){
-                (None,0) if s.online=>{
+                (None,0) if s.online()=>{
                     live(&mut s);
                     Some(Intent::Find{rated:true,size:BoardSize::Nineteen})
                 },

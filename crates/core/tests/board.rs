@@ -1,5 +1,6 @@
 use goban_core::{Board, BoardSize};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const SIDES: [usize; 3] = [9, 13, 19];
 
@@ -29,7 +30,7 @@ fn reject_invalid_or_rectangular_dimensions() {
         json!(9.5),
         json!("9"),
         Value::Null,
-        json!(4294967305_u64),
+        json!(4_294_967_305_u64),
     ] {
         assert!(Board::from_data(&json!({"rules":"aga", "width":bad, "height":bad})).is_err());
     }
@@ -86,19 +87,19 @@ fn off_board_points_are_rejected_before_indexing_or_wrapping() {
             assert!(board.check(Some(p)).is_err());
             assert!(board.play(Some(p)).is_err());
             assert!(board.replay(&[Some(p)]).is_err());
-            assert!(board.group(p).is_empty());
+            assert_eq!(board.group(p), Vec::<usize>::new());
             assert!(board.count(&[0, p].into()).is_err());
         }
-        assert!(board.history().is_empty());
+        assert_eq!(board.history(), &[]);
         assert_eq!(board.play(Some(n * n - 1)).unwrap(), [(n * n - 1, 1)]);
-        let outside = char::from(b'a' + n as u8);
+        let outside = char::from(b'a' + u8::try_from(n).unwrap());
         for invalid in [
             json!([0, -1]),
             json!([-1, 0]),
             json!([n, 0]),
             json!([0, n]),
             json!({"x":n,"y":0}),
-            json!([4294967296_u64, 0]),
+            json!([4_294_967_296_u64, 0]),
             json!([0]),
             json!([0,0,0,null,{"edited":true}]),
             json!(".a"),
@@ -124,13 +125,13 @@ fn territory_excludes_dame_and_marked_empty_points_but_counts_dead_stones() {
     for n in SIDES {
         let size = BoardSize::new(n).unwrap();
         let mut board = Board::chinese(size);
-        assert_eq!(board.count(&Default::default()).unwrap().territory, [0, 0]);
+        assert_eq!(board.count(&BTreeSet::new()).unwrap().territory, [0, 0]);
         let end = n * n - 1;
         // Black surrounds the top left, White the bottom right. The rest is shared.
         board
             .replay(&[Some(1), Some(end - 1), Some(n), Some(end - n)])
             .unwrap();
-        let count = board.count(&Default::default()).unwrap();
+        let count = board.count(&BTreeSet::new()).unwrap();
         assert_eq!(count.owners.len(), n * n);
         assert_eq!(count.territory, [1, 1]);
         assert_eq!(count.stones, [2, 2]);
@@ -173,7 +174,7 @@ fn replay_initial_player_corner_capture_pass_and_occupied() {
     for n in SIDES {
         let mut data = setup(n, "aa", "ba");
         data["initial_player"] = json!("white");
-        let last = char::from(b'a' + n as u8 - 1);
+        let last = char::from(b'a' + u8::try_from(n).unwrap() - 1);
         for moves in [
             json!([[0,1,32], [-1,-1,10], {"x":n-1,"y":0}]),
             json!(format!("ab..{last}a")),
@@ -225,8 +226,8 @@ fn capture_multiple_groups_only_once() {
         let mut changes = board.play(Some(n + 1)).unwrap();
         changes.sort_unstable();
         assert_eq!(changes, [(0, 0), (1, 0), (n, 0), (n + 1, 1), (n + 2, 0)]);
-        assert!(board.group(1).is_empty());
-        assert_eq!(board.count(&Default::default()).unwrap().prisoners, [4, 0]);
+        assert_eq!(board.group(1), Vec::<usize>::new());
+        assert_eq!(board.count(&BTreeSet::new()).unwrap().prisoners, [4, 0]);
     }
 }
 
@@ -238,7 +239,7 @@ fn suicide_cannot_remove_existing_chain() {
         assert!(board.play(Some(1)).is_err());
         assert_eq!(&board.cells()[..2], &[1, 0]);
         assert_eq!(board.turn(), 1);
-        assert!(board.history().is_empty());
+        assert_eq!(board.history(), &[]);
     }
 }
 
@@ -252,7 +253,7 @@ fn simple_ko_survives_failed_moves_but_not_passes() {
         assert!(board.play(Some(1)).is_err());
         assert!(board.play(Some(0)).is_err());
         assert_eq!(board.history(), &[Some(1)]);
-        assert!(board.play(None).unwrap().is_empty());
+        assert_eq!(board.play(None).unwrap(), []);
         board.play(None).unwrap();
         assert_eq!(board.play(Some(0)).unwrap(), [(0, 2), (1, 0)]);
         assert!(board.check(Some(1)).is_err());
@@ -341,7 +342,7 @@ fn fixed_handicap_uses_ogs_layout_unless_server_supplies_stones() {
         let mut data = json!({"width":n,"height":n,"rules":"japanese","handicap":3});
         let board = Board::from_data(&data).unwrap();
         assert_eq!(board.turn(), 2);
-        assert!(board.history().is_empty());
+        assert_eq!(board.history(), &[]);
         for p in [low * n + high, high * n + low, high * n + high] {
             assert_eq!(board.cells()[p], 1);
         }
@@ -350,7 +351,16 @@ fn fixed_handicap_uses_ogs_layout_unless_server_supplies_stones() {
         for handicap in 2..=9 {
             data["handicap"] = json!(handicap);
             let fixed = Board::from_data(&data).unwrap();
-            assert_eq!(fixed.cells().iter().filter(|&&c| c == 1).count(), handicap);
+            assert!(fixed.cells().iter().all(|&stone| stone <= 1));
+            assert_eq!(
+                fixed
+                    .cells()
+                    .iter()
+                    .copied()
+                    .map(usize::from)
+                    .sum::<usize>(),
+                handicap
+            );
             assert_eq!(
                 fixed.cells()[center],
                 u8::from(matches!(handicap, 5 | 7 | 9))

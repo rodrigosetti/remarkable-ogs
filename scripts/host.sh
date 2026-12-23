@@ -5,7 +5,14 @@ source scripts/qt.sh
 build=.work/host
 if [[ $1 = verify ]]; then build=.work/verify; fi
 mkdir -p "$build"
-(cd "$build"; "$qmake" ../../host/host.pro "${flags[@]}"; make -j4) >"$build/build.log" 2>&1 || { tail -40 "$build/build.log"; exit 1; }
+(
+    cd "$build"
+    "$qmake" ../../host/host.pro "${flags[@]}"
+    # qmake doesn't invalidate old objects when only compiler flags change.
+    if [[ $1 = quality ]]; then make -s clean; fi
+    make -s -j4
+)
+if [[ $1 = quality ]]; then exit 0; fi
 if [[ $1 = verify ]]; then exec "$build/goban-host" verify "$2"; fi
 if [[ $1 = board-acceptance ]]; then
     export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1
@@ -13,7 +20,7 @@ if [[ $1 = board-acceptance ]]; then
     mkdir -p "$GOBAN_TEST_DIR"
     exec python3 -B tests/acceptance_board.py "$build/goban-host"
 fi
-if [[ $1 = acceptance || $1 = acceptance-correspondence || $1 = acceptance-beta || $1 = offline-acceptance || $1 = remote-acceptance ]]; then
+if [[ $1 = acceptance || $1 = acceptance-correspondence || $1 = acceptance-tap-to-play || $1 = acceptance-beta || $1 = offline-acceptance || $1 = remote-acceptance ]]; then
     export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1
     if [[ $1 = offline-acceptance || $1 = remote-acceptance ]]; then
         command -v gnugo >/dev/null || { echo 'GNU Go is required on PATH' >&2; exit 1; }

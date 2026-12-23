@@ -1,7 +1,7 @@
-use goban_core::Board;
+use goban_core::{Board, Rules};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::{cmp::Ordering, collections::BTreeSet};
 
 pub struct Scoring {
     pub japanese: bool,
@@ -29,14 +29,14 @@ pub struct Row {
 }
 
 impl Scoring {
-    pub fn from_game(data: &Value) -> Result<Self, String> {
-        let japanese = data["rules"] == "japanese";
+    pub fn from_game(data: &Value, rules: Rules) -> Result<Self, String> {
+        let japanese = rules == Rules::Japanese;
         let handicap = data["handicap"].as_u64().unwrap_or(0);
         let handicap = if japanese || data["score_handicap"] == false {
             0
         } else if data["aga_handicap_scoring"]
             .as_bool()
-            .unwrap_or(data["rules"] == "aga")
+            .unwrap_or(rules == Rules::Aga)
         {
             handicap.saturating_sub(1)
         } else {
@@ -58,7 +58,7 @@ impl Scoring {
         let count = board.count(removed)?;
         let sides = [&server["black"], &server["white"]];
         let official = sides.iter().all(|s| s["total"].is_number());
-        let rows = [0, 1].map(|i| {
+        let row = |i: usize| -> Result<Row, String> {
             let side = sides[i];
             let komi = side["komi"]
                 .as_f64()
@@ -73,20 +73,25 @@ impl Scoring {
             } else {
                 ("stones", count.stones[i] as u64)
             };
-            let local = (territory + added + handicap) as f64 + komi;
+            let points = territory
+                .checked_add(added)
+                .and_then(|n| n.checked_add(handicap))
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("Score out of range")?;
+            let local = f64::from(points) + komi;
             let total = side["total"].as_f64().unwrap_or(local);
             // A totals-only result can differ from the preview (e.g. seki).
-            // Never supply invented components for an authoritative total.
-            Row {
-                territory: side["territory"]
-                    .as_u64()
-                    .or((total == local).then_some(territory)),
-                added: side[key].as_u64().or((total == local).then_some(added)),
+            // Only an exact match permits filling in the local components.
+            let agrees = total.partial_cmp(&local) == Some(Ordering::Equal);
+            Ok(Row {
+                territory: side["territory"].as_u64().or(agrees.then_some(territory)),
+                added: side[key].as_u64().or(agrees.then_some(added)),
                 komi,
                 handicap,
                 total,
-            }
-        });
+            })
+        };
+        let rows = [row(0)?, row(1)?];
         let mut markers = count.owners;
         if let [Some(black), Some(white)] = sides.map(|s| s["scoring_positions"].as_str())
             && let (Ok(black), Ok(white)) = (
@@ -134,7 +139,7 @@ impl Score {
             return "Draw".into();
         }
         let winner = if margin > 0.0 { "Black" } else { "White" };
-        let unit = if margin.abs() == 1.0 {
+        let unit = if margin.abs().total_cmp(&1.0).is_eq() {
             "point"
         } else {
             "points"

@@ -8,6 +8,7 @@ mod offline;
 mod replay;
 mod score;
 mod session;
+mod settings;
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -61,7 +62,8 @@ async fn main() -> Result<()> {
     let mut wakes = 0_u64;
     let mut started = false;
     loop {
-        let elapsed = || start.elapsed().as_millis() as u64;
+        let elapsed =
+            || u64::try_from(start.elapsed().as_millis()).expect("elapsed milliseconds fit in u64");
         let delay = if simulated {
             None
         } else {
@@ -84,7 +86,7 @@ async fn main() -> Result<()> {
                             fake=end;
                             session.ui.push(json!({"kind":"metrics","elapsed":fake,"wakeups":wakes}));
                         }else if simulated && data["action"]=="connection" {
-                            session.online=data["online"]==true;session.status();
+                            session.simulate_connection(data["online"]==true);
                         }else {session.input(data,now);}
                     }
                     _=>continue
@@ -92,7 +94,7 @@ async fn main() -> Result<()> {
             }
             Some(event)=incoming.recv(),if !local=>session.event(event,elapsed()),
             ()=session.engine_reply()=>{}
-            _=timer(delay)=>{wakes+=1;session.wake(elapsed());}
+            ()=timer(delay)=>{wakes+=1;session.wake(elapsed());}
         }
         for frame in session.ui.drain(..) {
             ipc::write(&mut writer, &frame).await?;

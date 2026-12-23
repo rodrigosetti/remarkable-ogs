@@ -39,16 +39,19 @@ fn routed(s: &mut Session, generation: u64, id: Option<u64>) {
     s.requests.clear();
 }
 
-// The initial overview is still in flight, so Back must not issue another GET.
-fn returned(s: &mut Session, generation: u64, id: u64) {
+fn returned_to_route(s: &mut Session, generation: u64, id: u64) {
     assert!(
         matches!(s.requests.as_slice(), [Request::Send {generation:g, frame}, Request::Game { generation: route, id: None }]
         if *g == generation && *route == generation && frame == &json!(["game/disconnect",{"game_id":id}]))
     );
     s.requests.clear();
     assert!(s.game.is_none());
+}
+
+fn returned(s: &mut Session, generation: u64, id: u64) {
+    returned_to_route(s, generation, id);
     let state = status(s);
-    assert_eq!(state["screen"], "correspondence");
+    assert_eq!(state["screen"], "lobby");
     assert_eq!(state["user"], "Player");
     assert_eq!(state["size"], 19);
     assert!(state["boardToken"].is_null() && state["score"].is_null() && state["undo"].is_null());
@@ -254,9 +257,6 @@ fn stable_selection_and_fresh_snapshots_isolate_equal_and_different_boards() {
 #[test]
 fn invalid_removed_or_rejected_opens_never_expose_a_board() {
     let mut s = account();
-    list(&mut s, 42, daily());
-    input(&mut s, json!({"action":"open","id":42}));
-    input(&mut s, json!({"action":"games","page":0}));
     assert!(serde_json::from_value::<Intent>(json!({"action":"join","id":42})).is_err());
     input(&mut s, json!({"action":"find","rated":true,"size":9}));
     for patch in [
@@ -311,7 +311,6 @@ fn offline_back_clears_routing_during_open_or_play_without_rejoining() {
     for loaded in [false, true] {
         let mut s = account();
         list(&mut s, 42, daily());
-        input(&mut s, json!({"action":"games","page":0}));
         select(&mut s, 42);
         if loaded {
             sync(&mut s, 1, daily());
@@ -327,7 +326,7 @@ fn offline_back_clears_routing_during_open_or_play_without_rejoining() {
         assert_eq!(on_connection(&mut s), json!(["automatch/list", {}]));
         sync(&mut s, 1, daily());
         sync(&mut s, 2, daily());
-        assert_eq!(status(&s)["screen"], "correspondence");
+        assert_eq!(status(&s)["screen"], "lobby");
         assert!(s.game.is_none() && s.requests.is_empty());
     }
 }
@@ -337,7 +336,7 @@ fn resume_live_by_row_is_live_only_and_cannot_abandon_even_during_reconnect() {
     let mut s = account();
     list(&mut s, 42, data());
     list(&mut s, 51, daily());
-    input(&mut s, json!({"action":"games","page":0,"live":true}));
+    input(&mut s, json!({"action":"live"}));
     assert_eq!(status(&s)["screen"], "live");
     let row = &status(&s)["roster"]["rows"][0];
     assert_eq!(row["opponent"], "Practice");
@@ -408,6 +407,157 @@ fn ack_duplicate_snapshot_and_unrelated_events_cannot_release_a_submission() {
     assert_eq!(status(&s)["pending"], false);
     assert_eq!(status(&s)["canPlay"], true);
     back(&mut s, 1, 42);
+}
+
+fn auto_advance_game() -> (Session, u64) {
+    let dir = std::env::temp_dir().join(format!("goban-{}", uuid::Uuid::new_v4()));
+    let settings = Settings::in_directory(dir.clone());
+    settings
+        .save_preferences(&[("auto-advance".into(), true)].into())
+        .unwrap();
+    let mut s = Session::with_settings(false, settings);
+    std::fs::remove_dir_all(dir).unwrap();
+    s.event(connected(1), 0);
+    let request = roster::request(&mut s, 1);
+    assert_eq!(outbound(&mut s)[0], "automatch/list");
+    list(&mut s, 42, daily());
+    select(&mut s, 42);
+    sync(&mut s, 1, daily());
+    routed(&mut s, 1, Some(42));
+    (s, request)
+}
+
+fn submit_move(s: &mut Session, intent: Value) -> Value {
+    input(s, intent);
+    let mut sent = outbound(s);
+    s.event(event(1, json!([sent[2], null])), 2);
+    locked(s, false);
+    sent[1]["move"].take()
+}
+
+fn next_subscription(s: &mut Session, generation: u64) -> Value {
+    let Some(Request::Send { frame, .. }) = s.requests.pop() else {
+        panic!("expected next subscription");
+    };
+    returned_to_route(s, generation, 42);
+    frame
+}
+
+#[test]
+fn auto_advance_requires_a_confirmed_correspondence_stone() {
+    for (intent, next) in [
+        (json!({"action":"pass"}), true),
+        (json!({"action":"play","point":0}), true),
+        (json!({"action":"play","point":0}), false),
+    ] {
+        let (mut s, request) = auto_advance_game();
+        let games = next.then(|| roster::snapshot(51)).into_iter().collect();
+        roster::overview(&mut s, 1, request, games);
+        let pass = intent["action"] == "pass";
+        let played = submit_move(&mut s, intent);
+        s.event(
+            event(1, json!(["game/42/move",{"move_number":1,"move":played}])),
+            3,
+        );
+        if pass {
+            assert_eq!(status(&s)["moveNo"], 1);
+            assert_eq!(status(&s)["canBackToGames"], true);
+            input(&mut s, json!({"action":"backtogames"}));
+        }
+        if pass || !next {
+            roster::request(&mut s, 1);
+            returned(&mut s, 1, 42);
+        } else {
+            assert_eq!(
+                next_subscription(&mut s, 1),
+                json!(["game/connect",{"game_id":51,"chat":false},status(&s)["boardToken"]])
+            );
+        }
+    }
+}
+
+#[test]
+fn reconnect_advances_only_after_both_confirmation_and_a_fresh_overview() {
+    for (confirmed, overview_first) in [(false, false), (true, false), (true, true)] {
+        let (mut s, request) = auto_advance_game();
+        roster::overview(&mut s, 1, request, vec![roster::snapshot(51)]);
+        submit_move(&mut s, json!({"action":"play","point":0}));
+        s.event(Event::Disconnected, 3);
+        s.event(connected(2), 4);
+        let request = roster::request(&mut s, 2);
+        assert_eq!(outbound(&mut s)[0], "game/connect");
+        locked(&mut s, true);
+        // Game 51 disappeared during the disconnect.
+        let refresh = |s: &mut Session| roster::overview(s, 2, request, vec![roster::snapshot(52)]);
+        if overview_first {
+            refresh(&mut s);
+            locked(&mut s, true);
+        }
+        let mut d = daily();
+        if confirmed {
+            d["moves"] = json!(["aa", "bb"]);
+        }
+        sync(&mut s, 2, d);
+        if !confirmed {
+            routed(&mut s, 2, Some(42));
+            refresh(&mut s);
+            assert!(s.requests.is_empty());
+            assert_eq!(status(&s)["canPlay"], true);
+            continue;
+        }
+        let connect = if overview_first {
+            next_subscription(&mut s, 2)
+        } else {
+            returned(&mut s, 2, 42);
+            assert_eq!(status(&s)["roster"]["refreshing"], true);
+            refresh(&mut s);
+            outbound(&mut s)
+        };
+        assert_eq!(
+            connect,
+            json!(["game/connect",{"game_id":52,"chat":false},status(&s)["boardToken"]])
+        );
+    }
+}
+
+#[test]
+fn delayed_overview_cannot_advance_on_failure_partial_data_or_manual_navigation() {
+    use goban_ogs::{Overview, OverviewError};
+
+    for (manual, skipped, failed) in [(false, 0, true), (false, 1, false), (true, 0, false)] {
+        let (mut s, request_id) = auto_advance_game();
+        list(&mut s, 51, daily());
+        let played = submit_move(&mut s, json!({"action":"play","point":0}));
+        s.event(
+            event(1, json!(["game/42/move",{"move_number":1,"move":played}])),
+            3,
+        );
+        returned(&mut s, 1, 42);
+        if manual {
+            live(&mut s);
+        }
+        let result = if failed {
+            Err(OverviewError::Unavailable)
+        } else {
+            Ok(Overview {
+                games: vec![roster::snapshot(52)],
+                skipped,
+            })
+        };
+        s.event(
+            Event::Overview {
+                generation: 1,
+                request_id,
+                result,
+            },
+            4,
+        );
+        assert!(s.requests.is_empty());
+        assert_eq!(status(&s)["screen"], if manual { "live" } else { "lobby" });
+        if !manual {
+            assert_eq!(status(&s)["roster"]["state"], "stale");
+        }
+    }
 }
 
 #[test]

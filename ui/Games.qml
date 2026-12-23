@@ -1,3 +1,5 @@
+// Each roster page is an IPC snapshot. Row objects vary by game and availability.
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
@@ -13,8 +15,8 @@ Item {
     readonly property int span: width - 2 * margin
     readonly property int rowHeight: 173
 
-    function page(number) { action({action:'games', live:live, page:number}) }
-    function remaining(row, now) {
+    function page(number: int): void { action({action:'page', page:number}) }
+    function remaining(row: var, now: double): string {
         if (row.paused) return 'Paused'
         if (row.untimed) return 'Untimed'
         if (!row.deadlineMs) return 'Time unknown'
@@ -34,30 +36,59 @@ Item {
     onRosterChanged: now = Date.now()
 
     Action {
-        objectName: 'gamesBack'; x: games.margin; y: 48; width: session.canBackToGames ? 336 : 240
-        label: session.canBackToGames ? 'Back to games' : 'Back'
-        enabled: !session.busy || !!session.canBackToGames
-        onClicked: games.action({action:session.canBackToGames ? 'backtogames' : 'lobby'})
+        objectName: 'gamesBack'; visible: games.live
+        x: games.margin; y: 48; width: 240
+        label: 'Back'; enabled: !games.session.busy
+        onClicked: games.action({action:'lobby'})
+    }
+    Item {
+        visible: !games.live
+        x: games.margin; y: 48; width: games.span; height: 100
+        Text {
+            text: 'OGS'; width: 150; height: parent.height
+            verticalAlignment: Text.AlignVCenter; font.pixelSize: 58; font.bold: true
+        }
+        PlayerLabel {
+            x: 156; width: parent.width - x - home.width - 32; height: parent.height
+            verticalAlignment: Text.AlignVCenter; font.pixelSize: 44
+            player: games.session.user || ''; rank: games.session.userRank || ''
+        }
+        Action {
+            id: home
+            objectName: 'ogsBack'; width: 440; anchors.right: parent.right
+            label: games.session.canBackToGames ? 'Back to games' : 'Back to main lobby'
+            enabled: !games.session.busy || !!games.session.canBackToGames
+            onClicked: games.action({action:games.session.canBackToGames ? 'backtogames' : 'home'})
+        }
+    }
+    Action {
+        objectName: 'playLive'; visible: !games.live
+        x: games.margin; y: 172; width: games.span; height: 112
+        label: games.roster.liveCount ? 'Resume live game' : 'Play live'
+        primary: true; enabled: !games.session.busy
+        onClicked: games.action({action:'live'})
     }
     Text {
-        anchors.horizontalCenter: parent.horizontalCenter; y: 48; height: 100
+        x: games.live ? (parent.width - width) / 2 : games.margin
+        y: games.live ? 48 : 314; height: games.live ? 100 : 66
         verticalAlignment: Text.AlignVCenter; font.pixelSize: 58; font.bold: true
         text: games.live ? 'Play live' : 'Correspondence'
     }
     Action {
-        objectName: 'refresh'; x: parent.width - games.margin - width; y: 48; width: 240
+        objectName: 'refresh'; x: parent.width - games.margin - width; y: games.live ? 48 : 310; width: 240
         label: games.retry ? 'Retry' : 'Refresh'
         enabled: games.available && !games.roster.refreshing
         onClicked: games.action({action:'refresh'})
     }
     Text {
-        x: games.margin; y: 180; width: games.span; font.pixelSize: 40; font.bold: true
+        x: games.margin; y: games.live ? 180 : 379
+        width: games.span; font.pixelSize: 40; font.bold: true
         visible: games.roster.count > 0 || games.roster.state === 'empty'
         text: games.live ? (games.roster.count ? games.roster.count + ' to resume' : '')
                          : games.roster.attention + ' need attention   /   ' + games.roster.count + ' total'
     }
     Text {
-        objectName: 'gamesStatus'; x: games.margin; y: 236; width: games.span; height: 68
+        objectName: 'gamesStatus'; x: games.margin; y: games.live ? 236 : 426; width: games.span; height: 68
         font.pixelSize: 35; minimumPixelSize: 28; fontSizeMode: Text.Fit; textFormat: Text.PlainText
         wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
         text: {
@@ -73,13 +104,13 @@ Item {
     }
     Item {
         id: list
-        x: games.margin; y: 318; width: games.span; height: rows.length * games.rowHeight
+        x: games.margin; y: games.live ? 318 : 494; width: games.span; height: rows.length * games.rowHeight
         readonly property var rows: games.roster.rows
         property var entries: []
         property bool ready: false
 
-        // IPC replaces the page as a whole. Reuse delegates by ID across the eight slots.
-        function sync() {
+        // IPC replaces the page as a whole. Reuse delegates by ID across slots.
+        function sync(): void {
             const next = []
             for (let slot = 0; slot < rows.length; ++slot) {
                 const row = rows[slot]
@@ -141,13 +172,14 @@ Item {
                 maximumLineCount: 2
                 text: entry.row.canOpen ? games.remaining(entry.row, games.now) : (entry.row.needsOgs || 'Incomplete game') + ' · Use OGS'
             }
-            Loader {
+            Repeater {
                 id: preview
-                objectName: 'gamePreviewLoader'
-                active: !games.live && !!entry.row.preview
-                anchors.right: parent.right; y: 15; width: 144; height: width
-                sourceComponent: Canvas {
+                readonly property bool active: !games.live && !!entry.row.preview
+                model: active ? 1 : 0
+                anchors.right: parent.right; width: 144
+                Canvas {
                     objectName: 'gamePreview'
+                    x: preview.x; y: 15; width: preview.width; height: width
                     readonly property string cells: entry.row.preview || ''
                     onCellsChanged: requestPaint()
                     onPaint: {
@@ -203,7 +235,7 @@ Item {
             MouseArea {
                 id: tap
                 anchors.fill: parent
-                property var pressedId
+                property double pressedId
                 property int pressedSlot
                 onPressed: { pressedId = entry.row.id; pressedSlot = entry.slot }
                 onClicked: {
@@ -235,7 +267,7 @@ Item {
         visible: games.quickMatch; x: 144; y: 390; width: 1116; spacing: 42
         property int size: games.session.size
         // OGS Play/SPEED_OPTIONS.ts, live presets (minutes).
-        readonly property var preset: ({9: [3, 30, 5], 13: [5, 30, 10], 19: [10, 60, 20]})[size]
+        readonly property list<int> preset: ({9: [3, 30, 5], 13: [5, 30, 10], 19: [10, 60, 20]})[size]
         Text { text: 'Rated Quick Match'; font.pixelSize: 54; font.bold: true }
         BoardSizeSelector {
             objectName: 'matchBoardSize'; selected: match.size; enabled: games.available

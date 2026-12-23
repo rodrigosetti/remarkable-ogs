@@ -14,6 +14,8 @@ Play Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/asivery/
 
 [Install a package](#install-on-remarkable-2) · [Build from source](#build-for-remarkable-2) · [Board controls](#board-controls) · [Tests](#reproduce-the-checks) · [License](#license)
 
+**Settings** opens from the main lobby without signing in. **Live → Tap to play** is off by default. Changes save immediately and apply to this device, not an OGS account.
+
 ## Play offline against GNU Go
 
 On the tablet, open **AppLoad → Goban → Offline game**. No computer, account or network connection is needed. Offline games cannot affect your OGS rating.
@@ -56,7 +58,9 @@ If the tablet times out, look for `Connected:` in the terminal. If it never appe
 
 Choose **9×9**, **13×13** or **19×19** before starting an offline or remote game or searching for a rated Quick Match. Each mode remembers its own selection; previous installs without a saved size start at 19×19. A smaller grid still fills the board's width, with more space between intersections.
 
-In an online game **your clock is always below**; the board does not rotate. On your turn, press an empty intersection, drag to adjust and release to preview. **Play** submits. To clear the preview without playing, tap its intersection again, tap **Cancel**, or drag off the grid.
+In an online game **your clock is always below**; the board does not rotate. By default, on your turn, press an empty intersection, drag to adjust and release to preview. **Play** submits. To clear the preview without playing, tap its intersection again, tap **Cancel**, or drag off the grid.
+
+With **Settings → Live → Tap to play** on, lifting your finger on a legal intersection submits the move in new and resumed OGS live games. Drag to adjust before lifting, or lift off the grid to cancel. **Play** and the preview **Cancel** button are hidden. Pass and resignation still require confirmation. Correspondence, offline and remote engine games still require **Play**.
 
 For an online undo, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
 
@@ -76,9 +80,9 @@ Both flows support human one-on-one games on square **9×9**, **13×13** and **1
 
 ### Play live
 
-Tap **Play live**, then **Resume** on an ongoing live Fischer or byo-yomi game. This is also how you recover an active game after closing Goban. To play an unrated live game or use custom timing, arrange a challenge with another human on OGS, then resume it in Goban.
+Tap **Resume live game** in the OGS lobby, then **Resume** on an ongoing live Fischer or byo-yomi game. This is also how you recover an active game after closing Goban. To play an unrated live game or use custom timing, arrange a challenge with another human on OGS, then resume it in Goban.
 
-When there are no supported live games to resume, **Rated Quick Match** appears. **Only if you want a rated game**, select a board size and tap **Find rated game** to start searching immediately. Changing the size does not start a search. Tap **Cancel search** while waiting; closing Goban does not guarantee cancellation. The human Quick Match API has no unranked option. One [flexible search](https://github.com/online-go/online-go.com/blob/main/src/views/Play/QuickMatch.tsx) requests that size only, no handicap, ±3 ranks and preferably AGA (Japanese also accepted). Check the actual clock, rules, komi and **Rated** label in the game.
+When there are no supported live games to resume, tap **Play live** to open **Rated Quick Match**. **Only if you want a rated game**, select a board size and tap **Find rated game** to start searching immediately. Changing the size does not start a search. Tap **Cancel search** while waiting; closing Goban does not guarantee cancellation. The human Quick Match API has no unranked option. One [flexible search](https://github.com/online-go/online-go.com/blob/main/src/views/Play/QuickMatch.tsx) requests that size only, no handicap, ±3 ranks and preferably AGA (Japanese also accepted). Check the actual clock, rules, komi and **Rated** label in the game.
 
 | Quick Match size | Preferred live Fischer | Also accepts live byo-yomi |
 | --- | --- | --- |
@@ -94,9 +98,11 @@ Goban dismisses OGS start and end notifications for the live game you open, incl
 
 ### Correspondence
 
-Tap **Correspondence** to see current games. **Your turn** and **Needs scoring** come before **Waiting**, with the nearest known deadline first within each group. Rows show your color, board size, move number, rating and remaining time when known. A board thumbnail shows the confirmed position and dots the last stone, unless the last move was a pass. If the current position is unknown, the row stays visible without a thumbnail. Use **Previous** and **Next** to change pages. OGS updates the list as games change; tap **Refresh** to check now, or **Retry** if the list is stale or could not load. A row marked **Use OGS** can’t be opened here; the row explains why, for example a bot or team game, unsupported terms or missing details.
+Current correspondence games appear directly in the OGS lobby, along with how many need attention and the total. **Your turn** and **Needs scoring** come before **Waiting**, with the nearest known deadline first within each group. Rows show your color, board size, move number, rating and remaining time when known. A board thumbnail shows the confirmed position and dots the last stone, unless the last move was a pass. If the current position is unknown, the row stays visible without a thumbnail. If you have more than seven games, use **Previous** and **Next** to change pages. OGS updates the list as games change; tap **Refresh** to check now, or **Retry** if the list is stale or could not load. A row marked **Use OGS** can’t be opened here; the row explains why, for example a bot or team game, unsupported terms or missing details.
 
-Tap the game row on either player’s turn. When it’s your turn, preview a stone and tap **Play** to submit it. **Back to games** clears a preview and returns to the list without submitting a move, resigning or pausing. Tap a row marked **Needs scoring** to review dead groups and [accept or dispute the score](#board-controls).
+Tap the game row on either player’s turn. When it’s your turn, preview a stone and tap **Play** to submit it. **Back to games** clears a preview and returns to the same page of the OGS lobby (or the last available page if the list shrank) without submitting a move, resigning or pausing. Tap a row marked **Needs scoring** to review dead groups and [accept or dispute the score](#board-controls).
+
+**Settings → Correspondence → Auto-advance** is off by default and saves immediately for this device. After OGS confirms a stone submitted with **Play**, Goban opens the first other supported game marked **Your turn** or **Needs scoring**, in list order across all pages. If none qualifies, it returns to the OGS lobby. Previewing, going back, passing and scoring do not auto-advance. Goban stays on the board while it checks an uncertain move and if OGS rejects or cannot confirm it.
 
 Correspondence supports Fischer, byo-yomi, Canadian, absolute, simple per-move clocks and untimed games. Long clocks show days and hours, then hours and minutes, then minutes and seconds under an hour. Goban shows current pauses reported by OGS. A weekend, vacation or player pause freezes the correspondence clock but can still allow a move on your turn. Moderator, system and unknown active pauses block play; the board shows the lock reason below the turn. During stone removal the clock is frozen and the board is in scoring mode. Manage pauses and vacation on OGS, not in Goban.
 
@@ -185,14 +191,16 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 
 | Command | What it runs |
 | --- | --- |
+| `make quality` | Require clean Rust formatting and Clippy, checked release arithmetic, a warning-free host and C++ tests, QML lint, strict Python types, Ruff lint and format, and ShellCheck. Install the tools below first. |
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
 | `make test-release-eligibility test-release-draft` | Exercise eligibility, draft creation and interrupted uploads with disposable Git histories and a loopback release API. Requires Git and Python 3.11+; no GitHub credentials or external network access. |
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
+| `make acceptance-tap-to-play` | Check the device setting, gesture submission and confirmations in new and resumed live games against a loopback OGS peer. Verify correspondence, GNU Go and loopback GTP still require **Play**. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |
-| `make acceptance-correspondence` | Switch between synthetic 9×9, 13×13 and 19×19 games in one native client. Check list grouping and updates, open on either turn, preview and Back, scoring, account changes and recovery when a move might or might not have reached the server. Screenshots and `result.json`: `dist/acceptance-correspondence/`. No GNU Go or OGS account needed. |
+| `make acceptance-correspondence` | Switch between synthetic 9×9, 13×13 and 19×19 games. Check lobby pagination and list updates, scoring, account changes, move recovery, and Auto-advance settings persistence, ordering and fallback. Screenshots and `result.json`: `dist/acceptance-correspondence/`. No GNU Go or OGS account needed. |
 | `cargo test --locked -p goban-core --test clock correspondence_wakes_exactly_when_the_visible_bucket_changes` | Jump through a three-day clock in fake time. Check refresh at day, hour, minute and second display boundaries, and no further timer wake once the clock reaches zero. |
-| `make acceptance` | Run the correspondence check, then play full 9×9, 13×13 and 19×19 games between two offscreen Qt clients with GNU Go choosing both sides. Before the 19×19 resume, switch one client from offline 9×9 to remote GTP 13×13 and back to offline 9×9 without restarting. No traffic to OGS. |
+| `make acceptance` | Run the correspondence and tap-to-play checks, then play full 9×9, 13×13 and 19×19 games between two offscreen Qt clients with GNU Go choosing both sides. Before the 19×19 resume, switch one client from offline 9×9 to remote GTP 13×13 and back to offline 9×9 without restarting. No traffic to OGS. |
 | `make acceptance-beta` | Compare a finished public game on OGS beta via guest REST and WebSocket, then play the recorded moves through both clients locally. No account or remote game actions. |
 | `make screenshots` | Offscreen native host, fake time, 1404×1872 captures in `dist/screenshots/`: `midgame.png`, `byoyomi.png`, `reconnect.png`, `confirm-pass.png`, `scoring.png`. |
 | `make profile` | macOS only: same 120-second simulation, then a five-second real-time offline sample with a running clock. |
@@ -201,6 +209,22 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make linux-smoke` | Docker Linux builds the example and Goban; runs both inside AppLoad without external networking. Requires Docker with BuildKit. |
 | `make package-rm2` | Cross-build, verify the packaged UI and ARM executables, and write `goban.tar.gz` and `SHA256SUMS` under `dist/rm2/`. |
 | `make package-rm2-release` | Run the same checks and require a public `OGS_CLIENT_ID` in the environment. |
+
+### Quality checks on macOS and Ubuntu
+
+Use Rust 1.100.0 with `rustfmt` and `clippy`, uv 0.13.5 and the Qt build prerequisites above. Use the Ubuntu setup below on Linux. On macOS, from the checkout root:
+
+```sh
+export RUSTUP_TOOLCHAIN=1.100.0
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+make bootstrap
+make quality-tools
+make quality
+```
+
+`make quality-tools` syncs a Python 3.12 environment in `.work/quality` from `scripts/quality-requirements.txt`. Rerun it after tool updates. It includes Pyright 1.1.414 with Node 22.20.0, Ruff 0.14.5, ShellCheck 0.11.0 and Qt 6.9.3’s `qmllint`. The linter uses the same Qt metadata on both hosts; builds and tests still use the native Qt (6.9.3 on macOS, 6.4.2 on Ubuntu). No separate system Node or QML lint installation is required.
+
+`make quality` checks new as well as tracked sources. Run it before submitting changes. It checks all Rust targets both with and without `acceptance`, runs the overflow test under `--release` and rebuilds the C++ host and test drivers with warnings treated as errors on GCC and Clang. It does not install missing tools or contact OGS.
 
 ### Headless checks on Ubuntu 24.04 (x86-64)
 
@@ -215,7 +239,7 @@ export PATH="/usr/games:$PATH"
 mkdir -p .work
 export CARGO_HOME="$PWD/.work/cargo" RUSTUP_HOME="$PWD/.work/rustup"
 curl -fsSLo .work/rustup-init.sh https://sh.rustup.rs
-sh .work/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.100.0
+sh .work/rustup-init.sh -y --no-modify-path --profile minimal --component rustfmt,clippy --default-toolchain 1.100.0
 curl -fsSLo .work/uv-install.sh https://astral.sh/uv/0.13.5/install.sh
 UV_UNMANAGED_INSTALL="$PWD/.work/bin" sh .work/uv-install.sh
 export PATH="$CARGO_HOME/bin:$PWD/.work/bin:$PATH"
@@ -223,6 +247,8 @@ export UV_CACHE_DIR="$PWD/.work/uv-cache"
 
 unset DISPLAY WAYLAND_DISPLAY OGS_CLIENT_ID
 make bootstrap
+make quality-tools
+make quality
 make test
 make acceptance-board
 make acceptance-correspondence
@@ -233,7 +259,7 @@ make test-release-eligibility test-release-draft
 
 This exercises the native Qt host, not upstream AppLoad's Linux emulator or the tablet.
 
-The required GitHub Actions job is **Ubuntu checks** in **Checks**. It runs the four test commands above on pull requests and `main` pushes using `ubuntu-24.04`. The draft workflow reruns those checks on the exact commit behind an eligible tag before packaging. No macOS runner is needed. Full game acceptance is a separate workflow, not a release gate.
+The required GitHub Actions job is **Ubuntu checks** in **Checks**. It runs `make quality` and the four test commands above on pull requests and `main` pushes using `ubuntu-24.04`. The draft workflow reruns those checks on the exact commit behind an eligible tag before packaging. No macOS runner is needed. Full game acceptance is a separate workflow, not a release gate.
 
 ### Manual release procedure (maintainers)
 

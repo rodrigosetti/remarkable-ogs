@@ -1,8 +1,10 @@
+pragma Strict
 import QtQuick
 
 Column {
     id: pairing
-    required property var details
+    required property string modules
+    required property string callback
     signal cancel()
     width: 1116; spacing: 32
     Text { text: 'Pair with your phone'; font.pixelSize: 72; font.bold: true }
@@ -15,7 +17,7 @@ Column {
         id: qr
         anchors.horizontalCenter: parent.horizontalCenter
         width: 790; height: width
-        readonly property string modules: pairing.details ? pairing.details.modules : ''
+        readonly property string modules: pairing.modules
         onModulesChanged: requestPaint()
         onPaint: {
             const ctx = getContext('2d')
@@ -38,7 +40,7 @@ Column {
     }
     Text {
         width: parent.width; font.pixelSize: 48; font.bold: true; fontSizeMode: Text.Fit
-        textFormat: Text.PlainText; text: pairing.details ? pairing.details.callback : ''
+        textFormat: Text.PlainText; text: pairing.callback
     }
     Text { text: 'Valid for 5 minutes. Keep this code private.'; font.pixelSize: 34 }
     Action { width: parent.width; label: 'Cancel pairing'; onClicked: pairing.cancel() }

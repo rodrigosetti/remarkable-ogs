@@ -1,12 +1,13 @@
 //! Account discovery is independent of the one subscribed board. Keep only
 //! list fields and compact confirmed thumbnails, never histories or raw events.
-use crate::game::{Game, Phase, Speed};
-use goban_core::{BoardSize, Clock};
+use crate::game::{Game, Phase};
+use goban_core::{BoardSize, Clock, ClockSystem, GameTerms, Rules, Speed, score_accepted};
 use goban_ogs::{ActiveGame, Overview, OverviewError, Player, PlayerRank};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-const PAGE_SIZE: usize = 8;
+const CORRESPONDENCE_PAGE_SIZE: usize = 7;
+const LIVE_PAGE_SIZE: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Roster {
@@ -14,15 +15,35 @@ pub(super) struct Roster {
     pending: Option<Fetch>,
     stale: bool,
     failed: bool,
-    page: usize,
-    pub destination: Option<Speed>,
+    correspondence_page: usize,
+    live_page: usize,
+    pub show_live: bool,
 }
 
 struct Fetch {
     id: u64,
     // Absence of a touched ID is a tombstone, even for a previously unseen game.
-    touched: BTreeSet<u64>,
-    positions: BTreeSet<u64>,
+    touched: BTreeMap<u64, Changes>,
+}
+
+// Only values actually sent since the GET began can supersede its metadata.
+// The displayed row also contains values inherited from before the request.
+#[derive(Default)]
+struct Changes {
+    position: bool,
+    terms: GameTerms,
+    accepted: [Option<bool>; 2],
+}
+
+impl Changes {
+    fn record(&mut self, row: &Row) {
+        let mut terms = row.terms;
+        terms.fill(self.terms);
+        self.terms = terms;
+        for (accepted, side) in self.accepted.iter_mut().zip(&row.players) {
+            *accepted = side.accepted.or(*accepted);
+        }
+    }
 }
 
 impl Roster {
@@ -41,8 +62,7 @@ impl Roster {
         }
         self.pending = Some(Fetch {
             id,
-            touched: BTreeSet::new(),
-            positions: BTreeSet::new(),
+            touched: BTreeMap::new(),
         });
         self.failed = false;
         true
@@ -65,7 +85,7 @@ impl Roster {
         let mut keep = fetch.touched;
         for game in overview.games {
             let id = game.id;
-            if !keep.insert(id) {
+            if let Some(changes) = keep.get(&id) {
                 // Socket state wins, but a sparse GameListEntry still needs the
                 // snapshot's terms, player details and explicit clock speed.
                 if let Some(current) = self.rows.get_mut(&id) {
@@ -74,7 +94,7 @@ impl Roster {
                         continue;
                     }
                     let mut snapshot = Row::overview(game, server);
-                    if !fetch.positions.contains(&id) {
+                    if !changes.position {
                         // A metadata-only patch doesn't establish which position
                         // is current if the snapshot disagrees with the row.
                         current.preview = if current.position_conflicts(&snapshot)
@@ -85,54 +105,56 @@ impl Roster {
                             snapshot.preview.take()
                         };
                     }
+                    current.terms = changes.terms;
+                    for (side, accepted) in current.players.iter_mut().zip(changes.accepted) {
+                        side.accepted = accepted;
+                    }
                     current.fill(snapshot);
                 }
             } else if game.phase == "finished" {
                 self.rows.remove(&id);
             } else {
-                self.replace(id, Row::overview(game, server));
+                keep.insert(id, Changes::default());
+                self.replace_snapshot(id, Row::overview(game, server));
             }
         }
         if self.stale {
             for (id, row) in &mut self.rows {
-                if !keep.contains(id) {
+                if !keep.contains_key(id) {
                     row.preview = None;
                 }
             }
         } else {
-            self.rows.retain(|id, _| keep.contains(id));
+            self.rows.retain(|id, _| keep.contains_key(id));
         }
         true
     }
 
-    fn touch(&mut self, id: u64) {
-        if let Some(fetch) = &mut self.pending {
-            fetch.touched.insert(id);
+    fn replace_snapshot(&mut self, id: u64, mut row: Row) {
+        // Snapshots replace game terms and scoring evidence, but can omit
+        // a rank learned from the account stream for the same player.
+        let previous = self.rows.entry(id).or_default();
+        for (side, old) in row.players.iter_mut().zip(&previous.players) {
+            if side.id.is_some() && side.id == old.id {
+                side.rank = side.rank.or(old.rank);
+            }
         }
-    }
-
-    fn touch_position(&mut self, id: u64) {
-        if let Some(fetch) = &mut self.pending {
-            fetch.touched.insert(id);
-            fetch.positions.insert(id);
-        }
+        *previous = row;
     }
 
     pub fn invalidate_position(&mut self, id: u64) {
-        self.touch_position(id);
+        if let Some(fetch) = &mut self.pending {
+            fetch.touched.entry(id).or_default().position = true;
+        }
         if let Some(row) = self.rows.get_mut(&id) {
             row.preview = None;
         }
     }
 
-    fn replace(&mut self, id: u64, mut row: Row) {
-        let old = self.rows.entry(id).or_default();
-        row.fill(std::mem::take(old));
-        *old = row;
-    }
-
     pub fn finish(&mut self, id: u64) {
-        self.touch(id);
+        if let Some(fetch) = &mut self.pending {
+            fetch.touched.insert(id, Changes::default());
+        }
         self.rows.remove(&id);
     }
 
@@ -140,20 +162,31 @@ impl Roster {
         let Some(id) = data["id"].as_u64().filter(|&id| id != 0) else {
             return;
         };
-        if data["phase"] == "finished" {
+        if data["phase"] == "finished" || data["json"]["phase"] == "finished" {
             self.finish(id);
-        } else {
-            self.touch(id);
-            let mut row = Row::wire(data);
-            if let Some(old) = self.rows.get_mut(&id) {
-                if row.position_conflicts(old) || row.unverifiable_turn(old) {
-                    self.touch_position(id);
-                } else {
-                    row.preview = old.preview.take();
-                }
-            }
-            self.replace(id, row);
+            return;
         }
+        let mut row = Row::wire(data);
+        let old = self.rows.entry(id);
+        let existing = matches!(old, std::collections::btree_map::Entry::Occupied(_));
+        let old = old.or_default();
+        let position_changed =
+            existing && (row.position_conflicts(old) || row.unverifiable_turn(old));
+        if !position_changed {
+            row.preview = old.preview.take();
+        }
+        if let Some(fetch) = &mut self.pending {
+            let changes = fetch.touched.entry(id).or_default();
+            changes.position |= position_changed;
+            if row.different_round(old) {
+                // Even if play returns to scoring at the same ply, agreement
+                // from the earlier round cannot be recovered from this GET.
+                changes.accepted = [Some(false); 2];
+            }
+            changes.record(&row);
+        }
+        row.fill(std::mem::take(old));
+        *old = row;
     }
 
     pub fn rejected(&mut self, id: u64, data: &Value, user: u64) {
@@ -175,8 +208,12 @@ impl Roster {
         {
             self.finish(id);
         } else if self.rows.contains_key(&id) || row.players.iter().any(|p| p.id == Some(user)) {
-            self.touch_position(id);
-            self.replace(id, row);
+            if let Some(fetch) = &mut self.pending {
+                let changes = fetch.touched.entry(id).or_default();
+                changes.position = true;
+                changes.record(&row);
+            }
+            self.replace_snapshot(id, row);
         }
     }
 
@@ -233,20 +270,61 @@ impl Roster {
                 None
             };
         }
-        if confirmed || clock_ahead {
-            self.touch_position(id);
-        } else {
-            self.touch(id);
+        if let Some(fetch) = &mut self.pending {
+            let changes = fetch.touched.entry(id).or_default();
+            changes.position |= confirmed || clock_ahead;
+            changes.record(row);
         }
     }
 
-    pub fn select(&mut self, page: usize, destination: Option<Speed>) {
-        self.page = page;
-        self.destination = destination;
+    pub fn enter_live(&mut self) {
+        self.show_live = true;
+        self.live_page = 0;
+    }
+
+    fn page(&mut self) -> &mut usize {
+        if self.show_live {
+            &mut self.live_page
+        } else {
+            &mut self.correspondence_page
+        }
+    }
+
+    pub fn set_page(&mut self, page: usize) {
+        *self.page() = page;
     }
 
     pub fn selection(&self, id: u64, user: u64) -> Option<Selection> {
-        self.rows.get(&id)?.selection(user, self.destination?)
+        let speed = if self.show_live {
+            Speed::Live
+        } else {
+            Speed::Correspondence
+        };
+        self.rows.get(&id)?.selection(user, speed)
+    }
+
+    pub(super) fn refreshing(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn next_attention(&self, user: u64, current: u64) -> Option<(u64, Selection)> {
+        if self.stale || self.failed || self.refreshing() {
+            return None;
+        }
+
+        self.rows
+            .iter()
+            .filter_map(|(&id, row)| {
+                if id == current || !row.correspondence() {
+                    return None;
+                }
+                let mine = row.players.iter().position(|p| p.id == Some(user));
+                let action = row.action(user, mine)?;
+                let selection = row.selection(user, Speed::Correspondence)?;
+                Some((row.lobby_key(id, Some(action)), selection))
+            })
+            .min_by_key(|(key, _)| *key)
+            .map(|((_, _, id), selection)| (id, selection))
     }
 
     pub fn has_live(&self, user: u64) -> bool {
@@ -257,10 +335,19 @@ impl Roster {
 
     // Only lobby status carries rows. Bound even worst-case escaped names well
     // below a Linux SEQPACKET record; paging never starts another HTTP request.
-    pub fn lobby(&self, user: u64, status: &mut Value) {
-        let show_live = self.destination == Some(Speed::Live);
+    pub fn lobby(&mut self, user: u64, status: &mut Value) {
+        let show_live = self.show_live;
+        let page_size = if show_live {
+            LIVE_PAGE_SIZE
+        } else {
+            CORRESPONDENCE_PAGE_SIZE
+        };
+        let remembered_page = if show_live {
+            &mut self.live_page
+        } else {
+            &mut self.correspondence_page
+        };
         let mut visible = Vec::new();
-        let mut correspondence_count = 0;
         let mut attention = 0;
         let mut live_count = 0;
         for (&id, row) in &self.rows {
@@ -268,34 +355,31 @@ impl Roster {
             if mine.is_none() && row.players.iter().all(|p| p.id.is_some()) {
                 continue;
             }
-            let action = row.action(user, mine);
-            let key = (action.is_none(), row.expiration().unwrap_or(i64::MAX), id);
-            let reason = row.unsupported();
             let live = !row.correspondence();
             if live {
                 if row.selection(user, Speed::Live).is_none() {
                     continue;
                 }
                 live_count += 1;
-            } else {
-                correspondence_count += 1;
             }
             if live == show_live {
+                let action = row.action(user, mine);
                 attention += usize::from(action.is_some());
-                visible.push((key, row, mine, action, reason));
+                visible.push((row.lobby_key(id, action), row, mine, action));
             }
         }
         visible.sort_unstable_by_key(|e| e.0);
         let count = visible.len();
-        let pages = count.div_ceil(PAGE_SIZE);
-        let page = self.page.min(pages.saturating_sub(1));
-        let rows = visible.into_iter().skip(page * PAGE_SIZE).take(PAGE_SIZE)
-            .map(|((_, _, id), row, mine, action, reason)| json!({
-                "id":id, "canOpen":self.destination.is_some_and(|speed| row.selection(user,speed).is_some()),
+        let pages = count.div_ceil(page_size);
+        *remembered_page = (*remembered_page).min(pages.saturating_sub(1));
+        let page = *remembered_page;
+        let rows = visible.into_iter().skip(page * page_size).take(page_size)
+            .map(|((_, _, id), row, mine, action)| json!({
+                "id":id, "canOpen":show_live || row.selection(user, Speed::Correspondence).is_some(),
                 "mine":mine.map(|i| i+1), "opponent":mine.and_then(|i| row.players[1-i].name.as_deref()),
                 "opponentRank":mine.and_then(|i| row.players[1-i].rank.label()),
                 "width":row.width, "height":row.height, "ranked":row.ranked, "private":row.private,
-                "moveNo":row.moves, "phase":row.phase, "action":action, "needsOgs":reason,
+                "moveNo":row.moves, "phase":row.phase, "action":action, "needsOgs":row.unsupported(),
                 "paused":row.paused, "untimed":row.untimed(), "deadlineMs":row.expiration(),
                 "preview":if show_live { None } else { row.preview.as_deref() },
             })).collect::<Vec<_>>();
@@ -311,8 +395,7 @@ impl Roster {
             "ready"
         };
         status["roster"] = json!({"state":state, "refreshing":self.pending.is_some(),
-            "count":count, "attention":attention, "liveCount":live_count,
-            "correspondenceCount":correspondence_count, "live":show_live, "page":page, "pages":pages});
+            "count":count, "attention":attention, "liveCount":live_count, "page":page, "pages":pages});
         status["roster"]["rows"] = Value::Array(rows);
     }
 }
@@ -325,8 +408,8 @@ pub(super) struct Selection {
     players: [u64; 2],
     size: BoardSize,
     ranked: Option<bool>,
-    rules: Option<&'static str>,
-    system: Option<&'static str>,
+    rules: Option<Rules>,
+    system: Option<ClockSystem>,
 }
 
 impl Selection {
@@ -334,7 +417,7 @@ impl Selection {
         self.players == game.ids
             && self.size == game.board.size()
             && self.ranked.is_none_or(|rated| data["ranked"] == rated)
-            && self.rules.is_none_or(|rules| data["rules"] == rules)
+            && self.rules.is_none_or(|rules| game.board.rules() == rules)
             && self
                 .system
                 .is_none_or(|system| game.system() == Some(system))
@@ -371,10 +454,7 @@ struct Row {
     private: Option<bool>,
     team: Option<bool>,
     bot: Option<bool>,
-    rules: Option<&'static str>,
-    speed: Option<&'static str>,
-    system: Option<&'static str>,
-    per_move: Option<f64>,
+    terms: GameTerms,
     phase: Option<&'static str>,
     moves: Option<u64>,
     preview: Option<String>,
@@ -391,15 +471,6 @@ fn phase(value: &str) -> &'static str {
     }
 }
 
-fn rules(name: &str) -> &'static str {
-    match name {
-        "japanese" => "japanese",
-        "chinese" => "chinese",
-        "aga" => "aga",
-        _ => "unsupported",
-    }
-}
-
 fn deadline(clock: &Clock, server: i64, now: u64) -> Option<i64> {
     if clock.turn() == 0 || !clock.pause_reasons().is_empty() {
         return None;
@@ -408,35 +479,51 @@ fn deadline(clock: &Clock, server: i64, now: u64) -> Option<i64> {
     Some(server.saturating_add_unsigned(total))
 }
 
+fn timestamp(value: f64) -> i64 {
+    // 2^63, the first positive integer outside i64's range.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if value >= LIMIT {
+        return i64::MAX;
+    }
+    if value <= -LIMIT {
+        return i64::MIN;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Finite JSON timestamps are range-checked and truncated to whole wire units; std has no TryFrom<f64> for i64"
+    )]
+    let whole = value.trunc() as i64;
+    whole
+}
+
 fn expiration(value: &Value) -> Option<i64> {
     let t = value.as_f64().filter(|&v| v > 0.)?;
     // GameListEntry can use Unix seconds, whereas goban clocks use ms.
-    Some(if (1e9..1e10).contains(&t) {
+    Some(timestamp(if (1e9..1e10).contains(&t) {
         (t * 1000.).round()
     } else {
         t
-    } as i64)
+    }))
 }
 
 impl Row {
     fn overview(game: ActiveGame, server: i64) -> Self {
-        let mut data = json!({"paused_since":game.paused_since.map(|t| t as i64)});
+        let mut data = json!({"paused_since":game.paused_since.map(timestamp)});
         data["clock"] = game.clock;
         data["time_control"] = game.time_control;
         data["pause_control"] = game.pause_control;
-        let mut row = Self::wire(&data);
+        let mut row = Self::clock_fields(&data);
         row.players = [game.black.into(), game.white.into()];
         row.width = Some(game.width.into());
         row.height = Some(game.height.into());
         row.phase = Some(phase(&game.phase));
-        row.rules = game.rules.as_deref().map(rules);
+        row.terms = game.terms;
         row.ranked = game.ranked;
         row.private = game.private;
         row.team = game.rengo;
         row.bot = game.bot_game;
         row.moves = game.move_number.map(u64::from);
         row.preview = game.preview;
-        row.per_move = game.time_per_move;
         // Banks are anchored at last_move. Project there to keep the absolute
         // deadline stable even before the first pong corrects device time.
         let anchor = data["clock"]["last_move"].as_i64().unwrap_or(server);
@@ -453,12 +540,16 @@ impl Row {
     }
 
     fn wire(data: &Value) -> Self {
-        let tc = data["json"]
-            .get("time_control")
-            .unwrap_or(&data["time_control"]);
-        let clock = &data["clock"];
+        let nested = &data["json"];
+        let tc = nested.get("time_control").unwrap_or(&data["time_control"]);
+        let removed = nested["removed"]
+            .as_str()
+            .or_else(|| data["removed"].as_str());
         let players = ["black", "white"].map(|color| {
-            let p = data.get(color).unwrap_or(&data["players"][color]);
+            let state = nested["players"]
+                .get(color)
+                .unwrap_or(&data["players"][color]);
+            let p = data.get(color).unwrap_or(state);
             Side {
                 id: p["id"].as_u64(),
                 name: p["username"]
@@ -466,11 +557,16 @@ impl Row {
                     .filter(|s| s.len() <= 256)
                     .map(str::to_owned),
                 rank: PlayerRank::from_player(p),
-                bot: p["bot"].as_bool(),
-                accepted: p["accepted_stones"]
-                    .as_str()
-                    .map(|s| s == data["removed"].as_str().unwrap_or_default())
-                    .or_else(|| p["accepted"].as_bool()),
+                bot: state["bot"].as_bool().or_else(|| p["bot"].as_bool()),
+                accepted: score_accepted(
+                    state["accepted_stones"]
+                        .as_str()
+                        .or_else(|| p["accepted_stones"].as_str()),
+                    removed,
+                    state["accepted"]
+                        .as_bool()
+                        .or_else(|| p["accepted"].as_bool()),
+                ),
             }
         });
         Self {
@@ -481,30 +577,26 @@ impl Row {
             private: data["private"].as_bool(),
             team: data["rengo"].as_bool(),
             bot: data["bot_game"].as_bool(),
-            rules: data["rules"].as_str().map(rules),
-            speed: tc["speed"]
+            terms: GameTerms::discovery(
+                nested["rules"].as_str().or_else(|| data["rules"].as_str()),
+                tc,
+                nested["speed"].as_str().or_else(|| data["speed"].as_str()),
+                data["time_per_move"].as_f64(),
+            ),
+            phase: nested["phase"]
                 .as_str()
-                .or_else(|| data["speed"].as_str())
-                .map(|s| match s {
-                    "live" => "live",
-                    "correspondence" => "correspondence",
-                    _ => "unsupported",
-                }),
-            system: tc["system"].as_str().map(|s| match s {
-                "none" => "none",
-                "byoyomi" => "byoyomi",
-                "fischer" => "fischer",
-                "simple" => "simple",
-                "absolute" => "absolute",
-                "canadian" => "canadian",
-                _ => "unsupported",
-            }),
-            per_move: data["time_per_move"].as_f64(),
-            phase: data["phase"].as_str().map(phase),
+                .or_else(|| data["phase"].as_str())
+                .map(phase),
             moves: data["move_number"]
                 .as_u64()
                 .or_else(|| data["moves"].as_array().map(|m| m.len() as u64)),
-            preview: None,
+            ..Self::clock_fields(data)
+        }
+    }
+
+    fn clock_fields(data: &Value) -> Self {
+        let clock = &data["clock"];
+        Self {
             turn: data["player_to_move"]
                 .as_u64()
                 .or_else(|| clock["current_player"].as_u64())
@@ -520,6 +612,7 @@ impl Row {
                 }),
             deadline: expiration(&data["clock_expiration"])
                 .or_else(|| expiration(&clock["expiration"])),
+            ..Self::default()
         }
     }
 
@@ -530,12 +623,11 @@ impl Row {
         fn differs<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
             a.zip(b).is_some_and(|(a, b)| a != b)
         }
-        differs(self.phase, other.phase)
-            || differs(self.moves, other.moves)
+        self.different_round(other)
             || differs(self.turn, other.turn)
             || differs(self.width, other.width)
             || differs(self.height, other.height)
-            || differs(self.rules, other.rules)
+            || differs(self.terms.rules, other.terms.rules)
             || differs(self.players[0].id, other.players[0].id)
             || differs(self.players[1].id, other.players[1].id)
     }
@@ -545,13 +637,17 @@ impl Row {
         self.turn.is_some() && self.moves.is_none() && other.turn.is_none()
     }
 
+    fn different_round(&self, old: &Self) -> bool {
+        self.phase.zip(old.phase).is_some_and(|(a, b)| a != b)
+            || self.moves.zip(old.moves).is_some_and(|(a, b)| a != b)
+    }
+
     // Fill missing fields only. A new move/phase must never inherit the old
     // turn's deadline or an agreement from a previous scoring round.
     fn fill(&mut self, old: Self) {
-        let phase_changed = self.phase.zip(old.phase).is_some_and(|(a, b)| a != b);
-        let moved = self.moves.zip(old.moves).is_some_and(|(a, b)| a != b);
+        let same_round = !self.different_round(&old);
         let switched = self.turn.zip(old.turn).is_some_and(|(a, b)| a != b);
-        if !phase_changed && !moved {
+        if same_round {
             self.turn = self.turn.or(old.turn);
             if !switched && self.paused != Some(true) && old.paused != Some(true) {
                 self.deadline = self.deadline.or(old.deadline);
@@ -565,7 +661,7 @@ impl Row {
             side.name = side.name.take().or(prev.name);
             side.rank = side.rank.or(prev.rank);
             side.bot = side.bot.or(prev.bot);
-            if !phase_changed && !moved {
+            if same_round {
                 side.accepted = side.accepted.or(prev.accepted);
             }
         }
@@ -575,10 +671,7 @@ impl Row {
         self.private = self.private.or(old.private);
         self.team = self.team.or(old.team);
         self.bot = self.bot.or(old.bot);
-        self.rules = self.rules.or(old.rules);
-        self.speed = self.speed.or(old.speed);
-        self.system = self.system.or(old.system);
-        self.per_move = self.per_move.or(old.per_move);
+        self.terms.fill(old.terms);
         self.phase = self.phase.or(old.phase);
         self.moves = self.moves.or(old.moves);
         self.paused = self.paused.or(old.paused);
@@ -589,8 +682,7 @@ impl Row {
         if players.contains(&0)
             || !players.contains(&user)
             || self.unsupported().is_some()
-            || (self.speed.is_none() && self.per_move.is_none())
-            || self.correspondence() != (speed == Speed::Correspondence)
+            || self.terms.speed() != Some(speed)
         {
             return None;
         }
@@ -599,20 +691,18 @@ impl Row {
             players,
             size: self.size()?,
             ranked: self.ranked,
-            rules: self.rules,
-            system: self.system,
+            rules: self.terms.rules,
+            system: self.terms.system,
         })
     }
 
     fn correspondence(&self) -> bool {
-        match self.speed {
-            Some(speed) => speed == "correspondence",
-            None => self.per_move.is_some_and(|t| t == 0. || t > 3600.),
-        }
+        self.terms.speed() == Some(Speed::Correspondence)
     }
 
     fn untimed(&self) -> bool {
-        self.system == Some("none") || (self.system.is_none() && self.per_move == Some(0.))
+        self.terms.system == Some(ClockSystem::Untimed)
+            || (self.terms.system.is_none() && self.terms.time_per_move == Some(0.))
     }
 
     fn expiration(&self) -> Option<i64> {
@@ -637,23 +727,26 @@ impl Row {
         if self.size().is_none() {
             return Some("Unsupported board size");
         }
-        if self.rules == Some("unsupported") {
+        if self.terms.rules == Some(Rules::Unsupported) {
             return Some("Unsupported rules");
         }
         if !matches!(self.phase, None | Some("play" | "stone removal")) {
             return Some("Unsupported phase");
         }
-        if self.correspondence() {
-            if self.system == Some("unsupported") {
-                return Some("Unsupported clock");
-            }
-        } else if !matches!(self.speed, None | Some("live"))
-            || (self.speed.is_none() && self.per_move.is_some_and(|t| t < 10.))
-            || !matches!(self.system, None | Some("byoyomi" | "fischer"))
+        if let (Some(speed), Some(system)) = (self.terms.speed(), self.terms.system)
+            && !system.supports(speed)
         {
-            return Some("Unsupported live clock");
+            return Some(if speed == Speed::Correspondence {
+                "Unsupported clock"
+            } else {
+                "Unsupported live clock"
+            });
         }
         None
+    }
+
+    fn lobby_key(&self, id: u64, action: Option<&str>) -> (bool, i64, u64) {
+        (action.is_none(), self.expiration().unwrap_or(i64::MAX), id)
     }
 
     fn action(&self, user: u64, mine: Option<usize>) -> Option<&'static str> {

@@ -1,9 +1,13 @@
+pragma Strict
 pragma ComponentBehavior: Bound
 import QtQuick
 
 Column {
     id: setup
-    required property var session
+    required property bool busy
+    required property string note
+    property alias address: host.text
+    property alias portText: port.text
     signal action(var intent)
     property string opponent
     property int rank
@@ -21,18 +25,6 @@ Column {
             return 'Enter a port from 1 to 65535. The default is 19190.'
         return ''
     }
-    Component.onCompleted: {
-        host.text = session.host
-        port.text = String(session.port)
-        const saved = session.options
-        opponent = saved.opponent
-        rank = saved.rank
-        year = saved.year
-        side = saved.color
-        variety = saved.variety
-        resign = saved.resign
-        size = session.size
-    }
     spacing: 18
 
     Row {
@@ -46,7 +38,7 @@ Column {
     BoardSizeSelector {
         objectName: 'remoteBoardSize'
         selected: setup.size
-        enabled: !setup.session.busy
+        enabled: !setup.busy
         onChoose: size => setup.size = size
     }
 
@@ -64,7 +56,7 @@ Column {
         }
     }
     Row {
-        spacing: 24; enabled: !setup.session.busy
+        spacing: 24; enabled: !setup.busy
         Column {
             spacing: 10
             Heading { text: 'Private IPv4 address' }
@@ -86,21 +78,21 @@ Column {
     }
     Rectangle { width: parent.width; height: 3; color: 'black' }
     Heading { text: 'Opponent' }
+    component Opponent: Action {
+        required property string profile
+        width: 546; height: 108
+        primary: setup.opponent === profile
+        onClicked: setup.opponent = profile
+    }
     Grid {
-        columns: 2; columnSpacing: 24; rowSpacing: 16; enabled: !setup.session.busy
-        Repeater {
-            model: [['katago', 'KataGo'], ['modern', 'Modern human'],
-                    ['classical', 'Classical human'], ['historical', 'Historical pro']]
-            Action {
-                required property var modelData
-                width: 546; height: 108; label: modelData[1]
-                primary: setup.opponent === modelData[0]
-                onClicked: setup.opponent = modelData[0]
-            }
-        }
+        columns: 2; columnSpacing: 24; rowSpacing: 16; enabled: !setup.busy
+        Opponent { profile: 'katago'; label: 'KataGo' }
+        Opponent { profile: 'modern'; label: 'Modern human' }
+        Opponent { profile: 'classical'; label: 'Classical human' }
+        Opponent { profile: 'historical'; label: 'Historical pro' }
     }
     Item {
-        width: parent.width; height: 108; enabled: !setup.session.busy
+        width: parent.width; height: 108; enabled: !setup.busy
         Text {
             anchors.verticalCenter: parent.verticalCenter; visible: setup.opponent === 'katago'
             text: 'KataGo chooses moves without imitating a human.'; font.pixelSize: 35
@@ -139,32 +131,35 @@ Column {
     component Choices: Row {
         id: choices
         required property string title
-        required property var items
-        required property var selected
-        signal choose(var value)
-        spacing: 24; enabled: !setup.session.busy
+        required property list<string> labels
+        required property int selected
+        signal choose(int index)
+        spacing: 24; enabled: !setup.busy
         Heading { text: choices.title; width: 332; anchors.verticalCenter: parent.verticalCenter }
         Repeater {
-            model: choices.items
+            model: choices.labels
             Action {
-                required property var modelData
-                width: (784 / choices.items.length) - 24; height: 108
-                label: modelData[1]; primary: modelData[0] === choices.selected
-                onClicked: choices.choose(modelData[0])
+                required property int index
+                required property string modelData
+                width: (784 / choices.labels.length) - 24; height: 108
+                label: modelData; primary: index === choices.selected
+                onClicked: choices.choose(index)
             }
         }
     }
     Choices {
-        title: 'Your color'; items: [[1, 'Black'], [2, 'White'], [0, 'Random']]
-        selected: setup.side; onChoose: value => setup.side = value
+        title: 'Your color'; labels: ['Black', 'White', 'Random']
+        readonly property list<int> colors: [1, 2, 0]
+        selected: colors.indexOf(setup.side); onChoose: index => setup.side = colors[index]
     }
     Choices {
-        title: 'Move variety'; items: [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']]
-        selected: setup.variety; onChoose: value => setup.variety = value
+        title: 'Move variety'; labels: ['Low', 'Normal', 'High']
+        readonly property list<string> levels: ['low', 'normal', 'high']
+        selected: levels.indexOf(setup.variety); onChoose: index => setup.variety = levels[index]
     }
     Choices {
-        title: 'Bot can resign'; items: [[true, 'Yes'], [false, 'No']]
-        selected: setup.resign; onChoose: value => setup.resign = value
+        title: 'Bot can resign'; labels: ['Yes', 'No']
+        selected: setup.resign ? 0 : 1; onChoose: index => setup.resign = index === 0
     }
     Text { text: 'KataGo searches up to 5 s per move and thinks on your turn.'; font.pixelSize: 34 }
     Row {
@@ -175,8 +170,8 @@ Column {
         }
         Action {
             objectName: 'startRemote'; width: 728; height: 130; primary: true
-            label: setup.session.busy ? 'Connecting…' : 'Start game'
-            enabled: !setup.session.busy && !setup.inputHint
+            label: setup.busy ? 'Connecting…' : 'Start game'
+            enabled: !setup.busy && !setup.inputHint
             onClicked: setup.action({action:'startremote', host:host.text, port:Number(port.text), size:setup.size,
                                      options:{opponent:setup.opponent, rank:setup.rank, year:setup.year,
                                               color:setup.side, variety:setup.variety, resign:setup.resign}})
@@ -185,6 +180,6 @@ Column {
     Text {
         objectName: 'remoteError'; width: parent.width; font.pixelSize: 36
         textFormat: Text.PlainText; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
-        text: setup.inputHint || setup.session.note
+        text: setup.inputHint || setup.note
     }
 }

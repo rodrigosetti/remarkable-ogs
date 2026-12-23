@@ -1,5 +1,7 @@
 use crate::score::{Score, Scoring};
-use goban_core::{Board, BoardSize, Clock, Display, PauseReason, duration};
+use goban_core::{
+    Board, BoardSize, Clock, ClockSystem, Display, PauseReason, Rules, Speed, score_accepted,
+};
 use goban_ogs::PlayerRank;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -13,30 +15,31 @@ pub enum Phase {
     Finished,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Speed {
-    Live,
-    Correspondence,
-}
-
-impl Speed {
-    fn parse(tc: &Value) -> Result<Self, String> {
-        match tc["speed"].as_str() {
-            Some("live") if matches!(tc["system"].as_str(), Some("fischer" | "byoyomi")) => {
-                Ok(Self::Live)
-            }
-            Some("live") => Err("Choose live byo-yomi or Fischer".into()),
-            Some("correspondence") => Ok(Self::Correspondence),
-            _ => Err("Unsupported game speed".into()),
-        }
-    }
-}
-
 fn check_clock_players(wire: &Value, ids: [u64; 2]) -> Result<(), String> {
     if !wire.is_null() && (wire["black_player_id"] != ids[0] || wire["white_player_id"] != ids[1]) {
         return Err("Clock players do not match this game".into());
     }
     Ok(())
+}
+
+// Unlike discovery, a subscribed board must supply explicit clock terms.
+fn validated_speed(tc: &Value, expected: Speed) -> Result<Speed, String> {
+    let speed = Speed::from(tc["speed"].as_str().ok_or("Unsupported game speed")?);
+    if speed == Speed::Unsupported {
+        return Err("Unsupported game speed".into());
+    }
+    let system = ClockSystem::from(tc["system"].as_str().ok_or("Missing clock system")?);
+    if speed == Speed::Live && !system.supports(speed) {
+        return Err("Choose live byo-yomi or Fischer".into());
+    }
+    if speed != expected {
+        return Err("Game speed does not match the selected mode".into());
+    }
+    Ok(speed)
+}
+
+fn last_point(point: Option<usize>) -> i32 {
+    point.map_or(-1, |p| i32::try_from(p).expect("board point fits in i32"))
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -63,7 +66,6 @@ pub struct Game {
     pub ids: [u64; 2],
     pub undo: Option<UndoRequest>,
     loaded_moves: usize,
-    tc: Value,
     last_stamp: Option<i64>,
     shown: [Option<Display>; 2],
 }
@@ -101,29 +103,27 @@ impl Game {
             ids: [0; 2],
             undo: None,
             loaded_moves: usize::from(mine == 2),
-            tc: Value::Null,
             last_stamp: None,
             shown: [None, None],
         }
     }
 
-    pub fn system(&self) -> Option<&str> {
-        self.tc["system"].as_str()
+    pub fn system(&self) -> Option<ClockSystem> {
+        self.clock.as_ref().map(Clock::system)
     }
 
     // A blocking reason takes precedence over any number of ordinary pauses.
     pub fn pause(&self) -> Option<(&'static str, bool)> {
-        use PauseReason::*;
         let mut ordinary = None;
         for reason in self.clock.as_ref()?.pause_reasons() {
             ordinary = Some(match reason {
-                Weekend => "Weekend",
-                Vacation(_) => "Vacation",
-                Player(_) => "Player",
-                Moderator(_) => return Some(("Moderator", true)),
-                Server | System => return Some(("System", true)),
-                StoneRemoval => return Some(("Stone removal", true)),
-                Unknown => return Some(("Unknown", true)),
+                PauseReason::Weekend => "Weekend",
+                PauseReason::Vacation(_) => "Vacation",
+                PauseReason::Player(_) => "Player",
+                PauseReason::Moderator(_) => return Some(("Moderator", true)),
+                PauseReason::Server | PauseReason::System => return Some(("System", true)),
+                PauseReason::StoneRemoval => return Some(("Stone removal", true)),
+                PauseReason::Unknown => return Some(("Unknown", true)),
             });
         }
         ordinary.map(|label| (label, self.speed != Some(Speed::Correspondence)))
@@ -151,22 +151,20 @@ impl Game {
         server: i64,
         now: u64,
     ) -> Result<Self, String> {
-        let tc = &data["time_control"];
-        let speed = Speed::parse(tc)?;
-        if speed != expected {
-            return Err("Game speed does not match the selected mode".into());
-        }
+        let speed = validated_speed(&data["time_control"], expected)?;
         let board = Board::from_data(data)?;
         let players = &data["players"];
         let ids = ["black", "white"].map(|k| players[k]["id"].as_u64().unwrap_or(0));
         if ids.contains(&0) || ids[0] == ids[1] {
             return Err("Expected two distinct players".into());
         }
-        let mine = ids
-            .iter()
-            .position(|&id| id == user)
-            .ok_or("You are not a player in this game")? as u8
-            + 1;
+        let mine = if ids[0] == user {
+            1
+        } else if ids[1] == user {
+            2
+        } else {
+            return Err("You are not a player in this game".into());
+        };
         if ["black", "white"]
             .iter()
             .any(|&k| players[k]["bot"] == true)
@@ -184,39 +182,18 @@ impl Game {
         let wire = &data["clock"];
         check_clock_players(wire, ids)?;
         let clock = Clock::from_game(data, server, now)?;
-        let rules = match data["rules"].as_str() {
-            Some("aga") => "AGA",
-            Some("chinese") => "Chinese",
-            _ => "Japanese",
-        };
-        let term = |key: &str| duration(tc[key].as_u64().expect("validated clock duration"));
-        let timing = match tc["system"].as_str() {
-            Some("fischer") => format!(
-                "Fischer {} + {} (max {})",
-                term("initial_time"),
-                term("time_increment"),
-                term("max_time")
-            ),
-            Some("byoyomi") => format!(
-                "{} + {} × {}",
-                term("main_time"),
-                tc["periods"],
-                term("period_time")
-            ),
-            Some("simple") => format!("{} per move", term("per_move")),
-            Some("absolute") => format!("Absolute {}", term("total_time")),
-            Some("canadian") => format!(
-                "Canadian {} + {} stones / {}",
-                term("main_time"),
-                tc["stones_per_period"],
-                term("period_time")
-            ),
-            Some("none") => "Untimed".into(),
-            _ => return Err("Unsupported clock".into()),
+        let scoring = Scoring::from_game(data, board.rules())?;
+        let rules = match board.rules() {
+            Rules::Aga => "AGA",
+            Rules::Chinese => "Chinese",
+            Rules::Japanese => "Japanese",
+            Rules::Unsupported => unreachable!("validated board"),
         };
         let terms = format!(
-            "{rating}  /  {rules}  /  {timing}  /  H{}  /  Komi {}",
-            data["handicap"], data["komi"]
+            "{rating}  /  {rules}  /  {}  /  H{}  /  Komi {}",
+            clock.terms(),
+            data["handicap"],
+            data["komi"]
         );
         let phase = match data["phase"].as_str() {
             Some("play") => Phase::Play,
@@ -224,10 +201,16 @@ impl Game {
             Some("finished") => Phase::Finished,
             _ => return Err("Unsupported game phase".into()),
         };
-        let proposal = data["removed"].as_str().unwrap_or_default().to_owned();
+        let proposal = data["removed"].as_str();
+        let accepted = ["black", "white"].map(|k| {
+            score_accepted(
+                players[k]["accepted_stones"].as_str(),
+                proposal,
+                players[k]["accepted"].as_bool(),
+            ) == Some(true)
+        });
+        let proposal = proposal.unwrap_or_default().to_owned();
         let removed = board.size().decode_points(&proposal)?;
-        let accepted =
-            ["black", "white"].map(|k| players[k]["accepted_stones"].as_str() == Some(&proposal));
         let mut game = Self {
             loaded_moves: board.history().len(),
             undo: None,
@@ -239,7 +222,6 @@ impl Game {
             result: String::new(),
             phase,
             ids,
-            tc: tc.clone(),
             speed: Some(speed),
             clock: Some(clock),
             last_stamp: wire["last_move"].as_i64(),
@@ -247,7 +229,7 @@ impl Game {
             accepted,
             proposal,
             removed,
-            scoring: Scoring::from_game(data)?,
+            scoring,
             score: None,
         };
         game.set_undo(
@@ -292,15 +274,15 @@ impl Game {
         let count = if count.is_null() {
             1
         } else {
-            count.as_u64().unwrap_or(0)
+            count
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0)
         };
-        if count == 0 || count > n as u64 {
+        if count == 0 || count > n {
             return false;
         }
-        self.undo = Some(UndoRequest {
-            mine,
-            count: count as usize,
-        });
+        self.undo = Some(UndoRequest { mine, count });
         true
     }
 
@@ -361,7 +343,7 @@ impl Game {
             "kind": "board",
             "size": self.board.size().side(),
             "cells": self.board.cells(),
-            "last": self.board.history().last().copied().flatten().map_or(-1, |p| p as i32)
+            "last": last_point(self.board.history().last().copied().flatten())
         }));
     }
 
@@ -400,7 +382,7 @@ impl Game {
                 self.begin_scoring()?;
             }
         }
-        self.proposal = s.to_owned();
+        s.clone_into(&mut self.proposal);
         Ok(())
     }
 
@@ -422,7 +404,7 @@ impl Game {
         if data["phase"] == "finished" {
             if let Some(s) = data["removed"].as_str().or_else(|| data["stones"].as_str()) {
                 self.removed = self.board.size().decode_points(s)?;
-                self.proposal = s.to_owned();
+                s.clone_into(&mut self.proposal);
             }
             self.finish(data)?;
         } else if let Some(s) = data["stones"].as_str()
@@ -443,7 +425,10 @@ impl Game {
             return Ok(());
         }
         check_clock_players(wire, self.ids)?;
-        self.clock = Some(Clock::from_wire(wire, &self.tc, server, now)?);
+        self.clock
+            .as_mut()
+            .ok_or("Missing game clock")?
+            .refresh(wire, server, now)?;
         self.last_stamp = stamp.or(self.last_stamp);
         Ok(())
     }
@@ -481,7 +466,8 @@ impl Game {
         now: u64,
         ui: &mut Vec<Value>,
     ) -> Result<bool, String> {
-        let n = data["move_number"].as_u64().ok_or("Missing move number")? as usize;
+        let n = usize::try_from(data["move_number"].as_u64().ok_or("Missing move number")?)
+            .map_err(|_| "Out-of-order move")?;
         let point = self.board.size().unpack(&data["move"])?;
         if n > 0 && self.board.history().get(n - 1) == Some(&point) {
             return Ok(false);
@@ -499,7 +485,7 @@ impl Game {
     pub fn place(&mut self, point: Option<usize>, ui: &mut Vec<Value>) -> Result<(), String> {
         let changes = self.board.play(point)?;
         self.undo = None;
-        ui.push(json!({"kind":"delta","changes":changes,"last":point.map_or(-1,|p|p as i32)}));
+        ui.push(json!({"kind":"delta","changes":changes,"last":last_point(point)}));
         Ok(())
     }
 

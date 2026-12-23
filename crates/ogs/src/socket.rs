@@ -70,7 +70,7 @@ async fn next(socket: &mut Socket) -> Result<Option<Value>, Failure> {
         match frame[0].as_str() {
             // Never expose JWT updates to the rest of the app. On reconnect
             // we request a fresh JWT rather than caching this push.
-            Some("user/jwt") => continue,
+            Some("user/jwt") => {}
             Some("HUP") => return Err(Failure::Network),
             _ => return Ok(Some(frame)),
         }
@@ -191,11 +191,11 @@ impl Connection {
         let mut pending = Fuse::terminated();
         loop {
             tokio::select! {
-                _ = tx.closed() => return Ok(SocketExit::Logout),
+                () = tx.closed() => return Ok(SocketExit::Logout),
                 event = &mut pending, if !pending.is_terminated() => {
                     tx.send(event).await.map_err(|_| Failure::Network)?;
                 }
-                _ = sleep_until(heartbeat.deadline(game.is_some())) => {
+                () = sleep_until(heartbeat.deadline(game.is_some())) => {
                     let now = Stamp::now();
                     heartbeat.check(now)?;
                     send(&mut socket, ("net/ping", heartbeat.ping(now))).await?;
@@ -261,6 +261,11 @@ impl Connection {
 
 /// Drive one test socket. Overview fixtures use a separate loopback port,
 /// never the OAuth client, environment proxies, redirects or a supplied URL.
+///
+/// # Errors
+///
+/// Returns an error if authentication fails, the socket or heartbeat fails,
+/// or an event cannot be delivered to the receiver.
 pub async fn serve(
     socket: Socket,
     jwt: &str,

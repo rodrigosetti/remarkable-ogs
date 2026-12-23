@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -eu
+# Supplied by Ubuntu, not present on macOS.
+# shellcheck source=/dev/null
 source /etc/os-release
 if [[ $ID != ubuntu || $VERSION_ID != 24.04 || $(dpkg --print-architecture) != amd64 ]]; then
     echo 'This setup requires Ubuntu 24.04 (amd64)' >&2

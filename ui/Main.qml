@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import net.asivery.AppLoad 1.0
 
@@ -7,20 +8,23 @@ Rectangle {
     width: 1404; height: 1872
     signal close()
     property bool stopped: false
-    function unloading() {
+    function unloading(): void {
         if (!stopped) { stopped = true; endpoint.terminate() }
     }
-    function send(intent) {
+    function play(point: int): void { send({action:'play',point:point}) }
+    // AppLoad exchanges JSON. Keep intents, status and clock snapshots as JS
+    // objects, including the optional fields specific to each action or screen.
+    function send(intent: var): void {
         if (stopped) return
         if (session.boardToken) intent.boardToken = session.boardToken
         endpoint.sendMessage(1, JSON.stringify(intent))
     }
     property var session: ({ screen:'signin', busy:true, online:false, connection:'Starting', user:'', note:'',
                            mine:1, black:'', white:'', terms:'', result:'', moveNo:0, turn:1, accepted:false, local:false })
-    property string screen: session.screen
-    property bool inGame: ['play','scoring','result'].includes(screen)
+    readonly property string screen: session.screen
+    readonly property bool inGame: ['play','scoring','result'].includes(screen)
     readonly property bool recovering: !!session.remote && !!session.disconnected && (screen === 'play' || screen === 'scoring')
-    property var confirming: null
+    property string confirming: ''
     readonly property var undo: screen === 'play' ? session.undo : null
     property var black: ({text:'--:--',periods:0,overtime:false})
     property var white: ({text:'--:--',periods:0,overtime:false})
@@ -30,20 +34,20 @@ Rectangle {
     readonly property int preview: board.preview
     property int simulated: 0
     property int wakeups: 0
-    function receive(msg) {
+    function receive(msg: var): void {
         switch (msg.kind) {
         case 'status':
             if (session.boardToken && msg.boardToken !== session.boardToken) {
-                board.preview = -1
-                confirming = null
+                confirming = ''
                 if (!msg.boardToken) {
                     black = {text:'--:--', periods:0, overtime:false}
                     white = {text:'--:--', periods:0, overtime:false}
                 }
             }
             if (msg.screen !== screen || !msg.canAct || msg.undo || msg.disconnected ||
-                    (confirming && confirming.action === 'pass' && (!msg.canPlay || msg.handicapLeft)))
-                confirming = null
+                    (confirming === 'pass' && (!msg.canPlay || msg.handicapLeft)))
+                confirming = ''
+            if (msg.proposal !== session.proposal) board.clearPreview()
             board.showScore(msg.score)
             session = msg; break
         case 'board': board.sync(msg.cells, msg.last, msg.size); break
@@ -58,6 +62,17 @@ Rectangle {
     }
     // Setting the ID registers the endpoint and can immediately deliver the first snapshot.
     Component.onCompleted: endpoint.applicationID = 'goban'
+    component GameClock: PlayerClock {
+        x: 48
+        player: side === 1 ? root.session.black : root.session.white
+        rank: (side === 1 ? root.session.blackRank : root.session.whiteRank) || ''
+        clock: side === 1 ? root.black : root.white
+        hideClock: !!root.session.untimed && !!root.session.local
+        system: root.session.clockSystem || ''
+        score: root.session.score
+        turn: root.session.turn === side && root.screen === 'play'
+        uncertain: !!root.session.clockUncertain && root.screen !== 'result'
+    }
     Item {
         id: surface
         width: 1404; height: 1872; anchors.centerIn: parent
@@ -68,7 +83,7 @@ Rectangle {
             Rectangle { width: 1404; height: back.visible ? 84 : 64; color: 'black' }
             Action {
                 id: back; objectName: 'backToGames'
-                visible: !!session.correspondence; enabled: !!session.canBackToGames
+                visible: !!root.session.correspondence; enabled: !!root.session.canBackToGames
                 x: 1044; y: 4; width: 352; height: 76; label: 'Back to games'
                 onClicked: root.send({action:'backtogames'})
             }
@@ -79,42 +94,33 @@ Rectangle {
                 font.pixelSize: lockStatus.visible && !back.visible ? 26 : 32
                 fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
                 font.bold: true; color: 'white'; textFormat: Text.PlainText; elide: Text.ElideRight
-                text: session.connection + '   /   ' + (screen === 'scoring' ? 'SCORING' : screen === 'result' ? 'RESULT' :
-                      (session.turn === session.mine ? 'YOUR TURN' : 'THEIR TURN')) +
-                      (screen === 'play' && session.opponentPassed ? '   /   OPPONENT PASSED' : '') +
-                      (session.pause && !lockStatus.visible ? '   /   Paused: ' + session.pause : '') + '   /   ' +
-                      (session.handicapLeft ? 'Handicap stones left: ' + session.handicapLeft :
-                       session.moveNo === 1 ? '1 move' : session.moveNo + ' moves') +
-                      (session.score && !session.local && !session.score.official ? '   /   ESTIMATED COUNT' : '')
+                text: root.session.connection + '   /   ' + (root.screen === 'scoring' ? 'SCORING' : root.screen === 'result' ? 'RESULT' :
+                      (root.session.turn === root.session.mine ? 'YOUR TURN' : 'THEIR TURN')) +
+                      (root.screen === 'play' && root.session.opponentPassed ? '   /   OPPONENT PASSED' : '') +
+                      (root.session.pause && !lockStatus.visible ? '   /   Paused: ' + root.session.pause : '') + '   /   ' +
+                      (root.session.handicapLeft ? 'Handicap stones left: ' + root.session.handicapLeft :
+                       root.session.moveNo === 1 ? '1 move' : root.session.moveNo + ' moves') +
+                      (root.session.score && !root.session.local && !root.session.score.official ? '   /   ESTIMATED COUNT' : '')
             }
             Text {
                 id: lockStatus
-                visible: screen === 'play' && !!session.playLocked
+                visible: root.screen === 'play' && !!root.session.playLocked
                 x: gameHeader.x; y: gameHeader.height / 2; height: gameHeader.height / 2
                 verticalAlignment: Text.AlignVCenter
                 font.pixelSize: 26; font.bold: true; color: 'white'; textFormat: Text.PlainText
-                text: visible ? 'PLAY LOCKED   /   Paused: ' + session.pause : ''
+                text: visible ? 'PLAY LOCKED   /   Paused: ' + root.session.pause : ''
             }
-            PlayerClock {
-                id: topClock; x: 48; y: back.visible ? 81 : 66
-                side: 3 - session.mine; player: side === 1 ? session.black : session.white
-                rank: (side === 1 ? session.blackRank : session.whiteRank) || ''
-                clock: side === 1 ? root.black : root.white
-                hideClock: !!session.untimed && !!session.local
-                system: session.clockSystem || ''
-                score: session.score
-                turn: session.turn === side && screen === 'play'; uncertain: !!session.clockUncertain && screen !== 'result'
-            }
+            GameClock { id: topClock; y: back.visible ? 81 : 66; side: 3 - root.session.mine }
             Text {
                 x: 48; y: back.visible ? 193 : 183; width: 1308; height: back.visible ? 40 : 48
                 font.pixelSize: 33; fontSizeMode: Text.Fit; minimumPixelSize: 23
                 textFormat: Text.PlainText; elide: Text.ElideRight
                 text: {
                     if (recovery.leaving) return 'Leave this game? You won’t be able to resume it.'
-                    if (session.note) return session.note
-                    if (root.recovering) return session.busy ? 'Reconnecting to the engine…' : 'Check the server and your connection, then reconnect.'
-                    if (session.score && screen === 'result') return 'Solid squares: Black   /   Outlined squares: White   /   ×: Dead stone'
-                    if (!root.undo) return session.terms
+                    if (root.session.note) return root.session.note
+                    if (root.recovering) return root.session.busy ? 'Reconnecting to the engine…' : 'Check the server and your connection, then reconnect.'
+                    if (root.session.score && root.screen === 'result') return 'Solid squares: Black   /   Outlined squares: White   /   ×: Dead stone'
+                    if (!root.undo) return root.session.terms
                     const moves = root.undo.count === 1 ? '1 move' : root.undo.count + ' moves'
                     return (root.undo.mine ? 'You asked to undo ' : 'Opponent asks to undo ') +
                            moves + '. This does not pause the clock.'
@@ -122,24 +128,18 @@ Rectangle {
             }
             Board {
                 id: board; objectName: 'board'; y: 234
-                side: session.mine; playable: !!session.canPlay && !root.confirming && !root.recovering
-                scoring: screen === 'scoring' && !!session.canAct && !root.recovering
+                side: root.session.mine; playable: !!root.session.canPlay && !root.confirming && !root.recovering
+                scoring: root.screen === 'scoring' && !!root.session.canAct && !root.recovering
+                tapToPlay: !!root.session.tapToPlay
+                boardToken: root.session.boardToken || 0
+                onPlay: point => root.play(point)
                 onMark: point => root.send({action:'mark',point:point})
             }
-            PlayerClock {
-                id: bottomClock; x: 48; y: 1638
-                side: session.mine; player: side === 1 ? session.black : session.white
-                rank: (side === 1 ? session.blackRank : session.whiteRank) || ''
-                clock: side === 1 ? root.black : root.white
-                hideClock: !!session.untimed && !!session.local
-                system: session.clockSystem || ''
-                score: session.score
-                turn: session.turn === side && screen === 'play'; uncertain: !!session.clockUncertain && screen !== 'result'
-            }
+            GameClock { id: bottomClock; y: 1638; side: root.session.mine }
             Row {
                 id: recovery
                 property bool leaving: false
-                x: 48; y: 1752; spacing: 24; visible: root.recovering; enabled: !session.busy
+                x: 48; y: 1752; spacing: 24; visible: root.recovering; enabled: !root.session.busy
                 onVisibleChanged: leaving = false
                 onEnabledChanged: leaving = false
                 Action {
@@ -152,60 +152,61 @@ Rectangle {
                 }
             }
             Action {
-                x: 48; y: 1752; width: 1308; visible: !!session.syncFailed
-                enabled: session.online && !session.busy; label: 'Reconnect'
+                x: 48; y: 1752; width: 1308; visible: !!root.session.syncFailed
+                enabled: root.session.online && !root.session.busy; label: 'Reconnect'
                 onClicked: root.send({action:'reconnect'})
             }
             Row {
                 x: 48; y: 1752; spacing: 24
-                visible: screen === 'play' && !root.confirming && !root.undo && !root.recovering && !session.syncFailed
-                Action { width: 264; label: 'Resign'; enabled: !!session.canAct; onClicked: root.confirming = {action:'resign', confirmed:true} }
-                Action { label: 'Pass'; enabled: board.playable && !session.handicapLeft && board.preview < 0; onClicked: root.confirming = {action:'pass'} }
+                visible: root.screen === 'play' && !root.confirming && !root.undo && !root.recovering && !root.session.syncFailed
+                Action { width: 264; label: 'Resign'; enabled: !!root.session.canAct; onClicked: root.confirming = 'resign' }
+                Action { label: 'Pass'; enabled: board.playable && !root.session.handicapLeft && !board.hasPreview; onClicked: root.confirming = 'pass' }
                 Action {
-                    width: 344; visible: board.preview < 0
-                    label: session.local ? 'Undo' : 'Request undo'; enabled: !!session.canUndo
-                    onClicked: root.send({action:'requestundo', number:session.moveNo})
+                    width: 344; visible: !board.hasPreview
+                    label: root.session.local ? 'Undo' : 'Request undo'; enabled: !!root.session.canUndo
+                    onClicked: root.send({action:'requestundo', number:root.session.moveNo})
                 }
-                Action { width: 344; label: 'Cancel'; visible: board.preview >= 0; onClicked: board.preview = -1 }
+                Action { width: 344; label: 'Cancel'; visible: board.hasPreview; onClicked: board.clearPreview() }
                 Action {
-                    width: 324; label: 'Play'; primary: true; enabled: board.playable && board.preview >= 0
-                    onClicked: { root.send({action:'play',point:board.preview}); board.preview = -1 }
+                    width: 324; label: 'Play'; primary: true; visible: !board.tapToPlay
+                    enabled: board.playable && board.hasPreview
+                    onClicked: { root.play(board.preview); board.clearPreview() }
                 }
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: !!root.undo && !root.recovering && !session.syncFailed
-                enabled: !!session.canAct
+                x: 48; y: 1752; spacing: 24; visible: !!root.undo && !root.recovering && !root.session.syncFailed
+                enabled: !!root.session.canAct
                 Action {
                     width: 642; label: 'Accept undo'; visible: !!root.undo && !root.undo.mine
-                    onClicked: root.send({action:'acceptundo', number:session.moveNo, count:root.undo.count})
+                    onClicked: root.send({action:'acceptundo', number:root.session.moveNo, count:root.undo.count})
                 }
                 Action {
                     width: root.undo && root.undo.mine ? 1308 : 642
                     label: root.undo && root.undo.mine ? 'Withdraw request' : 'Decline undo'
-                    onClicked: root.send({action:'cancelundo', number:session.moveNo, mine:root.undo.mine})
+                    onClicked: root.send({action:'cancelundo', number:root.session.moveNo, mine:root.undo.mine})
                 }
             }
             Row {
                 x: 48; y: 1752; spacing: 24; visible: !!root.confirming
-                Action { width: 642; label: 'Keep playing'; onClicked: root.confirming = null }
+                Action { width: 642; label: 'Keep playing'; onClicked: root.confirming = '' }
                 Action {
                     width: 642; primary: true
-                    label: root.confirming && root.confirming.action === 'pass' ? 'Confirm pass' : 'Confirm resignation'
+                    label: root.confirming === 'pass' ? 'Confirm pass' : 'Confirm resignation'
                     onClicked: {
-                        const intent = root.confirming
-                        root.confirming = null
-                        root.send(intent)
+                        const action = root.confirming
+                        root.confirming = ''
+                        root.send(action === 'resign' ? {action:'resign', confirmed:true} : {action:'pass'})
                     }
                 }
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: screen === 'scoring' && !root.recovering && !session.syncFailed
-                Action { width: 642; label: 'Reject & resume'; enabled: !!session.canAct; onClicked: root.send({action:'reject'}) }
-                Action { width: 642; label: session.accepted ? 'Accepted' : 'Accept score'; primary: true; enabled: !!session.canAct && !session.accepted; onClicked: root.send({action:'accept', proposal:session.proposal}) }
+                x: 48; y: 1752; spacing: 24; visible: root.screen === 'scoring' && !root.recovering && !root.session.syncFailed
+                Action { width: 642; label: 'Reject & resume'; enabled: !!root.session.canAct; onClicked: root.send({action:'reject'}) }
+                Action { width: 642; label: root.session.accepted ? 'Accepted' : 'Accept score'; primary: true; enabled: !!root.session.canAct && !root.session.accepted; onClicked: root.send({action:'accept', proposal:root.session.proposal}) }
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: screen === 'result'
-                Text { width: back.visible ? 1308 : 890; height: 100; verticalAlignment: Text.AlignVCenter; font.pixelSize: 56; font.bold: true; fontSizeMode: Text.Fit; textFormat: Text.PlainText; text: session.result }
+                x: 48; y: 1752; spacing: 24; visible: root.screen === 'result'
+                Text { width: back.visible ? 1308 : 890; height: 100; verticalAlignment: Text.AlignVCenter; font.pixelSize: 56; font.bold: true; fontSizeMode: Text.Fit; textFormat: Text.PlainText; text: root.session.result }
                 Action { visible: !back.visible; width: 394; label: 'Lobby'; primary: true; onClicked: root.send({action:'lobby'}) }
             }
         }

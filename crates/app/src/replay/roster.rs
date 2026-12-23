@@ -1,14 +1,16 @@
 use super::*;
+use goban_core::{ClockSystem, GameTerms, Rules};
 use goban_ogs::{ActiveGame, Overview, OverviewError, Player};
 
-fn snapshot(id: u64) -> ActiveGame {
+pub(super) fn snapshot(id: u64) -> ActiveGame {
     let player = |id, name: &str| Player {
         id,
         username: name.into(),
-        rank: Default::default(),
+        rank: PlayerRank::default(),
         bot: Some(false),
         accepted: None,
     };
+    let time_control = json!({"speed":"correspondence", "system":"byoyomi", "main_time":0, "periods":5, "period_time":30});
     ActiveGame {
         id,
         black: player(7, "Player"),
@@ -16,15 +18,14 @@ fn snapshot(id: u64) -> ActiveGame {
         width: 13,
         height: 13,
         phase: "play".into(),
-        rules: Some("aga".into()),
+        terms: GameTerms::discovery(Some("aga"), &time_control, None, Some(86400.)),
         ranked: Some(true),
         private: Some(false),
         rengo: None,
         bot_game: None,
         move_number: Some(3),
         preview: Some(format!("312{}", "0".repeat(166))),
-        time_per_move: Some(86400.),
-        time_control: json!({"speed":"correspondence", "system":"byoyomi", "main_time":0, "periods":5, "period_time":30}),
+        time_control,
         clock: json!({"last_move":1000, "black_player_id":7,"white_player_id":9,"current_player":7,
             "black_time":{"thinking_time":10,"periods":3}, "white_time":{"thinking_time":20,"periods":4}}),
         pause_control: Value::Null,
@@ -32,7 +33,7 @@ fn snapshot(id: u64) -> ActiveGame {
     }
 }
 
-fn request(s: &mut Session, generation: u64) -> u64 {
+pub(super) fn request(s: &mut Session, generation: u64) -> u64 {
     let Some(Request::Overview {
         generation: g,
         request_id,
@@ -57,7 +58,7 @@ fn start() -> (Session, u64) {
     (s, id)
 }
 
-fn overview(s: &mut Session, generation: u64, request_id: u64, games: Vec<ActiveGame>) {
+pub(super) fn overview(s: &mut Session, generation: u64, request_id: u64, games: Vec<ActiveGame>) {
     s.event(
         Event::Overview {
             generation,
@@ -69,7 +70,8 @@ fn overview(s: &mut Session, generation: u64, request_id: u64, games: Vec<Active
 }
 
 fn active(s: &mut Session, data: Value) {
-    s.event(event(1, json!(["active_game", data])), 1);
+    let frame = Value::Array(vec!["active_game".into(), data]);
+    s.event(event(1, frame), 1);
 }
 
 fn list(s: &Session) -> &Value {
@@ -104,10 +106,13 @@ fn mixed_fallback_explicit_speeds_and_live_recovery_are_separate() {
     s.intent(Intent::Lobby, 1);
     let mut live = snapshot(5);
     live.time_control["speed"] = json!("live");
+    live.terms = GameTerms::discovery(Some("aga"), &live.time_control, None, Some(86400.));
     let mut daily = snapshot(2);
-    daily.time_per_move = Some(3600.);
+    daily.terms.time_per_move = Some(3600.);
     let mut unsupported = snapshot(6);
     unsupported.time_control["speed"] = json!("rapid");
+    unsupported.terms =
+        GameTerms::discovery(Some("aga"), &unsupported.time_control, None, Some(86400.));
     overview(&mut s, 1, req, vec![live, daily, unsupported]);
     assert_eq!(ids(&s), [1, 2, 3]);
     assert_eq!(list(&s)["count"], 3);
@@ -116,17 +121,10 @@ fn mixed_fallback_explicit_speeds_and_live_recovery_are_separate() {
         &mut s,
         json!({"id":5,"time_per_move":86400,"move_number":5}),
     );
-    s.intent(
-        Intent::Games {
-            page: 0,
-            live: true,
-        },
-        2,
-    );
+    s.intent(Intent::Live, 2);
     assert_eq!(ids(&s), [5]);
     assert_eq!(list(&s)["rows"][0]["width"], 13);
     assert_eq!(list(&s)["count"], 1);
-    assert_eq!(list(&s)["correspondenceCount"], 3);
     assert_eq!(list(&s)["attention"], 0);
     assert_eq!(list(&s)["liveCount"], 1);
     assert_eq!(s.ui.last().unwrap()["size"], 19);
@@ -140,18 +138,13 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
         &mut s,
         json!({"id":42,"width":19,"height":19,"time_per_move":90,"black":{"id":7},"white":{"id":9}}),
     );
-    s.intent(
-        Intent::Games {
-            page: 0,
-            live: true,
-        },
-        1,
-    );
+    s.intent(Intent::Live, 1);
     assert_eq!(ids(&s), [42]);
     s.input(json!({"action":"open","id":ids(&s)[0]}), 2);
     assert_eq!(outbound(&mut s)[0], "game/connect");
     let mut d = data();
     d["time_control"].as_object_mut().unwrap().remove("speed");
+    d["time_per_move"] = json!(90);
     sync(&mut s, 1, d.clone());
     assert_eq!(list(&s)["liveCount"], 0);
     assert!(
@@ -170,7 +163,9 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
     d["time_control"]["speed"] = json!("correspondence");
     sync(&mut s, 1, d);
     assert_eq!(list(&s)["liveCount"], 0);
-    assert_eq!(list(&s)["correspondenceCount"], 1);
+    assert_eq!(list(&s)["count"], 0);
+    s.intent(Intent::Lobby, 3);
+    assert_eq!(ids(&s), [42]);
     assert!(s.game.is_none());
 }
 
@@ -213,10 +208,125 @@ fn newer_move_finish_and_proposal_acceptance_win_over_inflight_snapshot() {
     assert!(s.requests.is_empty());
 }
 
+fn scoring(id: u64, accepted: Option<bool>) -> ActiveGame {
+    let mut game = snapshot(id);
+    game.phase = "stone removal".into();
+    game.black.accepted = accepted;
+    game
+}
+
+#[test]
+fn sparse_scoring_only_overrides_inflight_agreement_with_new_evidence() {
+    for (patch, rest, attention) in [
+        (json!({"black":{"accepted_stones":""}}), false, 1),
+        (json!({"black":{"accepted_stones":"aa"}}), true, 0),
+        (
+            json!({"black":{"accepted_stones":"","accepted":false}}),
+            true,
+            1,
+        ),
+        (
+            json!({"players":{"black":{"accepted_stones":"aa","accepted":true}}}),
+            false,
+            0,
+        ),
+        (
+            json!({"removed":"","black":{"accepted_stones":""}}),
+            false,
+            0,
+        ),
+        (
+            json!({"removed":"aa","black":{"accepted_stones":"","accepted":true}}),
+            true,
+            1,
+        ),
+        (
+            json!({"json":{"removed":"aa","players":{"black":{"accepted_stones":"aa"}}}}),
+            false,
+            0,
+        ),
+    ] {
+        let (mut s, req) = start();
+        overview(&mut s, 1, req, vec![scoring(1, Some(!rest))]);
+        s.intent(Intent::Refresh, 2);
+        let req = request(&mut s, 1);
+        let mut update = patch.clone();
+        update["id"] = json!(1);
+        active(&mut s, update);
+        active(&mut s, json!({"id":1,"white":{"accepted":true}}));
+        overview(&mut s, 1, req, vec![scoring(1, Some(rest)), snapshot(2)]);
+        assert_eq!(list(&s)["attention"], 1 + attention, "{patch}");
+        assert_eq!(ids(&s), [2, 1]); // The move has a known deadline.
+        let row = &list(&s)["rows"][1];
+        assert_eq!(row["action"] == "score", attention == 1, "{patch}");
+        assert!(row["preview"].is_string());
+        assert!(s.requests.is_empty());
+    }
+}
+
+#[test]
+fn agreement_does_not_survive_a_new_round_or_an_authoritative_omission() {
+    let (mut s, req) = start();
+    overview(&mut s, 1, req, vec![scoring(1, Some(true))]);
+    s.intent(Intent::Refresh, 2);
+    let req = request(&mut s, 1);
+    active(&mut s, json!({"id":1,"phase":"play"}));
+    active(&mut s, json!({"id":1,"phase":"stone removal"}));
+    overview(&mut s, 1, req, vec![scoring(1, Some(true))]);
+    assert_eq!(list(&s)["rows"][0]["action"], "score");
+    assert!(list(&s)["rows"][0]["preview"].is_null());
+
+    active(&mut s, json!({"id":1,"black":{"accepted":true}}));
+    assert_eq!(list(&s)["attention"], 0);
+    s.intent(Intent::Refresh, 3);
+    let req = request(&mut s, 1);
+    overview(&mut s, 1, req, vec![scoring(1, None)]);
+    assert_eq!(list(&s)["attention"], 1);
+}
+
+#[test]
+fn sparse_terms_preserve_unsupported_names_and_explicit_speed_over_estimates() {
+    let (mut s, req) = start();
+    active(&mut s, json!({"id":1,"json":{"rules":"nz"}}));
+    active(&mut s, json!({"id":2,"time_control":{"system":"unknown"}}));
+    active(
+        &mut s,
+        json!({"id":3,"speed":"live","json":{"time_control":{"speed":"correspondence"}}}),
+    );
+    active(
+        &mut s,
+        json!({"id":4,"speed":"blitz","time_per_move":86400}),
+    );
+    for id in 1..=4 {
+        active(&mut s, json!({"id":id,"time_per_move":30}));
+    }
+    let mut live = snapshot(3);
+    live.terms.explicit_speed = Some(Speed::Live);
+    overview(
+        &mut s,
+        1,
+        req,
+        vec![snapshot(1), snapshot(2), live, snapshot(4)],
+    );
+    assert_eq!(ids(&s), [1, 2, 3]);
+    assert_eq!(list(&s)["liveCount"], 0);
+    for (i, why) in ["Unsupported rules", "Unsupported clock"]
+        .iter()
+        .enumerate()
+    {
+        let row = &list(&s)["rows"][i];
+        assert_eq!(row["needsOgs"], *why);
+        assert_eq!(row["canOpen"], false);
+    }
+    assert_eq!(list(&s)["rows"][2]["canOpen"], true);
+    active(&mut s, json!({"id":2,"time_control":{"system":"none"}}));
+    assert_eq!(list(&s)["rows"][2]["id"], 2);
+    assert_eq!(list(&s)["rows"][2]["canOpen"], true);
+}
+
 #[test]
 fn sparse_thumbnail_updates_do_not_resurrect_an_inflight_position() {
     let (mut s, req) = start();
-    s.input(json!({"action":"games","page":0}), 0);
     // Clock/rank detail arriving first is not evidence of a changed board.
     active(&mut s, json!({"id":1,"clock_expiration":30000}));
     overview(&mut s, 1, req, vec![snapshot(1)]);
@@ -257,7 +367,6 @@ fn sparse_thumbnail_updates_do_not_resurrect_an_inflight_position() {
 #[test]
 fn sparse_scoring_phase_hides_the_previous_thumbnail_immediately() {
     let (mut s, req) = start();
-    s.input(json!({"action":"games","page":0}), 0);
     let game = snapshot(1);
     let preview = game.preview.clone().unwrap();
     overview(&mut s, 1, req, vec![game]);
@@ -274,7 +383,6 @@ fn sparse_scoring_phase_hides_the_previous_thumbnail_immediately() {
 #[test]
 fn sparse_scoring_phase_rejects_an_older_inflight_thumbnail() {
     let (mut s, req) = start();
-    s.input(json!({"action":"games","page":0}), 0);
     overview(&mut s, 1, req, vec![snapshot(1)]);
     s.intent(Intent::Refresh, 2);
     let req = request(&mut s, 1);
@@ -327,7 +435,7 @@ fn confirmed_thumbnails_survive_back_and_hide_during_undo_resync() {
     let mut initial = snapshot(42);
     initial.width = 9;
     initial.height = 9;
-    initial.rules = Some(game["rules"].as_str().unwrap().into());
+    initial.terms = GameTerms::discovery(game["rules"].as_str(), &game["time_control"], None, None);
     initial.ranked = game["ranked"].as_bool();
     initial.time_control = game["time_control"].clone();
     initial.clock = game["clock"].clone();
@@ -335,7 +443,6 @@ fn confirmed_thumbnails_survive_back_and_hide_during_undo_resync() {
     initial.preview = Some("0".repeat(81));
     overview(&mut s, 1, req, vec![initial]);
 
-    s.input(json!({"action":"games","page":0}), 0);
     s.input(json!({"action":"open","id":42}), 0);
     assert_eq!(outbound(&mut s)[0], "game/connect");
     sync(&mut s, 1, game.clone());
@@ -394,7 +501,10 @@ fn urgency_uses_total_periods_and_ignores_paused_and_untimed_deadlines() {
         match id {
             1 => g.clock["current_player"] = json!(9),
             2 => g.pause_control = json!({"weekend":true}),
-            3 => g.time_control = json!({"speed":"correspondence","system":"none"}),
+            3 => {
+                g.terms.system = Some(ClockSystem::Untimed);
+                g.time_control = json!({"speed":"correspondence","system":"none"});
+            }
             4 => g.clock["black_time"]["periods"] = json!(4),
             5 => g.clock["black_time"]["thinking_time"] = json!(20),
             _ => (),
@@ -404,7 +514,7 @@ fn urgency_uses_total_periods_and_ignores_paused_and_untimed_deadlines() {
     overview(&mut s, 1, req, games);
     assert_eq!(ids(&s), [6, 7, 5, 4, 2, 3, 1]);
     let rows = &list(&s)["rows"];
-    assert_eq!(rows[0]["deadlineMs"], 101000);
+    assert_eq!(rows[0]["deadlineMs"], 101_000);
     assert_eq!(rows[4]["paused"], true);
     assert_eq!(rows[5]["untimed"], true);
     assert_eq!(list(&s)["attention"], 6);
@@ -434,7 +544,7 @@ fn private_human_games_and_unsupported_correspondence_stay_visible_but_not_spect
                 g.ranked = Some(false);
             }
             2 => g.width = 9,
-            3 => g.rules = Some("nz".into()),
+            3 => g.terms.rules = Some(Rules::Unsupported),
             4 => g.rengo = Some(true),
             5 => g.white.bot = Some(true),
             6 => g.bot_game = Some(true),
@@ -519,7 +629,7 @@ fn refresh_retry_partial_reconnect_omissions_and_account_isolation() {
     s.intent(Intent::Login, 10);
     assert!(matches!(s.requests.pop(), Some(Request::Login)));
     let relogin = connect(&mut s, 3);
-    assert!(ids(&s).is_empty());
+    assert_eq!(list(&s)["rows"], json!([]));
     overview(&mut s, 3, relogin, vec![snapshot(4)]);
     assert_eq!(ids(&s), [4]);
     assert!(list(&s)["rows"][0]["preview"].is_string());
@@ -528,7 +638,7 @@ fn refresh_retry_partial_reconnect_omissions_and_account_isolation() {
             generation: 4,
             id: 9,
             username: "Other".into(),
-            rank: Default::default(),
+            rank: PlayerRank::default(),
         },
         11,
     );
@@ -537,7 +647,7 @@ fn refresh_retry_partial_reconnect_omissions_and_account_isolation() {
         event(3, json!(["active_game",{"id":99,"time_per_move":0}])),
         12,
     );
-    assert!(ids(&s).is_empty());
+    assert_eq!(list(&s)["rows"], json!([]));
     assert_eq!(s.ui.last().unwrap()["size"], 19);
 }
 
@@ -554,12 +664,13 @@ fn bounded_pages_and_one_board_refresh_without_background_joins() {
     overview(&mut s, 1, req, games);
     assert_eq!(list(&s)["count"], 512);
     let mut displayed = vec![];
-    for page in 0..list(&s)["pages"].as_u64().unwrap() {
-        s.intent(
-            serde_json::from_value(json!({"action":"games","page":page})).unwrap(),
-            1,
-        );
-        displayed.extend(ids(&s));
+    let pages = usize::try_from(list(&s)["pages"].as_u64().unwrap()).unwrap();
+    assert_eq!(pages, 74);
+    for page in 0..pages {
+        s.intent(Intent::Page { page }, 1);
+        let rows = ids(&s);
+        assert_eq!(rows.len(), if page + 1 == pages { 1 } else { 7 });
+        displayed.extend(rows);
         assert!(serde_json::to_vec(s.ui.last().unwrap()).unwrap().len() < 16 * 1024);
     }
     assert_eq!(displayed, (1..=512).collect::<Vec<_>>());

@@ -50,6 +50,13 @@ jobs:
       - name: Bootstrap AppLoad and Qt
         run: make bootstrap
 
+      - name: Install pinned quality tools
+        run: make quality-tools
+
+      - name: Check all first-party code
+        id: quality
+        run: make quality
+
       - name: Test Goban
         id: test
         run: make test
@@ -81,6 +88,7 @@ jobs:
 
           | Command | Outcome |
           | --- | --- |
+          | `make quality` | ${{ steps.quality.outcome }} |
           | `make test` | ${{ steps.test.outcome }} |
           | `make acceptance-board` | ${{ steps.board.outcome }} |
           | `make acceptance-correspondence` | ${{ steps.correspondence.outcome }} |

@@ -7,6 +7,8 @@ if [[ ${1:-} = --release ]]; then
         exit 1
     fi
 elif [[ -z ${OGS_CLIENT_ID:-} && -f .env ]]; then
+    # Optional private configuration, never input to static analysis.
+    # shellcheck source=/dev/null
     source .env
 fi
 # The tablet has no shell launcher. Embed only the public OAuth client ID.
@@ -24,7 +26,8 @@ fi
 readelf=$(command -v llvm-readelf || command -v readelf || echo "$(brew --prefix llvm)/bin/llvm-readelf")
 [[ -x $readelf ]] || { echo 'Install llvm-readelf or readelf'; exit 1; }
 # Use Zig's ARM C compiler for ring as well as the final Rust link.
-export CARGO_ZIGBUILD_ZIG_PATH=$("$arm/bin/python" -c 'import ziglang, pathlib; print(pathlib.Path(ziglang.__file__).with_name("zig"))')
+CARGO_ZIGBUILD_ZIG_PATH=$("$arm/bin/python" -c 'import ziglang, pathlib; print(pathlib.Path(ziglang.__file__).with_name("zig"))')
+export CARGO_ZIGBUILD_ZIG_PATH
 zigdir=$(dirname "$CARGO_ZIGBUILD_ZIG_PATH")
 export PATH="$zigdir:$PATH"
 bash scripts/gnugo.sh "$arm"
