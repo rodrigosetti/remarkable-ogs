@@ -35,10 +35,9 @@ pub enum Intent {
     CancelLogin,
     Forget,
     Refresh,
-    Games {
+    Live,
+    Page {
         page: usize,
-        #[serde(default)]
-        live: bool,
     },
     Open {
         id: u64,
@@ -363,12 +362,10 @@ impl Session {
             }
         } else if self.search.is_some() {
             "queue"
+        } else if self.roster.show_live {
+            "live"
         } else {
-            match self.roster.destination {
-                Some(Speed::Correspondence) => "correspondence",
-                Some(Speed::Live) => "live",
-                None => "lobby",
-            }
+            "lobby"
         };
         let connection = if disconnected {
             "Disconnected".to_string()
@@ -500,9 +497,6 @@ impl Session {
         if self.show_settings {
             status["preferences"] = json!(self.preferences);
         }
-        if matches!(screen, "lobby" | "live" | "correspondence") && !local {
-            self.roster.lobby(self.user, &mut status);
-        }
         if game.is_some_and(|g| g.clock.is_some()) {
             status["clockSystem"] = json!(system);
             status["clockUncertain"] =
@@ -511,6 +505,9 @@ impl Session {
                 status["pause"] = json!(reason);
                 status["playLocked"] = json!(locked);
             }
+        }
+        if matches!(screen, "lobby" | "live") && !local {
+            self.roster.lobby(self.user, &mut status);
         }
         self.ui.push(status);
     }
@@ -721,7 +718,7 @@ impl Session {
                     .is_some_and(|g| g.phase == Phase::Finished)
         {
             if matches!(intent, Lobby) {
-                self.roster.select(0, None);
+                self.roster.show_live = false;
             }
             self.leave();
             return Ok(());
@@ -741,15 +738,9 @@ impl Session {
         if !self.local && self.subscription.is_none() && self.search.is_none() {
             match intent {
                 Refresh => self.refresh(),
-                Games { page, live } => {
-                    let speed = if live {
-                        Speed::Live
-                    } else {
-                        Speed::Correspondence
-                    };
-                    self.roster.select(page, Some(speed));
-                }
-                Lobby => self.roster.select(0, None),
+                Live => self.roster.enter_live(),
+                Page { page } => self.roster.set_page(page),
+                Lobby => self.roster.show_live = false,
                 _ => (),
             }
         }
@@ -788,9 +779,7 @@ impl Session {
                     self.join(id, Origin::List(row), now);
                 }
                 Find { rated: true, size }
-                    if !self.local
-                        && self.roster.destination == Some(Speed::Live)
-                        && !self.roster.has_live(self.user) =>
+                    if !self.local && self.roster.show_live && !self.roster.has_live(self.user) =>
                 {
                     if size != self.quick_match_size {
                         self.quick_match_size = size;
@@ -1244,7 +1233,7 @@ impl Session {
             {
                 self.search = None;
                 self.pending = None;
-                self.roster.select(0, None);
+                self.roster.show_live = false;
                 self.note = "Search canceled.".into();
             }
             "automatch/start"

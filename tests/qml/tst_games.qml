@@ -7,7 +7,7 @@ Item {
     Games {
         id: games
         width: 1404; height: 1872; scale: 0.5; transformOrigin: Item.TopLeft
-        session: ({screen:'correspondence',online:true,busy:false,size:19,
+        session: ({screen:'lobby',online:true,busy:false,size:19,
                    roster:{state:'empty',rows:[],page:0,pages:1,count:0,attention:0}})
     }
     SignalSpy { id: requests; target: games; signalName: 'action' }
@@ -23,7 +23,7 @@ Item {
                     width:size, height:size, canOpen:true, moveNo:21, ranked:true, preview:preview}
         }
         function cells(size, start) { return start.padEnd(size * size, '0') }
-        function publish(rows, page = 0, screen = 'correspondence') {
+        function publish(rows, page = 0, screen = 'lobby') {
             // Reparse every row as it arrives via the page IPC.
             games.session = JSON.parse(JSON.stringify({screen:screen,online:true,busy:false,size:19,
                 roster:{state:rows.length ? 'ready' : 'empty',rows:rows,page:page,pages:2,
@@ -100,7 +100,7 @@ Item {
             verify(!board(1))
             compare(findChild(entry(1), 'gameTiming').text, 'Team game · Use OGS')
             mouseClick(findChild(games, 'nextPage'))
-            compare(requests.signalArguments[0][0], {action:'games',live:false,page:1})
+            compare(requests.signalArguments[0][0], {action:'page',page:1})
 
             publish([large], 1)
             tryVerify(() => !entry(1) && board(0) && board(0).cells === large.preview)
@@ -114,7 +114,7 @@ Item {
             publish([large], 1)
             tryVerify(() => board(0) && board(0).cells === large.preview)
             mouseClick(findChild(games, 'previousPage'))
-            compare(requests.signalArguments[2][0], {action:'games',live:false,page:0})
+            compare(requests.signalArguments[2][0], {action:'page',page:0})
             publish([first], 0)
             tryVerify(() => board(0) && board(0).cells === first.preview)
 

@@ -116,17 +116,10 @@ fn mixed_fallback_explicit_speeds_and_live_recovery_are_separate() {
         &mut s,
         json!({"id":5,"time_per_move":86400,"move_number":5}),
     );
-    s.intent(
-        Intent::Games {
-            page: 0,
-            live: true,
-        },
-        2,
-    );
+    s.intent(Intent::Live, 2);
     assert_eq!(ids(&s), [5]);
     assert_eq!(list(&s)["rows"][0]["width"], 13);
     assert_eq!(list(&s)["count"], 1);
-    assert_eq!(list(&s)["correspondenceCount"], 3);
     assert_eq!(list(&s)["attention"], 0);
     assert_eq!(list(&s)["liveCount"], 1);
     assert_eq!(s.ui.last().unwrap()["size"], 19);
@@ -140,13 +133,7 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
         &mut s,
         json!({"id":42,"width":19,"height":19,"time_per_move":90,"black":{"id":7},"white":{"id":9}}),
     );
-    s.intent(
-        Intent::Games {
-            page: 0,
-            live: true,
-        },
-        1,
-    );
+    s.intent(Intent::Live, 1);
     assert_eq!(ids(&s), [42]);
     s.input(json!({"action":"open","id":ids(&s)[0]}), 2);
     assert_eq!(outbound(&mut s)[0], "game/connect");
@@ -170,7 +157,9 @@ fn authoritative_terms_replace_partial_live_candidates_without_an_extra_fetch() 
     d["time_control"]["speed"] = json!("correspondence");
     sync(&mut s, 1, d);
     assert_eq!(list(&s)["liveCount"], 0);
-    assert_eq!(list(&s)["correspondenceCount"], 1);
+    assert_eq!(list(&s)["count"], 0);
+    s.intent(Intent::Lobby, 3);
+    assert_eq!(ids(&s), [42]);
     assert!(s.game.is_none());
 }
 
@@ -216,7 +205,6 @@ fn newer_move_finish_and_proposal_acceptance_win_over_inflight_snapshot() {
 #[test]
 fn sparse_thumbnail_updates_do_not_resurrect_an_inflight_position() {
     let (mut s, req) = start();
-    s.input(json!({"action":"games","page":0}), 0);
     // Clock/rank detail arriving first is not evidence of a changed board.
     active(&mut s, json!({"id":1,"clock_expiration":30000}));
     overview(&mut s, 1, req, vec![snapshot(1)]);
@@ -257,7 +245,6 @@ fn sparse_thumbnail_updates_do_not_resurrect_an_inflight_position() {
 #[test]
 fn sparse_scoring_phase_hides_the_previous_thumbnail_immediately() {
     let (mut s, req) = start();
-    s.input(json!({"action":"games","page":0}), 0);
     let game = snapshot(1);
     let preview = game.preview.clone().unwrap();
     overview(&mut s, 1, req, vec![game]);
@@ -274,7 +261,6 @@ fn sparse_scoring_phase_hides_the_previous_thumbnail_immediately() {
 #[test]
 fn sparse_scoring_phase_rejects_an_older_inflight_thumbnail() {
     let (mut s, req) = start();
-    s.input(json!({"action":"games","page":0}), 0);
     overview(&mut s, 1, req, vec![snapshot(1)]);
     s.intent(Intent::Refresh, 2);
     let req = request(&mut s, 1);
@@ -335,7 +321,6 @@ fn confirmed_thumbnails_survive_back_and_hide_during_undo_resync() {
     initial.preview = Some("0".repeat(81));
     overview(&mut s, 1, req, vec![initial]);
 
-    s.input(json!({"action":"games","page":0}), 0);
     s.input(json!({"action":"open","id":42}), 0);
     assert_eq!(outbound(&mut s)[0], "game/connect");
     sync(&mut s, 1, game.clone());
@@ -554,12 +539,13 @@ fn bounded_pages_and_one_board_refresh_without_background_joins() {
     overview(&mut s, 1, req, games);
     assert_eq!(list(&s)["count"], 512);
     let mut displayed = vec![];
-    for page in 0..list(&s)["pages"].as_u64().unwrap() {
-        s.intent(
-            serde_json::from_value(json!({"action":"games","page":page})).unwrap(),
-            1,
-        );
-        displayed.extend(ids(&s));
+    let pages = list(&s)["pages"].as_u64().unwrap() as usize;
+    assert_eq!(pages, 74);
+    for page in 0..pages {
+        s.intent(Intent::Page { page }, 1);
+        let rows = ids(&s);
+        assert_eq!(rows.len(), if page + 1 == pages { 1 } else { 7 });
+        displayed.extend(rows);
         assert!(serde_json::to_vec(s.ui.last().unwrap()).unwrap().len() < 16 * 1024);
     }
     assert_eq!(displayed, (1..=512).collect::<Vec<_>>());

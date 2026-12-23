@@ -48,7 +48,7 @@ fn returned(s: &mut Session, generation: u64, id: u64) {
     s.requests.clear();
     assert!(s.game.is_none());
     let state = status(s);
-    assert_eq!(state["screen"], "correspondence");
+    assert_eq!(state["screen"], "lobby");
     assert_eq!(state["user"], "Player");
     assert_eq!(state["size"], 19);
     assert!(state["boardToken"].is_null() && state["score"].is_null() && state["undo"].is_null());
@@ -254,9 +254,6 @@ fn stable_selection_and_fresh_snapshots_isolate_equal_and_different_boards() {
 #[test]
 fn invalid_removed_or_rejected_opens_never_expose_a_board() {
     let mut s = account();
-    list(&mut s, 42, daily());
-    input(&mut s, json!({"action":"open","id":42}));
-    input(&mut s, json!({"action":"games","page":0}));
     assert!(serde_json::from_value::<Intent>(json!({"action":"join","id":42})).is_err());
     input(&mut s, json!({"action":"find","rated":true,"size":9}));
     for patch in [
@@ -311,7 +308,6 @@ fn offline_back_clears_routing_during_open_or_play_without_rejoining() {
     for loaded in [false, true] {
         let mut s = account();
         list(&mut s, 42, daily());
-        input(&mut s, json!({"action":"games","page":0}));
         select(&mut s, 42);
         if loaded {
             sync(&mut s, 1, daily());
@@ -327,7 +323,7 @@ fn offline_back_clears_routing_during_open_or_play_without_rejoining() {
         assert_eq!(on_connection(&mut s), json!(["automatch/list", {}]));
         sync(&mut s, 1, daily());
         sync(&mut s, 2, daily());
-        assert_eq!(status(&s)["screen"], "correspondence");
+        assert_eq!(status(&s)["screen"], "lobby");
         assert!(s.game.is_none() && s.requests.is_empty());
     }
 }
@@ -337,7 +333,7 @@ fn resume_live_by_row_is_live_only_and_cannot_abandon_even_during_reconnect() {
     let mut s = account();
     list(&mut s, 42, data());
     list(&mut s, 51, daily());
-    input(&mut s, json!({"action":"games","page":0,"live":true}));
+    input(&mut s, json!({"action":"live"}));
     assert_eq!(status(&s)["screen"], "live");
     let row = &status(&s)["roster"]["rows"][0];
     assert_eq!(row["opponent"], "Practice");

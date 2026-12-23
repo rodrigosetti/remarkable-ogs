@@ -37,7 +37,6 @@ pub(super) fn open(d: &Value, id: u64) -> Session {
     let mut entry = d.clone();
     entry["id"] = json!(42);
     s.event(event(1, json!(["active_game", entry])), 0);
-    s.input(json!({"action":"games","page":0}), 0);
     s.input(json!({"action":"open","id":42}), 0);
     assert_eq!(
         outbound(&mut s),

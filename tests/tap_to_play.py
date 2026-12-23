@@ -152,7 +152,6 @@ async def exercise_tap_to_play(launch, settings):
         await client.ui("setting", label="Auto-advance", checked=False, toggle=True)
         await tap_control(client, "Back")
         await signin(client)
-        await tap_control(client, "Correspondence")
         await client.ui("open", opponent="Cedar")
         await client.expect("game/connect", {"game_id": 43, "chat": False})
         await client.ws.send(json.dumps(["game/43/gamedata", daily]))
@@ -165,7 +164,6 @@ async def exercise_tap_to_play(launch, settings):
         await board(client, ["cc"], mine=False)
         await client.ui("back")
         await client.expect("game/disconnect", {"game_id": 43}, ack=False)
-        await tap_control(client, "Back")
         await resume(client, resumed)
         await client.ui("inspect", controls={"Pass": True, "Resign": True}, label="Pass", absentLabels=hidden)
         await gesture(client, "ab", absentLabels=hidden)  # Occupied.

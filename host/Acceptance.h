@@ -88,6 +88,9 @@ class Acceptance {
         for (auto label : cmd["absentLabels"].toArray())
             if (find(root, "label", label.toString(), true))
                 throw std::runtime_error(("unexpected visible control: " + label.toString()).toStdString());
+        for (auto name : cmd["absentObjects"].toArray())
+            if (find(root, "objectName", name.toString(), true))
+                throw std::runtime_error(("unexpected visible item: " + name.toString()).toStdString());
     }
     void row(const QJsonObject &cmd) {
         const auto name = "gameRow" + QString::number(cmd["index"].toInt());
@@ -130,12 +133,12 @@ class Acceptance {
             return "thumbnail screenshot dimensions";
         for (auto it = rows.begin(); it != rows.end(); ++it) {
             const int slot = it.key().toInt();
-            const int left = image.width() - 60 - side, top = 333 + 173 * slot;
+            const int left = image.width() - 60 - side, top = 509 + 173 * slot;
             const auto cells = it.value().toString();
             const auto fail = [&](const QString &message) {
                 return QString("thumbnail row %1: %2").arg(slot).arg(message);
             };
-            if (slot < 0 || slot >= 8)
+            if (slot < 0 || slot >= 7)
                 return fail("outside page");
             if (it.value().isNull()) {
                 // Without a board, a Use OGS reason may occupy its lower half.
@@ -189,7 +192,7 @@ class Acceptance {
         return {};
     }
     void thumbnails(const QJsonObject &cmd) {
-        screen("correspondence");
+        screen("lobby");
         const auto rows = cmd["rows"].toObject();
         QImage image;
         QString failure;
@@ -398,7 +401,7 @@ class Acceptance {
             offlineSwitch(cmd);
         } else if (action == "lobby") {
             screen("lobby");
-            control("Correspondence", "label");
+            control("Correspondence", "text");
             save(view.grabWindow(), "lobby");
             button("Play live");
             screen("live");
@@ -439,7 +442,7 @@ class Acceptance {
             button("Cancel search");
         } else if (action == "resume") {
             screen("lobby");
-            button("Play live");
+            button("Resume live game");
             screen("live");
             control("Resume", "text");
             if (find(root, "label", "Find rated game"))
@@ -470,7 +473,7 @@ class Acceptance {
             if (cmd.contains("photo"))
                 save(view.grabWindow(), cmd["photo"].toString());
         } else if (action == "open") {
-            screen("correspondence");
+            screen("lobby");
             if (cmd.contains("point")) {
                 const auto p = cmd["point"].toArray();
                 tap({p.at(0).toInt(), p.at(1).toInt()});
@@ -491,7 +494,7 @@ class Acceptance {
             const int changes = grid.item->property("changes").toInt();
             const int last = grid.item->property("last").toInt();
             button("Back to games");
-            screen("correspondence");
+            screen("lobby");
             if (grid.item->property("changes").toInt() != changes || grid.item->property("last").toInt() != last)
                 throw std::runtime_error("Back changed stones or last move");
             if (root->property("preview").toInt() != -1 || root->property("confirming").value<QJSValue>().isObject()
@@ -583,7 +586,7 @@ class Acceptance {
             } else {
                 screen("lobby");
                 control("Play live", "label");
-                control("Correspondence", "label");
+                control("Correspondence", "text");
             }
             save(view.grabWindow(), "lobby");
         } else {

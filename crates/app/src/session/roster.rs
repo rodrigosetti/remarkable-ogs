@@ -6,7 +6,8 @@ use goban_ogs::{ActiveGame, Overview, OverviewError, Player, PlayerRank};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-const PAGE_SIZE: usize = 8;
+const CORRESPONDENCE_PAGE_SIZE: usize = 7;
+const LIVE_PAGE_SIZE: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Roster {
@@ -14,8 +15,9 @@ pub(super) struct Roster {
     pending: Option<Fetch>,
     stale: bool,
     failed: bool,
-    page: usize,
-    pub destination: Option<Speed>,
+    correspondence_page: usize,
+    live_page: usize,
+    pub show_live: bool,
 }
 
 struct Fetch {
@@ -240,13 +242,30 @@ impl Roster {
         }
     }
 
-    pub fn select(&mut self, page: usize, destination: Option<Speed>) {
-        self.page = page;
-        self.destination = destination;
+    pub fn enter_live(&mut self) {
+        self.show_live = true;
+        self.live_page = 0;
+    }
+
+    fn page(&mut self) -> &mut usize {
+        if self.show_live {
+            &mut self.live_page
+        } else {
+            &mut self.correspondence_page
+        }
+    }
+
+    pub fn set_page(&mut self, page: usize) {
+        *self.page() = page;
     }
 
     pub fn selection(&self, id: u64, user: u64) -> Option<Selection> {
-        self.rows.get(&id)?.selection(user, self.destination?)
+        let speed = if self.show_live {
+            Speed::Live
+        } else {
+            Speed::Correspondence
+        };
+        self.rows.get(&id)?.selection(user, speed)
     }
 
     pub(super) fn next_attention(&self, user: u64, current: u64) -> Option<(u64, Selection)> {
@@ -273,10 +292,19 @@ impl Roster {
 
     // Only lobby status carries rows. Bound even worst-case escaped names well
     // below a Linux SEQPACKET record; paging never starts another HTTP request.
-    pub fn lobby(&self, user: u64, status: &mut Value) {
-        let show_live = self.destination == Some(Speed::Live);
+    pub fn lobby(&mut self, user: u64, status: &mut Value) {
+        let show_live = self.show_live;
+        let page_size = if show_live {
+            LIVE_PAGE_SIZE
+        } else {
+            CORRESPONDENCE_PAGE_SIZE
+        };
+        let remembered_page = if show_live {
+            &mut self.live_page
+        } else {
+            &mut self.correspondence_page
+        };
         let mut visible = Vec::new();
-        let mut correspondence_count = 0;
         let mut attention = 0;
         let mut live_count = 0;
         for (&id, row) in &self.rows {
@@ -284,34 +312,31 @@ impl Roster {
             if mine.is_none() && row.players.iter().all(|p| p.id.is_some()) {
                 continue;
             }
-            let action = row.action(user, mine);
-            let key = row.lobby_key(id, action);
-            let reason = row.unsupported();
             let live = !row.correspondence();
             if live {
                 if row.selection(user, Speed::Live).is_none() {
                     continue;
                 }
                 live_count += 1;
-            } else {
-                correspondence_count += 1;
             }
             if live == show_live {
+                let action = row.action(user, mine);
                 attention += usize::from(action.is_some());
-                visible.push((key, row, mine, action, reason));
+                visible.push((row.lobby_key(id, action), row, mine, action));
             }
         }
         visible.sort_unstable_by_key(|e| e.0);
         let count = visible.len();
-        let pages = count.div_ceil(PAGE_SIZE);
-        let page = self.page.min(pages.saturating_sub(1));
-        let rows = visible.into_iter().skip(page * PAGE_SIZE).take(PAGE_SIZE)
-            .map(|((_, _, id), row, mine, action, reason)| json!({
-                "id":id, "canOpen":self.destination.is_some_and(|speed| row.selection(user,speed).is_some()),
+        let pages = count.div_ceil(page_size);
+        *remembered_page = (*remembered_page).min(pages.saturating_sub(1));
+        let page = *remembered_page;
+        let rows = visible.into_iter().skip(page * page_size).take(page_size)
+            .map(|((_, _, id), row, mine, action)| json!({
+                "id":id, "canOpen":show_live || row.selection(user, Speed::Correspondence).is_some(),
                 "mine":mine.map(|i| i+1), "opponent":mine.and_then(|i| row.players[1-i].name.as_deref()),
                 "opponentRank":mine.and_then(|i| row.players[1-i].rank.label()),
                 "width":row.width, "height":row.height, "ranked":row.ranked, "private":row.private,
-                "moveNo":row.moves, "phase":row.phase, "action":action, "needsOgs":reason,
+                "moveNo":row.moves, "phase":row.phase, "action":action, "needsOgs":row.unsupported(),
                 "paused":row.paused, "untimed":row.untimed(), "deadlineMs":row.expiration(),
                 "preview":if show_live { None } else { row.preview.as_deref() },
             })).collect::<Vec<_>>();
@@ -327,8 +352,7 @@ impl Roster {
             "ready"
         };
         status["roster"] = json!({"state":state, "refreshing":self.pending.is_some(),
-            "count":count, "attention":attention, "liveCount":live_count,
-            "correspondenceCount":correspondence_count, "live":show_live, "page":page, "pages":pages});
+            "count":count, "attention":attention, "liveCount":live_count, "page":page, "pages":pages});
         status["roster"]["rows"] = Value::Array(rows);
     }
 }

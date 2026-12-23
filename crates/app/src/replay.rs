@@ -32,7 +32,7 @@ fn sync(s: &mut Session, generation: u64, d: Value) {
     s.event(event(generation, json!(["game/42/gamedata", d])), 0);
 }
 fn live(s: &mut Session) {
-    s.input(json!({"action":"games","page":0,"live":true}), 0);
+    s.input(json!({"action":"live"}), 0);
     assert_eq!(s.ui.last().unwrap()["screen"], "live");
 }
 

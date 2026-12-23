@@ -4,7 +4,7 @@ Item {
     id: lobby
     property var session
     signal action(var intent)
-    readonly property bool browsing: session.screen === 'live' || session.screen === 'correspondence'
+    readonly property bool browsing: session.screen === 'live' || (session.screen === 'lobby' && !session.local)
     Loader {
         anchors.fill: parent
         active: lobby.browsing
@@ -47,17 +47,7 @@ Item {
             Stone { side: 1 }
             Stone { side: 2 }
         }
-        Item {
-            width: parent.width; height: title.height
-            Text { id: title; text: 'Goban'; font.pixelSize: 136; font.bold: true }
-            Action {
-                objectName: 'ogsBack'; label: 'Back to main lobby'; width: 480; height: 112
-                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                visible: !session.local && session.screen === 'lobby'
-                enabled: !session.busy
-                onClicked: lobby.action({action:'home'})
-            }
-        }
+        Text { text: 'Goban'; font.pixelSize: 136; font.bold: true }
         Rectangle { width: parent.width; height: 5; color: 'black' }
         Loader {
             active: lobby.session.screen === 'offline'; visible: active; width: parent.width
@@ -129,36 +119,6 @@ Item {
             visible: session.local && session.screen === 'lobby'
             label: 'New practice game'; width: parent.width; primary: true
             onClicked: lobby.action({action:'practice'})
-        }
-        Column {
-            id: choices
-            visible: !session.local && session.screen === 'lobby'; spacing: 26; width: parent.width
-            readonly property var roster: session.roster
-            readonly property string freshness: !roster ? '' : roster.refreshing ? 'Checking games…'
-                : roster.state === 'error' ? 'Could not load games. Retry inside either list.'
-                : roster.state === 'stale' ? 'Games may be out of date.' : ''
-            Text { font.pixelSize: 36; text: choices.freshness; visible: !!text }
-            Action {
-                objectName: 'playLive'; width: parent.width; height: 136
-                label: 'Play live'; enabled: !session.busy
-                onClicked: lobby.action({action:'games', live:true, page:0})
-            }
-            Text {
-                width: parent.width; font.pixelSize: 38; horizontalAlignment: Text.AlignHCenter
-                text: choices.roster && choices.roster.liveCount ? choices.roster.liveCount + ' to resume'
-                      : 'Rated Quick Match or resume a live game'
-            }
-            Item { width: 1; height: 38 }
-            Action {
-                objectName: 'correspondence'; width: parent.width; height: 136
-                label: 'Correspondence'; enabled: !session.busy
-                onClicked: lobby.action({action:'games', live:false, page:0})
-            }
-            Text {
-                width: parent.width; font.pixelSize: 38; horizontalAlignment: Text.AlignHCenter
-                text: !choices.roster || choices.roster.state === 'error' ? 'Current games'
-                      : choices.roster.attention + ' need attention   /   ' + choices.roster.correspondenceCount + ' total'
-            }
         }
         Text {
             visible: session.screen === 'queue'

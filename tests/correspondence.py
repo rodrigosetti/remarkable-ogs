@@ -193,12 +193,74 @@ async def exercise(client):
     await ui("inspect", label="Sign in with OGS", absent=["Correspondence"])
     request = await account(7, button("Sign in with OGS"))
     request.set_result([])
-    await show("Signed in as Black [17k]")
-    await button("Correspondence")
-    await show("No current correspondence games.", photo="empty")
+    await show("Black [17k]", absentLabels=["Correspondence"])
+    await show("No current correspondence games.", controls={"Play live": True, "Refresh": True},
+               absentLabels=["Previous", "Next"], absentObjects=["gameRow0"], photo="empty")
+    # Opening live options and returning must not send a matchmaking request.
+    await button("Play live")
+    await show("Rated Quick Match", controls={"Find rated game": True}, photo="quick-match")
+    await button("Back")
+    await show("No current correspondence games.")
     await refresh("Refresh", None)
     await ui("inspect", label="Retry", photo="error")
-    await refresh("Retry", snapshot(games))
+
+    # Make ID order disagree with deadline order, and waiting deadlines
+    # earlier than every attention deadline. Check every visible slot.
+    standard_games = games
+    games = {}
+    for i in range(100, 118):
+        waiting = i >= 116
+        base = standard_games[65 if waiting else 60]
+        clock = dict(base["clock"], game_id=i)
+        side = "white_time" if waiting else "black_time"
+        clock[side] = dict(thinking_time=(130 - i if waiting else 200 - i) * 3600)
+        games[i] = {**base, "game_id": i, "clock": clock,
+                    "players": dict(base["players"], white=dict(id=9, username=f"Game {i}"))}
+        games[i].pop("paused_since", None)
+
+    await refresh("Retry", snapshot({i: games[i] for i in range(100, 107)}))
+    await show("7 need attention   /   7 total", absentLabels=["Previous", "Next"],
+               absentObjects=["gameRow7"], photo="seven-games")
+    for slot, i in enumerate(range(106, 99, -1)):
+        await row(slot, f"Game {i}", "Your turn")
+
+    await refresh("Refresh", snapshot({i: games[i] for i in range(100, 108)}))
+    await show("Page 1 of 2", controls={"Previous": False, "Next": True}, absentObjects=["gameRow7"])
+    for slot, i in enumerate(range(107, 100, -1)):
+        await row(slot, f"Game {i}")
+    await button("Next")
+    await show("Page 2 of 2", controls={"Previous": True, "Next": False}, absentObjects=["gameRow1"],
+               photo="eight-games-last-page")
+    await row(0, "Game 100")
+    await button("Previous")
+
+    await refresh("Refresh", snapshot(games))
+    for page, expected in enumerate((range(115, 108, -1), range(108, 101, -1), (101, 100, 117, 116)), start=1):
+        await show(f"Page {page} of 3", controls={"Previous": page > 1, "Next": page < 3},
+                   absentObjects=[f"gameRow{len(expected)}"], photo=f"eighteen-games-page-{page}")
+        for slot, i in enumerate(expected):
+            await row(slot, f"Game {i}", "Waiting" if i >= 116 else "Your turn")
+        if page < 3:
+            await button("Next")
+
+    await open_game(101)
+    await ui("inspect", label="Pass")
+    await ui("preview", point=40, controls={"Play": True, "Cancel": True})
+    await back(101)
+    await show("Page 3 of 3")
+    await row(0, "Game 101")
+    await open_game(100)
+    await ui("inspect", label="Pass")
+    await ui("preview", point=40, controls={"Play": True, "Cancel": True})
+    for i in range(107, 118):
+        await event("active_game", dict(id=i, phase="finished"))
+        del games[i]
+    await back(100)
+    await show("7 need attention   /   7 total", absentLabels=["Previous", "Next"], photo="clamped")
+    await row(0, "Game 106")
+
+    games = standard_games
+    await refresh("Refresh", snapshot(games))
     await show("4 need attention   /   10 total", absent=["Live [1d]", "Finished", "Open", "Resume"])
     await row(0, "Cedar", "Your turn", "Black   ·   9×9   ·   Move 2   ·   Unrated", "2d 13h")
     await row(1, LONG_WHITE, "Needs scoring")
@@ -207,16 +269,20 @@ async def exercise(client):
     await row(4, "Birch [1d]", "Waiting", "Black   ·   9×9   ·   Move 3   ·   Rated", "3d 2h")
     await row(5, "Willow", "Waiting")
     await row(6, "Elm", "Waiting")
-    await row(7, "Pine", "Waiting")
     await show("Page 1 of 2", controls={"Previous": False, "Next": True})
-    await previews({0: cedar, 1: scoring, 2: maple, 3: aspen, 4: birch, 5: one_move, 6: handicap, 7: capture},
-                   "games")
+    await previews({0: cedar, 1: scoring, 2: maple, 3: aspen, 4: birch, 5: one_move, 6: handicap}, "games")
     await button("Next")
-    await row(0, "Ash", "Unsupported board size · Use OGS", enabled=False)
-    await row(1, "Alder", "Waiting")
-    await show("Page 2 of 2", controls={"Previous": True, "Next": False},
-               absent=["Live [1d]", "Finished", "Open", "Resume"])
-    await previews({0: None, 1: one_move, 2: None}, "more")
+    await row(0, "Pine", "Waiting")
+    await row(1, "Ash", "Unsupported board size · Use OGS", enabled=False)
+    await row(2, "Alder", "Waiting")
+    await show("Page 2 of 2", controls={"Previous": True, "Next": False, "Resume live game": True},
+               absent=["Live [1d]", "Finished", "Open", "Resume"], absentLabels=["Find rated game"])
+    await previews({0: capture, 1: None, 2: one_move, 3: None}, "more")
+    await button("Resume live game")
+    await row(0, "Live [1d]", "Resume")
+    await show("1 to resume", absent=["Cedar"], absentLabels=["Find rated game"], photo="live")
+    await button("Back")
+    await show("Page 2 of 2")
     await button("Previous")
     await show("Page 1 of 2")
     await refresh("Refresh", None)
@@ -225,13 +291,6 @@ async def exercise(client):
     await previews({0: cedar, 1: scoring, 2: maple}, "stale")
     await refresh("Retry", snapshot(games))
     await ui("inspect", label="Refresh")
-    await button("Back")
-    await show("1 to resume", photo="mixed-lobby")
-    await button("Play live")
-    await row(0, "Live [1d]", "Resume")
-    await show("1 to resume", absent=["Cedar", "Find rated game"], photo="live")
-    await button("Back")
-    await button("Correspondence")
 
     # Wait for both account events to render *before* returning the older GET.
     request = await client.exchange(button("Refresh"), fetch=True)
@@ -263,7 +322,7 @@ async def exercise(client):
     await row(2, "Pine", "Your turn")
     await previews({0: cedar, 1: willow, 2: cells(9, black="abba", white="gg", last="gg")}, "reconnected")
 
-    await open_game(60, point=[1272, 405])
+    await open_game(60, point=[1272, 581])
     await board(60, "turn")
     await ui("preview", point=40, controls={"Play": True, "Pass": False, "Cancel": True, "Back to games": True})
     await back(60, before_refresh={0: cedar}, photo="back-discarded-preview")
@@ -332,10 +391,11 @@ async def exercise(client):
         # The confirmed move puts Cedar last among the waiting games. The
         # opponent's reply later puts it first, and Back preserves the page.
         await button("Next" if committed else "Previous")
-        await row(0, "Cedar", "Waiting" if committed else "Your turn",
+        slot = 1 if committed else 0
+        await row(slot, "Cedar", "Waiting" if committed else "Your turn",
                   f"Black   ·   9×9   ·   Move {3 if committed else 4}   ·   Unrated")
-        await previews({0: cells(9, black="aaee", white="ii" if committed else "iibb",
-                                 last="ee" if committed else "bb")},
+        await previews({slot: cells(9, black="aaee", white="ii" if committed else "iibb",
+                                    last="ee" if committed else "bb")},
                        f"games-recovered-{move}")
         await open_game(60)
         await board(60, f"reopened-{move}")
@@ -359,13 +419,11 @@ async def exercise(client):
     await show("Cedar")
     del games[60]
     await back(60)
-    await show("5 need attention   /   8 total", absent=["Cedar", "Elm", "Next"], photo="finished-removed")
-    await button("Back")
+    await show("5 need attention   /   8 total", absent=["Cedar", "Elm"], photo="finished-removed")
     await button("Back to main lobby")
-    await ui("inspect", label="Sign in with OGS", absent=["Signed in as Black [17k]", "Correspondence"])
+    await ui("inspect", label="Sign in with OGS", absent=["Black [17k]", "Correspondence"])
     request = await account(9, button("Sign in with OGS"))
-    await show("Signed in as White")
-    await button("Correspondence")
+    await show("White")
     await show("Loading games…", absent=["Maple", "Birch", "Open"], controls={"Refresh": False})
     await previews({0: None})
     # The new account first gets an incomplete record for a reused game ID;
@@ -397,11 +455,11 @@ async def exercise(client):
     await ui("inspect", label="Refresh")
     await previews({0: cells(9, black="fi")}, "phase-refreshed")
 
-    await button("Back")
     await button("Back to main lobby")
     await ui("inspect", label="Sign in with OGS")
     await ui("quit")
     return dict(positions_checked=positions, thumbnails_checked=thumbnails, overview_gets=client.gets,
+                page_sizes={0: [], 7: [7], 8: [7, 1], 18: [7, 7, 4]},
                 subscriptions=client.opens, moves_received=client.moves, recovery=["confirmed", "not confirmed"])
 
 
@@ -488,13 +546,12 @@ async def exercise_auto_advance(client):
     await button("Back")
     response = await client.exchange(button("Sign in with OGS"), "automatch/list", {}, login=7, fetch=True, ack=False)
     response.set_result(snapshot(games))
-    await button("Correspondence")
     await ui("inspect", text="Page 1 of 2")
     await ui("row", index=0, texts=["Cedar", "Your turn"])
-    await ui("row", index=7, texts=["Ash 86", "Unsupported board size · Use OGS"], enabled=False)
+    await ui("row", index=6, texts=["Ash 85", "Unsupported board size · Use OGS"], enabled=False)
     await button("Next")
-    await ui("row", index=1, texts=["Maple", "Your turn"])
-    await ui("row", index=2, texts=[LONG_WHITE, "Needs scoring"])
+    await ui("row", index=2, texts=["Maple", "Your turn"])
+    await ui("row", index=3, texts=[LONG_WHITE, "Needs scoring"])
     await button("Previous")
 
     await open_game(source)
@@ -552,7 +609,6 @@ async def exercise_auto_advance(client):
     # Unsupported rows still need attention, and the only supported rows are Waiting.
     await advance(target, broadcast(target, "qq"))
     await ui("inspect", text="8 need attention   /   11 total")
-    await button("Back")
     await button("Back to main lobby")
     await ui("inspect", label="Sign in with OGS")
     await ui("quit")
