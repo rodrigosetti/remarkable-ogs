@@ -246,9 +246,24 @@ void Acceptance::offlineSwitch(const QJsonObject &cmd) {
     control("Chinese  /  Untimed  /  Komi 7.5", "text");
 
     const int corner = size * size - 1;
+    const bool tapPlay = cmd["tapPlay"].toBool();
+    const QJsonArray hidden = {"Play", "Cancel"};
+    const auto gesture = [&](const char *phase, int point, int preview = -1) {
+        dispatch({{"action", "gesture"}, {"size", size}, {"phase", phase}, {"point", point},
+                  {"preview", preview}, {"absentLabels", hidden}});
+    };
     QString cells(size * size, '0');
     board({{"size", size}, {"ply", 0}, {"mine", true}, {"stones", cells}, {"photo", name}});
-    dispatch({{"action", "move"}, {"size", size}, {"point", corner}});
+    if (tapPlay) {
+        gesture("press", 0, 0);
+        gesture("release", -1);
+        board({{"size", size}, {"ply", 0}, {"mine", true}, {"stones", cells}});
+        gesture("press", 0, 0);
+        gesture("drag", corner, corner);
+        gesture("release", corner);
+    } else {
+        dispatch({{"action", "move"}, {"size", size}, {"point", corner}});
+    }
     until([&] { return field("moveNo").toInt() == 2 && field("canPlay").toBool(); },
           "missing GNU Go reply after the corner tap");
     const auto grid = geometry(size);
@@ -264,9 +279,18 @@ void Acceptance::offlineSwitch(const QJsonObject &cmd) {
     cells[corner] = '1';
     cells[reply] = '2';
     board({{"size", size}, {"ply", 2}, {"mine", true}, {"stones", cells}, {"last", reply}});
-    const int preview = reply == 0 ? 1 : 0;
-    tap(grid.point(preview));
-    check(root->property("preview").toInt() == preview, "wrong preview after switching to GNU Go");
+    const int empty = reply == 0 ? 1 : 0;
+    if (tapPlay) {
+        gesture("tap", corner); // Occupied.
+        button("Resign");
+        control("Confirm resignation", "label");
+        gesture("tap", empty); // The confirmation locks the board.
+        button("Keep playing");
+        board({{"size", size}, {"ply", 2}, {"mine", true}, {"stones", cells}, {"last", reply}});
+    } else {
+        tap(grid.point(empty));
+        check(root->property("preview").toInt() == empty, "wrong preview after switching to GNU Go");
+    }
     button("Resign");
     button("Confirm resignation");
     screen("result");

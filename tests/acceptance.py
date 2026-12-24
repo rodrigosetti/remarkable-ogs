@@ -568,7 +568,14 @@ async def resume_handicap(client: Client, fixture: LiveGame, preference: int) ->
     await client.ui("lobby", selected=preference)
 
 
-async def cross_mode(client: Client, settings: Path) -> None:
+async def cross_mode(
+    client: Client,
+    settings: Path,
+    *,
+    saved_offline: int = 19,
+    saved_remote: int = 19,
+    tap_play: bool = False,
+) -> None:
     # A strict plain GTP peer makes the remote game end with territory, rather
     # than relying on an engine's play or score estimate to reach that state.
     commands = [
@@ -600,12 +607,14 @@ async def cross_mode(client: Client, settings: Path) -> None:
             connection_handler(tasks, peer), "127.0.0.1", 0
         ) as server:
             port = server.sockets[0].getsockname()[1]
-            # Old settings had a level and an address, but no dimensions.
+            # Seed the level and address without changing either saved size.
             settings.mkdir(exist_ok=True)
             (settings / "gnugo-level").write_text("0\n")
             (settings / "remote.json").write_text(json.dumps({"address": f"127.0.0.1:{port}"}))
             client.size = 9
-            await client.ui("offline-switch", saved=19, photo="offline-9")
+            await client.ui(
+                "offline-switch", saved=saved_offline, tapPlay=tap_play, photo="offline-9"
+            )
             client.size = 13
             await client.ui(
                 "remote",
@@ -613,13 +622,35 @@ async def cross_mode(client: Client, settings: Path) -> None:
                 name="Loopback GTP",
                 color=1,
                 tap=["13×13"],
-                remembered=["KataGo", "Black", "Normal", "Yes", "19×19"],
+                remembered=["KataGo", "Black", "Normal", "Yes", f"{saved_remote}×{saved_remote}"],
                 selected=["13×13"],
             )
-            await client.ui("board", ply=0, mine=True, stones="0" * 169, photo="remote-13")
-            await client.ui("move", point=168)
+            empty = "0" * 169
+            await client.ui("board", ply=0, mine=True, stones=empty, photo="remote-13")
+            hidden = ["Play", "Cancel"]
+            if tap_play:
+                await client.ui("gesture", point=0, phase="press", preview=0, absentLabels=hidden)
+                await client.ui("gesture", point=-1, phase="release", absentLabels=hidden)
+                await client.ui("board", ply=0, mine=True, stones=empty)
+                await client.ui("gesture", point=0, phase="press", preview=0, absentLabels=hidden)
+                await client.ui(
+                    "gesture", point=168, phase="drag", preview=168, absentLabels=hidden
+                )
+                await client.ui("gesture", point=168, phase="release", absentLabels=hidden)
+            else:
+                await client.ui(
+                    "gesture", point=168, preview=168, controls={"Play": True, "Cancel": True}
+                )
+                await client.ui("button", label="Play")
             cells = "0" * 168 + "1"
             await client.ui("board", ply=2, mine=True, last=-1, stones=cells)
+            if tap_play:
+                await client.ui("gesture", point=168, absentLabels=hidden)
+                await client.ui("button", label="Pass")
+                await client.ui("inspect", label="Confirm pass")
+                await client.ui("gesture", point=0)
+                await client.ui("button", label="Keep playing")
+                await client.ui("board", ply=2, mine=True, last=-1, stones=cells)
             await client.ui("move", point=-1)
             score = dict(
                 board=cells,
@@ -632,7 +663,7 @@ async def cross_mode(client: Client, settings: Path) -> None:
             await client.ui("accept", **score)
             await client.ui("finish", remote=True, result="Black wins · 161.5 points", **score)
             client.size = 9
-            await client.ui("offline-switch", saved=9, photo="offline-9-restored")
+            await client.ui("offline-switch", saved=9, tapPlay=tap_play, photo="offline-9-restored")
     client.size = 19
 
 
