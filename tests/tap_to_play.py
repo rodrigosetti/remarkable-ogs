@@ -34,7 +34,7 @@ async def exercise_tap_to_play(launch: Launch, settings: Path) -> dict[str, list
     daily.pop("clock")
 
     hidden = ["Play", "Cancel"]
-    description = "Play immediately without confirming your move."
+    description = "Lift your finger to play the stone without tapping Play."
 
     async def quiet(client: Client) -> None:
         try:
@@ -95,9 +95,11 @@ async def exercise_tap_to_play(launch: Launch, settings: Path) -> dict[str, list
     # The factory default still previews and requires Play, including on Resume.
     async with launch(7, 19, snapshot({42: live})) as client:
         await tap_control(client, "Settings")
-        await client.ui("inspect", text=description)
+        await client.ui("inspect", text="Live, offline and remote games")
+        await client.ui("inspect", text=description, photo="settings-default")
         await client.ui("setting", label="Tap to play", checked=False)
         await tap_control(client, "Back")
+        await cross_mode(client, settings)
         await signin(client)
         await resume(client, live)
         await board(client, [], mine=True)
@@ -117,9 +119,12 @@ async def exercise_tap_to_play(launch: Launch, settings: Path) -> dict[str, list
         await client.ui("quit")
 
     live = {**live, "moves": [], "clock": live["clock"].copy()}
+    # Existing installations saved this same device-wide key for live games.
+    (settings / "preferences.json").write_text('{"tap-to-play":true}\n')
     async with launch(7, 19) as client:
         await tap_control(client, "Settings")
-        for checked in (True, False, True):
+        await client.ui("setting", label="Tap to play", checked=True)
+        for checked in (False, True):
             await client.ui(
                 "setting",
                 label="Tap to play",
@@ -133,7 +138,7 @@ async def exercise_tap_to_play(launch: Launch, settings: Path) -> dict[str, list
             )
         await client.ui("setting", label="Auto-advance", checked=True, toggle=True)
         await tap_control(client, "Back")
-        await cross_mode(client, settings)  # Both engine boards still require an explicit Play.
+        await cross_mode(client, settings, saved_offline=9, saved_remote=13, tap_play=True)
         await signin(client)
         await tap_control(client, "Play live")
         await tap_control(client, "Find rated game")
@@ -199,7 +204,7 @@ async def exercise_tap_to_play(launch: Launch, settings: Path) -> dict[str, list
         await quiet(client)
         await client.ui("quit")
 
-    # A new process (same device settings) keeps the preference. It is live-only.
+    # A new process keeps the preference, but correspondence still requires Play.
     async with launch(7, 19, snapshot({42: resumed, 43: daily})) as client:
         await tap_control(client, "Settings")
         await client.ui("setting", label="Tap to play", checked=True)
@@ -254,5 +259,6 @@ async def exercise_tap_to_play(launch: Launch, settings: Path) -> dict[str, list
 
     return {
         "live": ["default off", "new", "reconnect", "resumed"],
-        "confirmation_modes": ["correspondence", "offline", "remote"],
+        "engines": ["GNU Go: preview and release", "loopback GTP: preview and release"],
+        "confirmation_modes": ["correspondence"],
     }

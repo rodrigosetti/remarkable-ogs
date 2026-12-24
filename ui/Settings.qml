@@ -22,11 +22,14 @@ Column {
         }
     }
     Rectangle { width: parent.width; height: 5; color: 'black' }
-    Text { text: 'Live'; font.pixelSize: 48; font.bold: true }
+    Text {
+        width: parent.width; wrapMode: Text.Wrap
+        text: 'Live, offline and remote games'; font.pixelSize: 48; font.bold: true
+    }
     ToggleRow {
         width: parent.width
         label: 'Tap to play'
-        description: 'Play immediately without confirming your move.'
+        description: 'Lift your finger to play the stone without tapping Play.'
         checked: settings.tapToPlay
         onToggled: checked => settings.action({action:'setpreference', key:'tap-to-play', enabled:checked})
     }

@@ -14,7 +14,7 @@ Play Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/asivery/
 
 [Install a package](#install-on-remarkable-2) · [Build from source](#build-for-remarkable-2) · [Board controls](#board-controls) · [Tests](#reproduce-the-checks) · [License](#license)
 
-**Settings** opens from the main lobby without signing in. **Live → Tap to play** is off by default. Changes save immediately and apply to this device, not an OGS account.
+**Settings** opens from the main lobby without signing in. **Tap to play** is off by default. Changes save immediately and apply to this device, not an OGS account.
 
 ## Play offline against GNU Go
 
@@ -60,7 +60,7 @@ Choose **9×9**, **13×13** or **19×19** before starting an offline or remote g
 
 In an online game **your clock is always below**; the board does not rotate. By default, on your turn, press an empty intersection, drag to adjust and release to preview. **Play** submits. To clear the preview without playing, tap its intersection again, tap **Cancel**, or drag off the grid.
 
-With **Settings → Live → Tap to play** on, lifting your finger on a legal intersection submits the move in new and resumed OGS live games. Drag to adjust before lifting, or lift off the grid to cancel. **Play** and the preview **Cancel** button are hidden. Pass and resignation still require confirmation. Correspondence, offline and remote engine games still require **Play**.
+With **Settings → Tap to play** on, lifting your finger on a legal intersection plays the stone in new and resumed OGS live games, offline GNU Go games and remote engine games. Drag to adjust before lifting, or lift off the grid to cancel. **Play** and the preview **Cancel** button are hidden. Pass and resignation still require confirmation. Correspondence always requires **Play**.
 
 For an online undo, clear any preview and choose **Request undo**. If your opponent has replied, the request can cover both moves. Check the move count in the prompt. You can **Withdraw request**; your opponent can **Accept undo** or **Decline undo**. A request does not pause the clock. Only an accepted undo changes the board, which reloads from OGS.
 
@@ -195,7 +195,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
 | `make test-release-eligibility test-release-draft` | Exercise eligibility, draft creation and interrupted uploads with disposable Git histories and a loopback release API. Requires Git and Python 3.11+; no GitHub credentials or external network access. |
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
-| `make acceptance-tap-to-play` | Check the device setting, gesture submission and confirmations in new and resumed live games against a loopback OGS peer. Verify correspondence, GNU Go and loopback GTP still require **Play**. |
+| `make acceptance-tap-to-play` | Check the saved device setting, release-to-play gestures and confirmations with loopback OGS (new and resumed live games), local GNU Go and loopback GTP. Check that turning it off restores **Play** and that correspondence always requires **Play**. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |
 | `make acceptance-correspondence` | Switch between synthetic 9×9, 13×13 and 19×19 games. Check lobby pagination and list updates, scoring, account changes, move recovery, and Auto-advance settings persistence, ordering and fallback. Screenshots and `result.json`: `dist/acceptance-correspondence/`. No GNU Go or OGS account needed. |

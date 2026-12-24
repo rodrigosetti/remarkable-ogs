@@ -177,12 +177,16 @@ impl Session {
             "canPlay":can_act && game.is_some_and(Game::my_turn),"canAct":can_act,"accepted":game.is_some_and(|g|g.accepted[mine as usize-1]),
             "score":game.and_then(|g|g.score.as_ref()),
             "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())});
+        let live = self
+            .subscription()
+            .is_some_and(|sub| sub.origin.speed() == Speed::Live);
+        status["tapToPlay"] = json!(
+            (offline.is_some() || live)
+                && self.preferences.get(TAP_TO_PLAY).copied().unwrap_or(false)
+        );
         if let Some(sub) = self.subscription() {
             status["boardToken"] = json!(sub.token);
-            let live = sub.origin.speed() == Speed::Live;
             status["correspondence"] = json!(!live);
-            status["tapToPlay"] =
-                json!(live && self.preferences.get(TAP_TO_PLAY).copied().unwrap_or(false));
             status["pending"] = json!(self.submitted().is_some());
             status["uncertain"] = json!(uncertain);
             status["canBackToGames"] = json!(self.can_back());
