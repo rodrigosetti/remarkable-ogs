@@ -12,6 +12,7 @@ Item {
     readonly property bool trying: position.trialCount > 0
     readonly property var choices: position.choices || []
     readonly property int passIndex: choices.findIndex(choice => choice.point === null)
+    readonly property int nextIndex: choices.findIndex(choice => choice.selected)
     readonly property bool confirming: !!position.confirmingExit
 
     function letter(index: int): string {
@@ -35,14 +36,12 @@ Item {
             width: Math.round(review.grid.pitch * 0.72); height: width
             x: review.grid.x + review.grid.intersection(point % review.grid.size) - width / 2
             y: review.grid.y + review.grid.intersection(Math.floor(point / review.grid.size)) - height / 2
-            color: modelData.selected ? 'black' : 'white'
-            border.width: 4; radius: 6
+            color: 'white'; border.width: 4; radius: 6
             Text {
                 objectName: 'reviewMarker' + marker.point
                 anchors.fill: parent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                 font.pixelSize: Math.round(marker.width * 0.72); font.bold: true
                 fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
-                color: marker.modelData.selected ? 'white' : 'black'
                 text: review.letter(marker.index)
             }
         }
@@ -61,8 +60,8 @@ Item {
         Text {
             x: 680; width: 288; height: parent.height; verticalAlignment: Text.AlignVCenter
             font.pixelSize: 36; font.bold: true; color: 'white'
-            visible: review.choices.length > 0
-            text: review.choices[0]?.actual ? 'A: Actual game' : 'Variations'
+            visible: !!review.choices[0]?.actual
+            text: 'A: Actual game'
         }
         Action {
             objectName: 'reviewBack'; x: 984; y: 6; width: 414; label: 'Back to library'
@@ -106,7 +105,6 @@ Item {
         objectName: 'reviewPass'; x: 1112; y: 1642; width: 244
         enabled: !review.confirming
         label: review.passIndex < 0 ? 'Pass' : review.letter(review.passIndex) + ': Pass'
-        primary: review.passIndex >= 0 && review.choices[review.passIndex].selected
         onClicked: review.action({action:'trialpass'})
     }
     component Step: Action {
@@ -119,7 +117,10 @@ Item {
         Step { label: 'First'; step: 'first'; enabled: review.canGoBack }
         Step { label: '−10'; step: 'backten'; enabled: review.canGoBack }
         Step { label: 'Previous'; step: 'previous'; enabled: review.canGoBack; primary: true }
-        Step { label: 'Next'; step: 'next'; enabled: review.canGoForward; primary: true }
+        Step {
+            label: review.nextIndex < 0 ? 'Next' : 'Next: ' + review.letter(review.nextIndex)
+            step: 'next'; enabled: review.canGoForward; primary: true
+        }
         Step { label: '+10'; step: 'forwardten'; enabled: review.canGoForward }
         Step { label: 'Last'; step: 'last'; enabled: review.canGoForward }
     }

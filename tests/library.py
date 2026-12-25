@@ -202,7 +202,7 @@ async def variations(host: str, app: str, data: Path) -> None:
         await variation_position(client, fork + " ii", "Previous")
         await variation_position(client, fork, "Previous", choices=lines)
         await ui("inspect", text="A: Actual game", photo="fork")
-        await variation_position(client, fork + " ii", "Next")
+        await variation_position(client, fork + " ii", "Next: A")
         await variation_position(client, fork, "Previous", choices=lines)
         await ui("gesture", point=decode("cd", 9))
         await variation_position(client, capture, choices="pass ee")
@@ -216,15 +216,22 @@ async def variations(host: str, app: str, data: Path) -> None:
         await variation_position(client, capture + " ee", "Discard")
         await variation_position(client, capture, "Previous", choices="pass ee")
         await variation_position(client, fork, "Previous", choices=lines)
-        await variation_position(client, capture, "Next", choices="pass ee")
-        await variation_position(client, capture + " ee", "Next")
+        await variation_position(client, capture, "Next: B", choices="pass ee")
+        await ui(
+            "inspect",
+            label="Return to main line",
+            controls=dict.fromkeys(["First", "−10", "Previous", "Next: B", "+10", "Last"], True),
+            absentLabels=["Save variation", "Discard", "Step back"],
+            photo="saved",
+        )
+        await variation_position(client, capture + " ee", "Next: B")
         await variation_position(client, capture, "Previous", choices="pass ee")
         await variation_position(client, capture + " pass", "A: Pass")
         await variation_position(client, fork, "Return to main line", choices=lines)
         await ui("gesture", point=0)
         await variation_position(client, fork + " aa")
         await variation_position(client, fork, "Previous", choices=lines)
-        await variation_position(client, fork + " aa", "Next")
+        await variation_position(client, fork + " aa", "Next: C")
         await variation_position(client, fork, "Previous", choices=lines)
         await ui("gesture", point=decode("ii", 9))
         await variation_position(client, fork + " ii")

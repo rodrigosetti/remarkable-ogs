@@ -323,7 +323,7 @@ class Acceptance : private QtDriver {
                 const auto *marker = control("reviewMarker" + key, "objectName");
                 if (expected[i] != '0' || marker->property("text").toString() != markers[key].toString() ||
                     marker->mapToScene(marker->boundingRect().center()).toPoint() != grid.point(i) ||
-                    !dark(image, grid.point(i, -25, -12)))
+                    !dark(image, grid.point(i, -25, -12)) || dark(image, grid.point(i, -20, -18)))
                     throw std::runtime_error("missing or misplaced review continuation");
                 continue;
             }

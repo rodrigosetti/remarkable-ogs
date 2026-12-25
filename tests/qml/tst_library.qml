@@ -71,7 +71,7 @@ Item {
             }
             const pass = findChild(review, 'reviewPass')
             compare(pass.label, 'B: Pass')
-            verify(pass.primary)
+            compare(findChild(review, 'review-next').label, 'Next: B')
             steps.clear()
             mouseClick(pass)
             compare(steps.signalArguments[0][0], {action:'trialpass'})
