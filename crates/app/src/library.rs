@@ -164,7 +164,10 @@ impl Library {
     /// the edit cannot be encoded, or atomic replacement fails.
     pub fn update(&self, id: GameId, edited: &GameRecord) -> io::Result<()> {
         let original = self.load(id)?;
-        if original.metadata() != edited.metadata()
+        let sgf = encode(edited)?;
+        let normalized = GameRecord::from_sgf(sgf.as_bytes())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        if original.metadata() != normalized.metadata()
             || original.setup() != edited.setup()
             || !original.played_moves().eq(edited.played_moves())
         {
@@ -173,7 +176,6 @@ impl Library {
                 "Review edits cannot change the played game",
             ));
         }
-        let sgf = encode(edited)?;
         goban_storage::replace(&self.path(id), |file| file.write_all(sgf.as_bytes()))
     }
 
