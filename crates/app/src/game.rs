@@ -2,6 +2,7 @@ use crate::{
     gtp::Engine,
     score::{Score, Scoring},
 };
+use goban_app::library::GameId;
 use goban_core::record::{Color, GameRecord, GameResult, Metadata, Player, RecordError, Source};
 use goban_core::{
     Board, BoardSize, Clock, ClockSystem, Display, PauseReason, Rules, Speed, score_accepted,
@@ -87,6 +88,13 @@ fn ogs_win(outcome: &str, winner: Color, margin: Option<f64>) -> Option<GameResu
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RecordSave {
+    Unsaved,
+    Retry(GameId),
+    Saved(GameId),
+}
+
 pub struct Game {
     pub board: Board,
     pub phase: Phase,
@@ -96,6 +104,7 @@ pub struct Game {
     engine_settings: Option<String>,
     played_date: Date,
     outcome: Option<GameResult>,
+    pub(crate) record_save: RecordSave,
     pub ranks: [PlayerRank; 2],
     pub terms: String,
     pub result: String,
@@ -137,6 +146,7 @@ impl Game {
             engine_settings: engine.settings,
             played_date: OffsetDateTime::now_utc().date(),
             outcome: None,
+            record_save: RecordSave::Unsaved,
             ranks: Default::default(),
             terms: format!("{rules}  /  Untimed  /  Komi {}", crate::gtp::KOMI),
             result: String::new(),
@@ -166,6 +176,10 @@ impl Game {
             return label;
         }
         &self.names[side]
+    }
+
+    pub(crate) fn has_record(&self) -> bool {
+        self.phase == Phase::Finished && self.outcome.is_some()
     }
 
     pub fn finished_record(&self, source: Source) -> Result<Option<GameRecord>, RecordError> {
@@ -317,6 +331,7 @@ impl Game {
             engine_settings: None,
             played_date: game_date(data).unwrap_or_else(|| OffsetDateTime::now_utc().date()),
             outcome: None,
+            record_save: RecordSave::Unsaved,
             ranks: ["black", "white"].map(|color| PlayerRank::from_player(&players[color])),
             terms,
             result: String::new(),
@@ -360,6 +375,9 @@ impl Game {
         {
             self.outcome = old.outcome;
             self.result.clone_from(&old.result);
+        }
+        if self.has_record() {
+            self.record_save = old.record_save;
         }
         for (i, side) in ["black", "white"].into_iter().enumerate() {
             if !data["players"][side]["username"].is_string() {

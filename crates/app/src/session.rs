@@ -74,6 +74,8 @@ pub enum Intent {
     Settings,
     BackFromSettings,
     Library,
+    SaveGame,
+    ReviewSavedGame,
     Review {
         id: String,
     },
@@ -290,7 +292,12 @@ impl Session {
                 Intent::Review { id } => {
                     self.review = Some(Box::new(library.open(&id)?));
                 }
-                Intent::Home => self.library = None,
+                Intent::Home => {
+                    self.library = None;
+                    if self.account.active() {
+                        self.logout();
+                    }
+                }
                 _ => {}
             }
             return Ok(());
@@ -311,6 +318,11 @@ impl Session {
                 _ => {}
             }
             return Ok(());
+        }
+        match intent {
+            Intent::SaveGame => return self.save_game(),
+            Intent::ReviewSavedGame => return self.review_saved_game(),
+            _ => {}
         }
         if let Some(offline) = &mut self.offline {
             if matches!(intent, Intent::Lobby)
@@ -567,7 +579,7 @@ impl Session {
             }
             return;
         }
-        if self.offline.is_some() || self.library.is_some() {
+        if self.offline.is_some() {
             return;
         }
         match event {

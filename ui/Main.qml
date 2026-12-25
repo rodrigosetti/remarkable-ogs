@@ -218,9 +218,27 @@ Rectangle {
                 Action { width: 642; label: root.session.accepted ? 'Accepted' : 'Accept score'; primary: true; enabled: !!root.session.canAct && !root.session.accepted; onClicked: root.send({action:'accept', proposal:root.session.proposal}) }
             }
             Row {
-                x: 48; y: 1752; spacing: 24; visible: root.screen === 'result'
-                Text { width: back.visible ? 1308 : 890; height: 100; verticalAlignment: Text.AlignVCenter; font.pixelSize: 56; font.bold: true; fontSizeMode: Text.Fit; textFormat: Text.PlainText; text: root.session.result }
-                Action { visible: !back.visible; width: 394; label: 'Lobby'; primary: true; onClicked: root.send({action:'lobby'}) }
+                x: 48; y: 1752; width: 1308; spacing: 24; visible: root.screen === 'result'
+                Text {
+                    objectName: 'resultText'
+                    width: parent.width - (saveResult.visible ? saveResult.width + 24 : 0)
+                           - (exitResult.visible ? exitResult.width + 24 : 0)
+                    height: 100; verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: 56; minimumPixelSize: 24; font.bold: true
+                    fontSizeMode: Text.HorizontalFit; elide: Text.ElideRight
+                    textFormat: Text.PlainText; text: root.session.result
+                }
+                Action {
+                    id: saveResult; objectName: 'saveResult'
+                    visible: typeof root.session.resultSaved === 'boolean'
+                    width: 328; primary: true; label: root.session.resultSaved ? 'Review game' : 'Save game'
+                    onClicked: root.send({action:root.session.resultSaved ? 'reviewsavedgame' : 'savegame'})
+                }
+                Action {
+                    id: exitResult; objectName: 'exitResult'
+                    visible: !back.visible; width: 192; primary: !saveResult.visible; label: 'Lobby'
+                    onClicked: root.send({action:'lobby'})
+                }
             }
         }
     }

@@ -1,6 +1,6 @@
 //! QML status projection. Board snapshots and clock frames precede this message.
 use super::{Operation, Session, account::Access};
-use crate::game::{Game, Phase};
+use crate::game::{Game, Phase, RecordSave};
 use crate::offline::{Offline, Opponent, pending_pass};
 use goban_core::{Clock, ClockSystem, Speed};
 use serde_json::json;
@@ -59,7 +59,9 @@ impl Session {
         uncertain: bool,
         awaiting_turn: bool,
     ) -> &str {
-        if let Some(engine) = thinking {
+        if game.is_some_and(|g| g.phase == Phase::Finished) && !self.note.is_empty() {
+            &self.note
+        } else if let Some(engine) = thinking {
             if engine.recovering {
                 "Reconnecting and restoring moves…"
             } else if engine.remote() {
@@ -180,7 +182,8 @@ impl Session {
             "blackRank":game.and_then(|g|g.ranks[0].label()),"whiteRank":game.and_then(|g|g.ranks[1].label()),
             "canPlay":can_act && game.is_some_and(Game::my_turn),"canAct":can_act,"accepted":game.is_some_and(|g|g.accepted[mine as usize-1]),
             "score":game.and_then(|g|g.score.as_ref()),
-            "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str())});
+            "proposal":game.map_or("",|g|g.proposal.as_str()),"terms":game.map_or("",|g|g.terms.as_str()),"result":game.map_or("",|g|g.result.as_str()),
+            "resultSaved":self.result_save().map(|save| matches!(save, RecordSave::Saved(_)))});
         let live = self
             .subscription()
             .is_some_and(|sub| sub.origin.speed() == Speed::Live);

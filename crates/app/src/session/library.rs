@@ -1,6 +1,7 @@
 //! Device-local browsing. Keep the sorted summaries while a review is open;
 //! only the selected record and the visible page cross their respective boundaries.
-use crate::{gtp, settings::Settings};
+use super::Session;
+use crate::{game::RecordSave, gtp, settings::Settings};
 use goban_app::library::{GameId, Library, Summary};
 use goban_core::record::{Color, GameResult, ReviewCursor, Source};
 use serde::Deserialize;
@@ -9,6 +10,54 @@ use serde_json::{Value, json};
 const PAGE_SIZE: usize = 8;
 const LIST_ERROR: &str = "Could not read the Game Library. Try again.";
 const OPEN_ERROR: &str = "Could not open this game. Try again or choose another game.";
+const SAVE_ERROR: &str = "Could not save this game. Try again.";
+
+impl Session {
+    pub(super) fn result_save(&self) -> Option<RecordSave> {
+        let game = self.current_game()?;
+        (game.has_record() && self.record_source().is_some() && self.submitted().is_none())
+            .then_some(game.record_save)
+    }
+
+    pub(super) fn save_game(&mut self) -> Result<(), String> {
+        let id = match self.result_save() {
+            Some(RecordSave::Unsaved) => None,
+            Some(RecordSave::Retry(id)) => Some(id),
+            _ => return Ok(()),
+        };
+        let record = self.finished_record().map_err(|_| SAVE_ERROR)?;
+        let record = record.expect("saveable result");
+        let id = id.unwrap_or_else(|| GameId::for_record(&record));
+        let game = match &mut self.offline {
+            Some(offline) => offline.game.as_mut(),
+            None => self.game.as_mut(),
+        }
+        .expect("saveable board");
+        game.record_save = RecordSave::Retry(id);
+        let store = self.settings.library().ok_or(SAVE_ERROR)?;
+        store.save(id, &record).map_err(|_| SAVE_ERROR)?;
+        game.record_save = RecordSave::Saved(id);
+        Ok(())
+    }
+
+    pub(super) fn review_saved_game(&mut self) -> Result<(), String> {
+        let Some(RecordSave::Saved(id)) = self.result_save() else {
+            return Ok(());
+        };
+        let mut browser = Browser::new(&self.settings)?;
+        let review = Review::open(&browser.store, id)?;
+        if let Some(index) = browser.games.iter().position(|game| game.id == id) {
+            browser.set_page(index / PAGE_SIZE);
+        }
+        // Leave the finished board only after the saved file opened successfully.
+        if self.offline.take().is_none() {
+            self.leave();
+        }
+        self.library = Some(browser);
+        self.review = Some(Box::new(review));
+        Ok(())
+    }
+}
 
 pub(super) struct Browser {
     store: Library,

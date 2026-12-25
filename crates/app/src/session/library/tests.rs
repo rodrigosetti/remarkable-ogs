@@ -54,6 +54,32 @@ fn send(session: &mut Session, intent: Value) -> Value {
 }
 
 #[test]
+fn duplicate_save_intents_do_not_review_or_publish_twice() {
+    use crate::game::Game;
+    use goban_core::BoardSize;
+
+    let games = Games::new();
+    let mut s = games.session();
+    s.input(json!({"action":"offline"}), 0);
+    let mut game = Game::offline(1, gtp::Engine::gnugo(0), false, BoardSize::Nine);
+    game.finish_resignation(2);
+    s.offline.as_mut().unwrap().game = Some(game);
+    for _ in 0..2 {
+        s.input(json!({"action":"savegame"}), 0);
+        let status = s.ui.pop().unwrap();
+        assert_eq!(status["screen"], "result");
+        assert_eq!(status["resultSaved"], true);
+        assert_eq!(status["note"], "");
+        assert!(s.requests.is_empty());
+    }
+    assert_eq!(fs::read_dir(games.0.join("library")).unwrap().count(), 1);
+    s.ui.clear();
+    let review = send(&mut s, json!({"action":"reviewsavedgame"}));
+    assert_eq!(review["screen"], "review");
+    assert_eq!(review["result"], "W+R");
+}
+
+#[test]
 fn empty_then_paged_same_names_recover_on_the_same_page() {
     let games = Games::new();
     let mut s = games.session();
