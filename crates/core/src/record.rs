@@ -195,6 +195,11 @@ impl GameRecord {
     }
 
     #[must_use]
+    pub fn into_metadata(self) -> Metadata {
+        self.metadata
+    }
+
+    #[must_use]
     pub fn setup(&self) -> &Setup {
         &self.setup
     }
