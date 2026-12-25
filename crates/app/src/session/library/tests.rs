@@ -178,7 +178,7 @@ fn empty_then_paged_same_names_recover_on_the_same_page() {
     assert_eq!(
         rows[0],
         json!({"id":"ogs-3","black":"Jun","blackRank":"3d","white":"Lee",
-        "whiteRank":null,"date":"2026-01-03","source":"OGS","size":9,"result":"W+2.5"})
+        "whiteRank":null,"date":"2026-01-03","source":"OGS","size":9,"result":"W+2.5","selected":false})
     );
     fs::write(broken, "truncated").unwrap();
     for id in ["ogs-3", "ogs-11", "../outside"] {
@@ -198,6 +198,55 @@ fn empty_then_paged_same_names_recover_on_the_same_page() {
     send(&mut s, json!({"action":"home"}));
     s.input(json!({"action":"offline"}), 1);
     assert_eq!(s.ui.last().unwrap()["screen"], "offline");
+}
+
+#[test]
+fn delete_requires_confirmation_and_ignores_stale_intents() {
+    let games = Games::new();
+    for day in 1..=9 {
+        games.seed(day, 9, 0, "");
+    }
+    let mut s = games.session();
+    for action in [
+        "library",
+        "confirmdelete",
+        "selectgames",
+        "requestdelete",
+        "confirmdelete",
+    ] {
+        assert_eq!(send(&mut s, json!({"action":action}))["screen"], "library");
+    }
+    send(&mut s, json!({"action":"toggleselection","id":"ogs-9"}));
+    send(&mut s, json!({"action":"page","page":1}));
+    send(&mut s, json!({"action":"toggleselection","id":"ogs-8"}));
+    assert_eq!(
+        send(&mut s, json!({"action":"review","id":"ogs-1"}))["screen"],
+        "library"
+    );
+    send(&mut s, json!({"action":"requestdelete"}));
+    for intent in [
+        json!({"action":"toggleselection","id":"ogs-1"}),
+        json!({"action":"page","page":0}),
+        json!({"action":"home"}),
+    ] {
+        let status = send(&mut s, intent);
+        assert_eq!(status["library"]["page"], 1);
+        assert_eq!(status["library"]["confirmation"], "Delete Jun vs Lee?");
+    }
+    send(&mut s, json!({"action":"canceldelete"}));
+    send(&mut s, json!({"action":"confirmdelete"}));
+    assert_eq!(fs::read_dir(games.0.join("library")).unwrap().count(), 9);
+
+    send(&mut s, json!({"action":"requestdelete"}));
+    let status = send(&mut s, json!({"action":"confirmdelete"}));
+    assert_eq!(status["library"]["page"], 0);
+    assert_eq!(status["note"], "Deleted 1 saved game.");
+    for day in 1..=9 {
+        assert_eq!(
+            games.0.join(format!("library/ogs-{day}.sgf")).exists(),
+            day != 9
+        );
+    }
 }
 
 #[test]

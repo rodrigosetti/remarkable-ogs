@@ -26,7 +26,9 @@ Tap a row to open the final position of the played game. **First** shows the set
 
 **Back to library** returns to the same page. If a game can’t open, choose another row or retry. **Back to main lobby** leaves the library.
 
-<img src="docs/library.png" width="320" alt="Game Library with eight saved games and page controls"> <img src="docs/review.png" width="320" alt="Read-only review of a saved game with move navigation below the board">
+To remove saved games, tap **Select**, then tap rows to check or uncheck them. Selections carry across pages. Tap **Delete**, check the game name or selected count, then tap **Confirm delete**. **Keep games** returns to your selection without deleting anything; **Cancel** leaves selection mode. Deletion removes only the confirmed local SGFs, including any review edits stored in them. It does not change games on OGS, your account, or your settings.
+
+<img src="docs/library.png" width="320" alt="Game Library with eight saved games and page controls"> <img src="docs/review.png" width="320" alt="Read-only review of a saved game with move navigation below the board"> <img src="docs/library-delete.png" width="320" alt="Confirmation before deleting four local games selected across two pages">
 
 ## Play offline against GNU Go
 
@@ -207,7 +209,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
 | `make test-release-eligibility test-release-draft` | Exercise eligibility, draft creation and interrupted uploads with disposable Git histories and a loopback release API. Requires Git and Python 3.11+; no GitHub credentials or external network access. |
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
-| `make acceptance-library` | Browse isolated synthetic SGFs, check rendered moves on all three board sizes and return to offline GNU Go. Screenshots: `dist/acceptance-library/`. |
+| `make acceptance-library` | Browse isolated synthetic SGFs, check rendered moves on all three board sizes, return to offline GNU Go, then verify selection, confirmation, partial deletion and persistence through the host UI. Screenshots: `dist/acceptance-library/`. |
 | `make acceptance-tap-to-play` | Check the saved device setting, release-to-play gestures and confirmations with loopback OGS (new and resumed live games), local GNU Go and loopback GTP. Check that turning it off restores **Play** and that correspondence always requires **Play**. |
 | `make acceptance-result-save` | Check result controls, local save and direct review at tablet size with GNU Go, loopback GTP and loopback OGS live and correspondence fixtures. Screenshots: `dist/acceptance-result-save/`. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |

@@ -28,9 +28,10 @@ Item {
             const rows = []
             for (let i = 0; i < 8; ++i)
                 rows.push({id:'ogs-900719925474099' + i, black:'Jun', blackRank:'3d', white:'Lee',
-                           date:'2026-04-05', result:'W+2.5', size:9, source:'OGS'})
+                           date:'2026-04-05', result:'W+2.5', size:9, source:'OGS', selected:false})
             lobby.session = {screen:'library',local:true,online:false,busy:false,note:'',
-                             library:{page:0,pages:2,count:10,rows:rows}}
+                             library:{page:0,pages:2,count:10,rows:rows,selecting:false,
+                                      selectedCount:0,confirmation:null}}
             verify(waitForRendering(lobby))
             verify(!findChild(lobby, 'signIn').visible)
             const last = findChild(lobby, 'gameRow7')

@@ -74,6 +74,14 @@ pub enum Intent {
     Settings,
     BackFromSettings,
     Library,
+    SelectGames,
+    CancelSelection,
+    ToggleSelection {
+        id: String,
+    },
+    RequestDelete,
+    CancelDelete,
+    ConfirmDelete,
     SaveGame,
     ReviewSavedGame,
     Review {
@@ -287,12 +295,24 @@ impl Session {
             return Ok(());
         }
         if let Some(library) = &mut self.library {
+            if library.confirming() {
+                match intent {
+                    Intent::CancelDelete => library.cancel_delete(),
+                    Intent::ConfirmDelete => self.note = library.confirm_delete(),
+                    _ => {}
+                }
+                return Ok(());
+            }
             match intent {
                 Intent::Page { page } => library.set_page(page),
-                Intent::Review { id } => {
+                Intent::SelectGames => library.select(),
+                Intent::CancelSelection => library.cancel_selection(),
+                Intent::ToggleSelection { id } => library.toggle(&id),
+                Intent::RequestDelete => library.request_delete(),
+                Intent::Review { id } if !library.selecting() => {
                     self.review = Some(Box::new(library.open(&id)?));
                 }
-                Intent::Home => {
+                Intent::Home if !library.selecting() => {
                     self.library = None;
                     if self.account.active() {
                         self.logout();

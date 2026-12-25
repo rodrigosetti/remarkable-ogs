@@ -156,6 +156,15 @@ impl Library {
         load_file(id, &self.path(id))
     }
 
+    /// Delete the local SGF, including any review data embedded in it.
+    ///
+    /// # Errors
+    /// Returns an error if the path no longer holds this game's SGF or removal fails.
+    pub fn delete(&self, id: GameId) -> io::Result<()> {
+        self.load(id)?;
+        fs::remove_file(self.path(id))
+    }
+
     /// Atomically publish review edits. The original metadata, setup and played
     /// moves must be unchanged. This also keeps the game's browse position stable.
     ///
