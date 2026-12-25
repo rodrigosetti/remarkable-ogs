@@ -95,6 +95,46 @@ Item {
             compare(requests.signalArguments[1][0], {action:'startoffline',level:9,color:2,size:9})
         }
 
+        function test_remoteKeyboardDismissal(): void {
+            const options = {opponent:'katago',rank:-10,year:1970,color:1,variety:'normal',resign:true}
+            lobby.session = {screen:'remote',local:true,online:false,host:'',port:19190,
+                             options:options,size:19,note:'',busy:false}
+            verify(waitForRendering(lobby))
+            const host = findChild(lobby, 'remoteHost')
+            const port = findChild(lobby, 'remotePort')
+            const done = actionNamed(lobby, 'Done')
+            mouseClick(host)
+            for (const digit of '192.168.100.254') keyClick(digit)
+            verify(waitForRendering(lobby))
+            verify(host.activeFocus && done.visible)
+            mouseClick(done)
+            verify(!host.activeFocus && !done.visible)
+            compare(host.text, '192.168.100.254')
+            mouseClick(host)
+            mouseClick(port)
+            verify(port.activeFocus && done.visible)
+            keyClick(Qt.Key_End)
+            keyClick(Qt.Key_Backspace)
+            keyClick(Qt.Key_1)
+            keyClick(Qt.Key_Return)
+            verify(!port.activeFocus && !done.visible)
+            compare(port.text, '19191')
+            mouseClick(host)
+            mouseClick(lobby, 60, 120)
+            verify(!host.activeFocus && !done.visible)
+            mouseClick(port)
+            const white = actionNamed(lobby, 'White')
+            mouseClick(white)
+            verify(white.primary)
+            verify(!port.activeFocus && !done.visible)
+            compare(requests.count, 0)
+            mouseClick(findChild(lobby, 'startRemote'))
+            compare(requests.signalArguments[0][0],
+                    {action:'startremote',host:'192.168.100.254',port:19191,size:19,
+                     options:Object.assign({}, options, {color:2})})
+            lobby.session = saved
+        }
+
         function test_remoteRetryPreservesSettingsAndFitsTablet(): void {
             const options = {opponent:'modern',rank:-19,year:1970,color:1,variety:'normal',resign:true}
             const config = {screen:'remote',local:true,online:false,connection:'Remote engine',

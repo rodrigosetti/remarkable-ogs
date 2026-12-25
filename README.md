@@ -26,7 +26,7 @@ Two consecutive passes bring up GNU Go's proposed dead stones. Tap groups to cor
 
 ## Play against a remote engine
 
-Choose **Remote engine** instead of signing in. Enter the server’s private IPv4 address and TCP port. Goban also accepts loopback for testing. Use a trusted connection only: there’s **no authentication or encryption**. You don’t need an OGS account.
+Choose **Remote engine** instead of signing in. Enter the server’s private IPv4 address and TCP port. Tap **Done** beside the port or tap outside the fields to close the keyboard. Goban also accepts loopback for testing. Use a trusted connection only: there’s **no authentication or encryption**. You don’t need an OGS account.
 
 Choose an opponent without restarting the server:
 

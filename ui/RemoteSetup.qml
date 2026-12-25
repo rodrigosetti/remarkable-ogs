@@ -45,11 +45,34 @@ Column {
     component Heading: Text {
         font.pixelSize: 38; font.bold: true
     }
+    function finishEditing(): void {
+        InputMethod.commit()
+        setup.forceActiveFocus()
+        InputMethod.hide()
+    }
+    MouseArea {
+        id: outside
+        parent: setup.parent
+        anchors.fill: parent
+        z: 1
+        visible: host.activeFocus || port.activeFocus
+        onPressed: mouse => {
+            // Let the same press reach the field or button underneath.
+            mouse.accepted = false
+            if (!host.contains(host.mapFromItem(outside, mouse.x, mouse.y))
+                    && !port.contains(port.mapFromItem(outside, mouse.x, mouse.y))
+                    && !done.contains(done.mapFromItem(outside, mouse.x, mouse.y)))
+                setup.finishEditing()
+        }
+    }
     component Field: TextInput {
         id: field
         height: 112; padding: 20; verticalAlignment: TextInput.AlignVCenter
         font.pixelSize: 48; selectByMouse: true
-        cursorDelegate: Rectangle { width: 3; color: 'black'; visible: field.activeFocus }
+        onAccepted: setup.finishEditing()
+        cursorDelegate: Component {
+            Rectangle { width: 3; color: 'black'; visible: field.activeFocus }
+        }
         Rectangle {
             anchors.fill: parent; color: 'transparent'
             border.width: field.activeFocus ? 7 : 2
@@ -61,7 +84,7 @@ Column {
             spacing: 10
             Heading { text: 'Private IPv4 address' }
             Field {
-                id: host; objectName: 'remoteHost'; width: 728
+                id: host; objectName: 'remoteHost'; width: 624
                 maximumLength: 15; inputMethodHints: Qt.ImhFormattedNumbersOnly
                 validator: RegularExpressionValidator { regularExpression: /[0-9.]*/ }
             }
@@ -70,10 +93,17 @@ Column {
             spacing: 10
             Heading { text: 'Port' }
             Field {
-                id: port; objectName: 'remotePort'; width: 364
+                id: port; objectName: 'remotePort'; width: 232
                 maximumLength: 5; inputMethodHints: Qt.ImhDigitsOnly
                 validator: RegularExpressionValidator { regularExpression: /[0-9]*/ }
             }
+        }
+        Action {
+            id: done
+            anchors.bottom: parent.bottom
+            width: 212; height: host.height; label: 'Done'; primary: true
+            visible: outside.visible
+            onClicked: setup.finishEditing()
         }
     }
     Rectangle { width: parent.width; height: 3; color: 'black' }
