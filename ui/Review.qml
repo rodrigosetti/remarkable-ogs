@@ -11,7 +11,23 @@ Item {
     readonly property bool canGoForward: session.moveNo < position.total
     readonly property bool trying: position.trialCount > 0
     readonly property var choices: position.choices || []
-    readonly property int passIndex: choices.findIndex(choice => choice.point === null)
+    readonly property var pending: position.pending || []
+    // Imported SGFs may have multiple annotated lines at one point or pass.
+    readonly property var markers: {
+        const byPoint = new Map()
+        const result = []
+        choices.forEach((choice, index) => {
+            const key = choice.point ?? -1
+            if (byPoint.has(key)) byPoint.get(key).shared = true
+            else {
+                const marker = {point:key, index:index, shared:false}
+                byPoint.set(key, marker)
+                result.push(marker)
+            }
+        })
+        return result
+    }
+    readonly property var passMarker: markers.find(marker => marker.point < 0)
     readonly property int nextIndex: choices.findIndex(choice => choice.selected)
     readonly property bool confirming: !!position.confirmingExit
 
@@ -24,14 +40,17 @@ Item {
         return label
     }
 
+    function markerLabel(marker: var): string {
+        return letter(marker.index) + (marker.shared ? '+' : '')
+    }
+
     // Visual only: the board handles press, drag, cancellation and release.
     Repeater {
-        model: review.choices
+        model: review.markers
         Rectangle {
             id: marker
-            required property int index
             required property var modelData
-            readonly property int point: modelData.point ?? -1
+            readonly property int point: modelData.point
             visible: point >= 0
             width: Math.round(review.grid.pitch * 0.72); height: width
             x: review.grid.x + review.grid.intersection(point % review.grid.size) - width / 2
@@ -42,7 +61,7 @@ Item {
                 anchors.fill: parent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                 font.pixelSize: Math.round(marker.width * 0.72); font.bold: true
                 fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
-                text: review.letter(marker.index)
+                text: review.markerLabel(marker.modelData)
             }
         }
     }
@@ -70,7 +89,25 @@ Item {
     }
     SavedPlayers {
         x: 48; y: 138; width: (mainLine.visible ? mainLine.x : 1356) - x - 16
-        visible: !review.trying && !review.session.note; game: review.session
+        visible: !review.trying && !review.session.note && !review.pending.length; game: review.session
+    }
+    Row {
+        x: 48; y: 123; spacing: 16; visible: review.pending.length > 0
+        Text {
+            id: prompt
+            height: 100; verticalAlignment: Text.AlignVCenter; font.pixelSize: 36
+            text: 'Choose line:'
+        }
+        ListView {
+            width: (mainLine.visible ? mainLine.x : 1356) - 48 - prompt.width - 32
+            height: 100; clip: true; orientation: ListView.Horizontal; spacing: 12
+            model: review.pending
+            delegate: Action {
+                required property int modelData
+                width: 148; label: review.letter(modelData)
+                onClicked: review.action({action:'followchoice', index:modelData})
+            }
+        }
     }
     Action {
         id: mainLine
@@ -104,7 +141,7 @@ Item {
     Action {
         objectName: 'reviewPass'; x: 1112; y: 1642; width: 244
         enabled: !review.confirming
-        label: review.passIndex < 0 ? 'Pass' : review.letter(review.passIndex) + ': Pass'
+        label: review.passMarker ? review.markerLabel(review.passMarker) + ': Pass' : 'Pass'
         onClicked: review.action({action:'trialpass'})
     }
     component Step: Action {

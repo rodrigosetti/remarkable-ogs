@@ -80,6 +80,7 @@ async def variation_position(
         if move == "cd":
             cells[decode("cc", 9)] = "0"
     vertex = "pass" if last < 0 else gtp_vertex(last, 9)
+    labels = choices.split()
     await client.ui(
         "review",
         ply=len(moves),
@@ -87,9 +88,9 @@ async def variation_position(
         last=last,
         message=f"Last: {'Black' if len(moves) % 2 else 'White'} {vertex}",
         markers={
-            decode(move, 9): chr(ord("A") + i)
-            for i, move in enumerate(choices.split())
-            if move != "pass"
+            decode(move, 9): chr(ord("A") + i) + ("+" if labels.count(move) > 1 else "")
+            for i, move in enumerate(labels)
+            if move != "pass" and labels.index(move) == i
         },
         absentLabels=["Play", "Resign", "Undo"],
         **({"step": step} if step else {}),
@@ -242,6 +243,33 @@ async def variations(host: str, app: str, data: Path) -> None:
     print(
         "PASS review variations: ko, exit, retry, siblings, nested and endpoint lines after restart"
     )
+
+    # The same first move can have separate annotated subtrees in an imported record.
+    imported = prefix + "(;B[ii];W[hi])(;B[];W[gi])(;B[ii]C[another];W[fi])(;B[];W[ei]))"
+    path.write_text(imported)
+    async with process(host, "library-acceptance", app, **env) as device:
+        client = Client(device, 9)
+        ui = client.ui
+        await ui("button", label="Game Library")
+        await ui("open-saved", index=0)
+        await variation_position(client, end)
+        await variation_position(client, fork + " ii", "Previous")
+        shared = "ii pass ii pass"
+        await variation_position(client, fork, "Previous", choices=shared)
+        await ui("gesture", point=decode("ii", 9))
+        await ui(
+            "inspect", label="C", controls={"A": True}, absentLabels=["B", "D"], photo="shared"
+        )
+        await variation_position(client, fork + " ii", "C")
+        await variation_position(client, fork + " ii fi", "Next")
+        await variation_position(client, fork, "Return to main line", choices=shared)
+        await ui("button", label="B+: Pass")
+        await ui("inspect", label="D", controls={"B": True}, absentLabels=["A", "C"])
+        await variation_position(client, fork + " pass", "D")
+        await variation_position(client, fork + " pass ei", "Next")
+        await ui("quit")
+    assert path.read_text() == imported
+    print("PASS imported variations: shared points and passes select distinct subtrees")
 
 
 async def select_count(client: Client, count: int) -> None:

@@ -5,7 +5,7 @@ use crate::{game::RecordSave, gtp, settings::Settings};
 use goban_app::library::{GameId, Library, Summary};
 use goban_core::{
     Board,
-    record::{Color, GameResult, ReviewCursor, Source},
+    record::{Color, GameResult, NodeId, ReviewCursor, Source},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -230,6 +230,8 @@ pub enum Step {
 pub(super) struct Review {
     id: GameId,
     cursor: ReviewCursor<'static>,
+    // Letter index and exact child, only while disambiguating a shared move.
+    pending: Vec<(usize, NodeId)>,
     trial: Option<Board>,
     confirming_exit: bool,
 }
@@ -242,6 +244,7 @@ impl Review {
         Ok(Self {
             id,
             cursor,
+            pending: Vec::new(),
             trial: None,
             confirming_exit: false,
         })
@@ -250,6 +253,14 @@ impl Review {
     // Only an explicit exit returns true. While trying moves, neither normal
     // navigation nor a stale live-board intent may move the branch point.
     pub fn handle(&mut self, intent: &Intent, library: &Browser) -> Result<bool, String> {
+        if let Intent::FollowChoice { index } = intent {
+            if let Some(&(_, child)) = self.pending.iter().find(|(i, _)| i == index) {
+                self.cursor.select_continuation(child);
+                self.pending.clear();
+            }
+            return Ok(false);
+        }
+        self.pending.clear();
         if self.confirming_exit {
             match intent {
                 Intent::KeepTrying => self.confirming_exit = false,
@@ -331,11 +342,20 @@ impl Review {
         }
         if self.show_choices() {
             let record = self.cursor.record();
-            let child = self
-                .cursor
-                .continuations()
-                .find(|&id| record.node(id).unwrap().movement().unwrap().point == point);
-            if let Some(child) = child {
+            let first = {
+                let mut matches =
+                    self.cursor.continuations().enumerate().filter(|&(_, id)| {
+                        record.node(id).unwrap().movement().unwrap().point == point
+                    });
+                let first = matches.next();
+                if let (Some(a), Some(b)) = (first, matches.next()) {
+                    self.pending.extend([a, b]);
+                    self.pending.extend(matches);
+                    return Ok(());
+                }
+                first
+            };
+            if let Some((_, child)) = first {
                 self.cursor.select_continuation(child);
                 return Ok(());
             }
@@ -383,6 +403,7 @@ impl Review {
             "lastBlack":last.is_some() && board.turn() == 2,
             "variation":cursor.variation_selected(), "choices":self.choices(),
             "trialCount":board.history().len() - cursor.move_number(),
+            "pending":Value::from_iter(self.pending.iter().map(|&(index, _)| json!(index))),
             "confirmingExit":self.confirming_exit});
     }
 }

@@ -283,6 +283,44 @@ fn marked_moves_follow_the_selected_line_and_illegal_first_taps_stay_in_review()
 }
 
 #[test]
+fn identical_sibling_moves_and_passes_keep_distinct_destinations() {
+    let games = Games::new();
+    let path = games.seed(
+        1,
+        9,
+        2,
+        "(;B[aa];W[bb])(;B[];W[cc])(;B[aa];W[dd])(;B[];W[ee])",
+    );
+    let original = fs::read(&path).unwrap();
+    let mut s = games.session();
+    send(&mut s, json!({"action":"library"}));
+    send(&mut s, json!({"action":"review","id":"ogs-1"}));
+    for index in 0..4 {
+        send(&mut s, json!({"action":"navigate","step":"first"}));
+        let kind = index % 2;
+        let action = if kind == 0 { "trialstone" } else { "trialpass" };
+        let pending = send(&mut s, json!({"action":action,"point":0}));
+        assert_eq!(pending["review"]["pending"], json!([kind, kind + 2]));
+        assert_eq!(pending["moveNo"], 0);
+        assert_eq!(
+            send(&mut s, json!({"action":"followchoice","index":1-kind})),
+            pending
+        );
+        let branch = send(&mut s, json!({"action":"followchoice","index":index}));
+        assert_eq!(branch["moveNo"], 1);
+        assert_eq!(branch["review"]["variation"], index != 0);
+        assert_eq!(branch["review"]["trialCount"], 0);
+        assert_eq!(
+            send(&mut s, json!({"action":"followchoice","index":index})),
+            branch
+        );
+        let leaf = send(&mut s, json!({"action":"navigate","step":"next"}));
+        assert_eq!(leaf["review"]["last"], (index + 1) * 10);
+    }
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
 fn library_open_failure_stays_visible_during_ogs_reconnect() {
     use crate::session::Intent;
     use goban_ogs::Event;
