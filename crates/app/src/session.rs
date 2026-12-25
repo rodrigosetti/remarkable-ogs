@@ -1,5 +1,6 @@
 mod account;
 mod board;
+mod library;
 mod matchmaking;
 mod presentation;
 #[cfg(test)]
@@ -72,6 +73,14 @@ pub enum Intent {
     Home,
     Settings,
     BackFromSettings,
+    Library,
+    Review {
+        id: String,
+    },
+    Navigate {
+        step: library::Step,
+    },
+    BackToLibrary,
     SetPreference {
         key: String,
         enabled: bool,
@@ -127,6 +136,8 @@ pub struct Session {
     settings: Settings,
     preferences: BTreeMap<String, bool>,
     show_settings: bool,
+    library: Option<library::Browser>,
+    review: Option<Box<library::Review>>,
     quick_match_size: BoardSize,
     account: Account,
     roster: roster::Roster,
@@ -153,6 +164,8 @@ impl Session {
             preferences: settings.preferences(),
             settings,
             show_settings: false,
+            library: None,
+            review: None,
             account: Account::new(local),
             roster: roster::Roster::default(),
             activity: Activity::Lobby,
@@ -263,6 +276,25 @@ impl Session {
     }
 
     fn act(&mut self, intent: Intent, now: u64) -> Result<(), String> {
+        if let Some(review) = &mut self.review {
+            match intent {
+                Intent::Navigate { step } => review.navigate(step),
+                Intent::BackToLibrary => self.review = None,
+                _ => {}
+            }
+            return Ok(());
+        }
+        if let Some(library) = &mut self.library {
+            match intent {
+                Intent::Page { page } => library.set_page(page),
+                Intent::Review { id } => {
+                    self.review = Some(Box::new(library.open(&id)?));
+                }
+                Intent::Home => self.library = None,
+                _ => {}
+            }
+            return Ok(());
+        }
         if self.show_settings {
             match intent {
                 Intent::BackFromSettings => self.show_settings = false,
@@ -294,14 +326,16 @@ impl Session {
             return offline.action(intent, &mut self.ui);
         }
         if !self.account.active() {
-            self.launch_action(&intent);
-            return Ok(());
+            return self.launch_action(&intent);
         }
         self.active_action(intent, now)
     }
 
-    fn launch_action(&mut self, intent: &Intent) {
+    fn launch_action(&mut self, intent: &Intent) -> Result<(), String> {
         match intent {
+            Intent::Library if self.account.access == Access::Launch => {
+                self.library = Some(library::Browser::new(&self.settings)?);
+            }
             Intent::Settings if self.account.access == Access::Launch => {
                 self.show_settings = true;
             }
@@ -317,6 +351,7 @@ impl Session {
                 }
             }
         }
+        Ok(())
     }
 
     fn active_action(&mut self, intent: Intent, now: u64) -> Result<(), String> {
@@ -532,7 +567,7 @@ impl Session {
             }
             return;
         }
-        if self.offline.is_some() {
+        if self.offline.is_some() || self.library.is_some() {
             return;
         }
         match event {

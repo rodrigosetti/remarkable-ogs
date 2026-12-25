@@ -10,6 +10,14 @@ Item {
     // Qt 6.4 Loader creates a new context for sourceComponent. A zero-or-one
     // Repeater keeps these pages lazy and creates them in their bound context.
     Repeater {
+        model: lobby.session.screen === 'library' ? 1 : 0
+        GameLibrary {
+            anchors.fill: parent
+            session: lobby.session
+            onAction: intent => lobby.action(intent)
+        }
+    }
+    Repeater {
         model: lobby.browsing ? 1 : 0
         Games {
             anchors.fill: parent
@@ -59,7 +67,7 @@ Item {
     }
     Column {
         visible: !lobby.session.pairing && lobby.session.screen !== 'remote'
-                 && lobby.session.screen !== 'settings' && !lobby.browsing
+                 && lobby.session.screen !== 'settings' && lobby.session.screen !== 'library' && !lobby.browsing
         x: 144; y: lobby.session.screen === 'lobby' ? 84 : 210; width: 1116
         spacing: lobby.session.screen === 'lobby' ? 28 : 42
         Row {
@@ -135,10 +143,18 @@ Item {
                     }
                 }
             }
-            Action {
-                objectName: 'openSettings'; width: parent.width; label: 'Settings'
-                enabled: !lobby.session.busy && !lobby.session.leaving
-                onClicked: lobby.action({action:'settings'})
+            Row {
+                spacing: 24
+                Action {
+                    objectName: 'openLibrary'; width: 546; label: 'Game Library'
+                    enabled: !lobby.session.busy && !lobby.session.leaving
+                    onClicked: lobby.action({action:'library'})
+                }
+                Action {
+                    objectName: 'openSettings'; width: 546; label: 'Settings'
+                    enabled: !lobby.session.busy && !lobby.session.leaving
+                    onClicked: lobby.action({action:'settings'})
+                }
             }
         }
         Action {

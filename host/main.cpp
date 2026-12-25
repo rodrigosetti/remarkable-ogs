@@ -368,7 +368,8 @@ int main(int argc, char **argv) {
     QProcess child;
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("GOBAN_HOST", "1");
-    const bool localGame = mode == "offline-acceptance" || mode == "remote-acceptance";
+    const bool localGame = mode == "offline-acceptance" || mode == "remote-acceptance" ||
+                           mode == "library-acceptance";
     const bool acceptance = mode == "acceptance" || localGame;
     const bool test = mode == "probe" || mode == "profile" || mode == "signin" || acceptance;
     if (test) {

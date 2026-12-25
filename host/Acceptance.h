@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
+#include <QSignalSpy>
 #include <cmath>
 
 // Read QML labels for synchronization; inspect rendered pixels for the board.
@@ -285,6 +286,22 @@ class Acceptance : private QtDriver {
             control(cmd["message"].toString(), "text");
             controls(cmd);
         }
+        position(cmd);
+    }
+    void review(const QJsonObject &cmd) {
+        screen("review");
+        QSignalSpy changes(root, SIGNAL(sessionChanged()));
+        if (cmd.contains("step"))
+            button(cmd["step"].toString());
+        ply = cmd["ply"].toInt();
+        until([&] { return field("moveNo").toInt() == ply; }, "review move number");
+        control(cmd["message"].toString(), "text");
+        controls(cmd);
+        position(cmd);
+        if (cmd.contains("step") && changes.count() != 1)
+            throw std::runtime_error("review step did not publish exactly one destination");
+    }
+    void position(const QJsonObject &cmd) {
         const auto grid = geometry(expectedSize(cmd));
         const auto expected = cmd["stones"].toString();
         until([&] { return grid.item->property("paints").toInt() > 0; }, "board never painted");
@@ -447,6 +464,11 @@ class Acceptance : private QtDriver {
             for (const char *key : {"black", "white"})
                 if (root->property(key).value<QJSValue>().property("text").toString() != "--:--")
                     throw std::runtime_error("clock survived Back");
+        } else if (action == "review") {
+            review(cmd);
+        } else if (action == "open-saved") {
+            screen("library");
+            button("gameRow" + QString::number(cmd["index"].toInt()), "objectName");
         } else if (action == "board") {
             board(cmd);
         } else if (action == "button") {

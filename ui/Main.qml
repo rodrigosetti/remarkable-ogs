@@ -48,7 +48,8 @@ Rectangle {
                     (confirming === 'pass' && (!msg.canPlay || msg.handicapLeft)))
                 confirming = ''
             if (msg.proposal !== session.proposal) board.clearPreview()
-            board.showScore(msg.score)
+            if (msg.review) board.sync(msg.review.cells, msg.review.last ?? -1, msg.size)
+            else board.showScore(msg.score)
             session = msg; break
         case 'board': board.sync(msg.cells, msg.last, msg.size); break
         case 'delta': board.delta(msg.changes, msg.last); break
@@ -77,7 +78,28 @@ Rectangle {
         id: surface
         width: 1404; height: 1872; anchors.centerIn: parent
         scale: Math.min(root.width / width, root.height / height)
-        Lobby { anchors.fill: parent; session: root.session; visible: !root.inGame; onAction: intent => root.send(intent) }
+        Lobby {
+            anchors.fill: parent; session: root.session; visible: !root.inGame && root.screen !== 'review'
+            onAction: intent => root.send(intent)
+        }
+        Repeater {
+            model: root.screen === 'review' ? 1 : 0
+            Review {
+                anchors.fill: parent; session: root.session
+                onAction: intent => root.send(intent)
+            }
+        }
+        Board {
+            id: board; objectName: 'board'; y: 234
+            visible: root.inGame || root.screen === 'review'
+            side: root.session.mine
+            playable: root.screen === 'play' && !!root.session.canPlay && !root.confirming && !root.recovering
+            scoring: root.screen === 'scoring' && !!root.session.canAct && !root.recovering
+            tapToPlay: !!root.session.tapToPlay
+            boardToken: root.session.boardToken || 0
+            onPlay: point => root.play(point)
+            onMark: point => root.send({action:'mark',point:point})
+        }
         Item {
             anchors.fill: parent; visible: root.inGame
             Rectangle { width: 1404; height: back.visible ? 84 : 64; color: 'black' }
@@ -125,15 +147,6 @@ Rectangle {
                     return (root.undo.mine ? 'You asked to undo ' : 'Opponent asks to undo ') +
                            moves + '. This does not pause the clock.'
                 }
-            }
-            Board {
-                id: board; objectName: 'board'; y: 234
-                side: root.session.mine; playable: !!root.session.canPlay && !root.confirming && !root.recovering
-                scoring: root.screen === 'scoring' && !!root.session.canAct && !root.recovering
-                tapToPlay: !!root.session.tapToPlay
-                boardToken: root.session.boardToken || 0
-                onPlay: point => root.play(point)
-                onMark: point => root.send({action:'mark',point:point})
             }
             GameClock { id: bottomClock; y: 1638; side: root.session.mine }
             Row {
