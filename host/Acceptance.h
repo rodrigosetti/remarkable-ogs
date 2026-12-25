@@ -474,7 +474,7 @@ class Acceptance : private QtDriver {
         } else if (action == "board") {
             board(cmd);
         } else if (action == "button") {
-            button(cmd["label"].toString());
+            tap(*control(cmd["label"].toString(), "label", cmd["includeDisabled"].toBool()));
         } else if (action == "undo") {
             const bool mine = cmd["mine"].toBool();
             const int count = cmd["count"].toInt();

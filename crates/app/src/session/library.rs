@@ -6,6 +6,7 @@ use goban_app::library::{GameId, Library, Summary};
 use goban_core::record::{Color, GameResult, ReviewCursor, Source};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const PAGE_SIZE: usize = 8;
 const LIST_ERROR: &str = "Could not read the Game Library. Try again.";
@@ -63,6 +64,13 @@ pub(super) struct Browser {
     store: Library,
     games: Vec<Summary>,
     page: usize,
+    selection: Option<Selection>,
+}
+
+#[derive(Default)]
+struct Selection {
+    ids: BTreeSet<GameId>,
+    confirmation: Option<String>,
 }
 
 impl Browser {
@@ -73,6 +81,7 @@ impl Browser {
             store,
             games,
             page: 0,
+            selection: None,
         })
     }
 
@@ -85,6 +94,84 @@ impl Browser {
         &self.games[start..self.games.len().min(start + PAGE_SIZE)]
     }
 
+    pub fn selecting(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    pub fn confirming(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.confirmation.is_some())
+    }
+
+    pub fn select(&mut self) {
+        if !self.games.is_empty() && !self.selecting() {
+            self.selection = Some(Selection::default());
+        }
+    }
+
+    pub fn cancel_selection(&mut self) {
+        self.selection = None;
+    }
+
+    pub fn toggle(&mut self, id: &str) {
+        let Ok(id) = id.parse::<GameId>() else { return };
+        if self.rows().iter().any(|game| game.id == id)
+            && let Some(selection) = &mut self.selection
+            && !selection.ids.remove(&id)
+        {
+            selection.ids.insert(id);
+        }
+    }
+
+    pub fn request_delete(&mut self) {
+        let Some(selection) = &mut self.selection else {
+            return;
+        };
+        selection.confirmation = match selection.ids.len() {
+            0 => None,
+            1 => self
+                .games
+                .iter()
+                .find(|game| selection.ids.contains(&game.id))
+                .map(|game| format!("Delete {} vs {}?", game.black.name, game.white.name)),
+            count => Some(format!("Delete {count} saved games?")),
+        };
+    }
+
+    pub fn cancel_delete(&mut self) {
+        if let Some(selection) = &mut self.selection {
+            selection.confirmation = None;
+        }
+    }
+
+    pub fn confirm_delete(&mut self) -> String {
+        let Some(mut selection) = self.selection.take() else {
+            return String::new();
+        };
+        let count = selection.ids.len();
+        selection.ids.retain(|&id| self.store.delete(id).is_ok());
+        let deleted = selection.ids.len();
+        let failed = count - deleted;
+        let mut note = match (deleted, failed) {
+            (1, 0) => "Deleted 1 saved game.".into(),
+            (_, 0) => format!("Deleted {deleted} saved games."),
+            (0, 1) => "Could not delete the selected game.".into(),
+            (0, _) => format!("Could not delete any of the {failed} selected games."),
+            (_, _) => {
+                format!("Deleted {deleted} of {count} selected games. Could not delete {failed}.")
+            }
+        };
+        if let Ok(games) = self.store.list() {
+            self.games = games;
+        } else {
+            self.games.retain(|game| !selection.ids.contains(&game.id));
+            note.push_str(" Could not refresh the library. Reopen it to retry.");
+        }
+        self.set_page(self.page);
+        note
+    }
+
     pub fn page(&self) -> Value {
         let rows = self.rows().iter().map(|game| {
             let source = match game.source {
@@ -95,10 +182,13 @@ impl Browser {
             json!({"id":game.id.to_string(), "date":game.played_date, "source":source,
                 "size":game.size.side(), "result":result_label(game.result),
                 "black":game.black.name, "blackRank":game.black.rank,
-                "white":game.white.name, "whiteRank":game.white.rank})
+                "white":game.white.name, "whiteRank":game.white.rank,
+                "selected":self.selection.as_ref().is_some_and(|selection| selection.ids.contains(&game.id))})
         });
         let mut page = json!({"page":self.page, "pages":self.games.len().div_ceil(PAGE_SIZE),
-            "count":self.games.len()});
+            "count":self.games.len(), "selecting":self.selecting(),
+            "selectedCount":self.selection.as_ref().map_or(0, |selection| selection.ids.len()),
+            "confirmation":self.selection.as_ref().and_then(|selection| selection.confirmation.as_deref())});
         page["rows"] = Value::Array(rows.collect());
         page
     }

@@ -64,6 +64,163 @@ async def navigate(client: Client, step: str, ply: int) -> None:
     await client.ui("inspect", text="White to play" if ply % 2 else "Black to play")
 
 
+async def select_count(client: Client, count: int) -> None:
+    await client.ui(
+        "inspect",
+        screen="library",
+        text=f"{count} selected   /   Tap games to select or deselect",
+        controls={"Delete": count > 0},
+        absentLabels=["Confirm delete", "Back to library"],
+    )
+
+
+async def deletion(host: str, app: str, data: Path) -> None:
+    data.mkdir()
+    library = data / "library"
+    seed(library)
+    preferences = data / "preferences.json"
+    preferences.write_text('{"tap-to-play":true}')
+    unrelated = library / "unrelated.sgf"
+    unrelated.write_text("not a saved game")
+    records = {path.name: path.read_bytes() for path in library.glob("*.sgf")}
+
+    def check_files() -> None:
+        actual = {path.name: path.read_bytes() for path in library.iterdir() if path.is_file()}
+        assert actual == records
+        assert preferences.read_text() == '{"tap-to-play":true}'
+
+    host_env = {"GOBAN_OFFLINE_DIR": str(data), "GOBAN_TEST_PLAYER": "delete"}
+    async with process(host, "library-acceptance", app, **host_env) as device:
+        client = Client(device, 9)
+        ui = client.ui
+        await ui("button", label="Game Library")
+        await ui("button", label="Select")
+        await select_count(client, 0)
+        await ui("button", label="Delete", includeDisabled=True)
+        await select_count(client, 0)
+        await ui("open-saved", index=0)
+        await select_count(client, 1)
+        await ui("open-saved", index=0)
+        await select_count(client, 0)
+        await ui("open-saved", index=0)
+        await ui("button", label="Cancel")
+        await ui(
+            "inspect", screen="library", label="Select", absentLabels=["Delete", "Confirm delete"]
+        )
+        check_files()
+        await ui("open-saved", index=0)
+        await ui("inspect", screen="review")
+        await ui("button", label="Back to library")
+
+        await ui("button", label="Select")
+        await select_count(client, 0)
+        await ui("open-saved", index=0)
+        await select_count(client, 1)
+        await ui("row", index=0, texts=["✓", "2026-04-12"])
+        await ui("button", label="Delete")
+        await ui("inspect", text="Delete You vs Engine?", controls={"Confirm delete": True})
+        await ui("open-saved", index=0)  # Outside the modal: must not open or uncheck.
+        check_files()
+        await ui("button", label="Keep games")
+        await ui("inspect", label="Delete")
+        await select_count(client, 1)
+        check_files()
+        await ui("button", label="Delete")
+        await ui("button", label="Confirm delete")
+        await ui("inspect", text="Deleted 1 saved game.", label="Select")
+        del records["local-aaaaaaaaaaaa40008000000000000012.sgf"]
+        check_files()
+
+        await ui("button", label="Select")
+        await select_count(client, 0)
+        await ui("row", index=0, texts=["2026-04-11"])
+        await ui("open-saved", index=0)
+        await select_count(client, 1)
+        await ui("button", label="Next")
+        await ui("inspect", text="Page 2 of 2")
+        for index in range(3):
+            await ui("open-saved", index=index)
+            await select_count(client, index + 2)
+        await ui("button", label="Previous")
+        await ui("row", index=0, texts=["✓", "2026-04-11"])
+        await ui("inspect", text="Page 1 of 2", photo="selection")
+        await ui("button", label="Next")
+        await ui("button", label="Delete")
+        await ui("inspect", text="Delete 4 saved games?", photo="confirm-delete")
+        # A new first row arrives after selection: deleting by current slots would
+        # hit a different game. It must survive the exact-ID confirmation.
+        records["ogs-20.sgf"] = (
+            records["ogs-1.sgf"]
+            .replace(b"XOGSID[1]", b"XOGSID[20]")
+            .replace(b"2026-04-01", b"2026-04-20")
+        )
+        (library / "ogs-20.sgf").write_bytes(records["ogs-20.sgf"])
+        await ui("button", label="Confirm delete")
+        await ui("inspect", text="Deleted 4 saved games.", absentLabels=["Previous", "Next"])
+        await ui("row", index=0, texts=["2026-04-20"])
+        for name in (
+            "local-aaaaaaaaaaaa40008000000000000011.sgf",
+            "ogs-3.sgf",
+            "ogs-2.sgf",
+            "ogs-1.sgf",
+        ):
+            del records[name]
+        check_files()
+
+        await ui("button", label="Select")
+        await select_count(client, 0)
+        await ui("open-saved", index=0)
+        await select_count(client, 1)
+        await ui("open-saved", index=1)
+        await select_count(client, 2)
+        await ui("button", label="Delete")
+        await ui("inspect", text="Delete 2 saved games?")
+        # Replace a selected SGF with an unrelated directory before confirmation.
+        # The basename is not sufficient authority to remove its contents.
+        blocked = library / "ogs-20.sgf"
+        blocked.rename(data / "moved.sgf")
+        blocked.mkdir()
+        (blocked / "keep").write_text("unrelated")
+        await ui("button", label="Confirm delete")
+        await ui("inspect", text="Deleted 1 of 2 selected games. Could not delete 1.")
+        await ui("row", index=0, texts=["2026-04-09"])
+        await ui("inspect", absentObjects=["gameRow6"])
+        assert (data / "moved.sgf").read_bytes() == records.pop("ogs-20.sgf")
+        del records["ogs-10.sgf"]
+        check_files()
+        await ui("quit")
+
+    async with process(host, "library-acceptance", app, **host_env) as device:
+        client = Client(device, 9)
+        ui = client.ui
+        await ui("button", label="Game Library")
+        for index, day in enumerate(range(9, 3, -1)):
+            await ui("row", index=index, texts=[f"2026-04-{day:02}"])
+        await ui("inspect", absentObjects=["gameRow6"])
+        await ui("button", label="Select")
+        await select_count(client, 0)
+        for index in range(6):
+            await ui("open-saved", index=index)
+            await select_count(client, index + 1)
+        await ui("button", label="Delete")
+        await ui("inspect", text="Delete 6 saved games?")
+        await ui("button", label="Confirm delete")
+        await ui("inspect", text="No saved games yet.", absentLabels=["Previous", "Next", "Select"])
+        await ui("quit")
+    records = {unrelated.name: records[unrelated.name]}
+    check_files()
+    assert (blocked / "keep").read_text() == "unrelated"
+
+    async with process(host, "library-acceptance", app, **host_env) as device:
+        ui = Client(device, 9).ui
+        await ui("button", label="Game Library")
+        await ui("inspect", text="No saved games yet.", absentObjects=["gameRow0"])
+        await ui("quit")
+    print(
+        "PASS Game Library deletion: both cancels, stable IDs across pages, partial failure and restart"
+    )
+
+
 async def exercise(host: str, app: str) -> None:
     data = Path(os.environ["GOBAN_OFFLINE_DIR"]) / "synthetic"
     data.mkdir()
@@ -134,6 +291,7 @@ async def exercise(host: str, app: str) -> None:
         await ui("inspect", label="Undo", photo="playing")
         await ui("quit")
     print("PASS Game Library: pagination, recovery, review pixels and return to offline play")
+    await deletion(host, app, data.parent / "deletion")
 
 
 if __name__ == "__main__":
