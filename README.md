@@ -16,6 +16,16 @@ Play Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/asivery/
 
 **Settings** opens from the main lobby without signing in. **Tap to play** is off by default. Changes save immediately and apply to this device, not an OGS account.
 
+## Review saved games
+
+Choose **Game Library** in the main lobby. No sign-in, network or engine is needed. The list shows games saved on this device, newest played date first. Each row shows Black and White, known ranks, date, source, board size and result (`B+R` means Black won by resignation, `W+T` means White won on time). Use **Previous** and **Next** to change pages. This browser reads existing Goban records; finishing a game does not yet save it here.
+
+Tap a row to open the final position of the played game. **First** shows the setup before move 1. Step with **Previous** and **Next**, jump with **−10** and **+10**, or return to **Last**. Below the board you’ll see the move number, total, side to play and last move or pass. Tapping the board never plays a stone, even with **Tap to play** on.
+
+**Back to library** returns to the same page. If a game can’t open, choose another row or retry. **Back to main lobby** leaves the library.
+
+<img src="docs/library.png" width="320" alt="Game Library with eight saved games and page controls"> <img src="docs/review.png" width="320" alt="Read-only review of a saved game with move navigation below the board">
+
 ## Play offline against GNU Go
 
 On the tablet, open **AppLoad → Goban → Offline game**. No computer, account or network connection is needed. Offline games cannot affect your OGS rating.
@@ -195,6 +205,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make test` | Rust rules, clocks, IPC, OAuth and loopback WebSocket replay; Qt Quick gesture and rating tests; host smoke test and idle sign-in. No production writes. |
 | `make test-release-eligibility test-release-draft` | Exercise eligibility, draft creation and interrupted uploads with disposable Git histories and a loopback release API. Requires Git and Python 3.11+; no GitHub credentials or external network access. |
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
+| `make acceptance-library` | Browse isolated synthetic SGFs, check rendered moves on all three board sizes and return to offline GNU Go. Screenshots: `dist/acceptance-library/`. |
 | `make acceptance-tap-to-play` | Check the saved device setting, release-to-play gestures and confirmations with loopback OGS (new and resumed live games), local GNU Go and loopback GTP. Check that turning it off restores **Play** and that correspondence always requires **Play**. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |

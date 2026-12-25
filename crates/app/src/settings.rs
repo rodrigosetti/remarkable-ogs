@@ -38,6 +38,12 @@ impl Settings {
         Self(Some(dir))
     }
 
+    pub fn library(&self) -> Option<goban_app::library::Library> {
+        self.0
+            .as_deref()
+            .map(goban_app::library::Library::in_data_directory)
+    }
+
     fn read(&self, file: &str) -> Option<String> {
         fs::read_to_string(self.0.as_ref()?.join(file)).ok()
     }

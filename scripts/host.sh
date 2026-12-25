@@ -20,9 +20,9 @@ if [[ $1 = board-acceptance ]]; then
     mkdir -p "$GOBAN_TEST_DIR"
     exec python3 -B tests/acceptance_board.py "$build/goban-host"
 fi
-if [[ $1 = acceptance || $1 = acceptance-correspondence || $1 = acceptance-tap-to-play || $1 = acceptance-beta || $1 = offline-acceptance || $1 = remote-acceptance ]]; then
+if [[ $1 = acceptance || $1 = acceptance-correspondence || $1 = acceptance-tap-to-play || $1 = acceptance-beta || $1 = offline-acceptance || $1 = remote-acceptance || $1 = library-acceptance ]]; then
     export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1
-    if [[ $1 = offline-acceptance || $1 = remote-acceptance ]]; then
+    if [[ $1 = offline-acceptance || $1 = remote-acceptance || $1 = library-acceptance ]]; then
         command -v gnugo >/dev/null || { echo 'GNU Go is required on PATH' >&2; exit 1; }
         suite="acceptance-${1%-acceptance}"
         app="$PWD/.work/$suite"
@@ -31,6 +31,10 @@ if [[ $1 = acceptance || $1 = acceptance-correspondence || $1 = acceptance-tap-t
         trap 'rm -rf "$settings"' EXIT
         export GOBAN_OFFLINE_DIR="$settings" GOBAN_PAIRING=0 GOBAN_TEST_DIR="dist/$suite"
         mkdir -p "$GOBAN_TEST_DIR"
+        if [[ $1 = library-acceptance ]]; then
+            python3 -B tests/library.py "$build/goban-host" "$app"
+            exit 0
+        fi
         if [[ $1 = remote-acceptance ]]; then
             rm -f "$GOBAN_TEST_DIR"/*-failure.png
             python3 -B tests/remote.py "$build/goban-host" "$app"

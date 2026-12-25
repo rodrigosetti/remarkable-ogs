@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := doctor
 .PHONY: doctor bootstrap build dev live emulator example linux-smoke test test-release-eligibility test-release-draft profile screenshots package-rm2 package-rm2-release
-.PHONY: acceptance acceptance-correspondence acceptance-tap-to-play acceptance-beta acceptance-board acceptance-offline acceptance-remote katago
+.PHONY: acceptance acceptance-correspondence acceptance-tap-to-play acceptance-beta acceptance-board acceptance-library acceptance-offline acceptance-remote katago
 
 .PHONY: quality-tools quality
 quality-tools:
@@ -52,6 +52,9 @@ acceptance acceptance-correspondence acceptance-tap-to-play acceptance-beta:
 
 acceptance-board:
 	@bash scripts/host.sh board-acceptance
+
+acceptance-library: build
+	@bash scripts/host.sh library-acceptance
 
 acceptance-offline: build
 	@command -v gnugo >/dev/null || { echo 'Install gnugo first'; exit 1; }

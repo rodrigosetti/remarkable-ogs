@@ -9,7 +9,11 @@ const TAP_TO_PLAY: &str = "tap-to-play";
 
 impl Session {
     fn screen(&self, game: Option<&Game>, remote: bool) -> &'static str {
-        if self.show_settings {
+        if self.review.is_some() {
+            "review"
+        } else if self.library.is_some() {
+            "library"
+        } else if self.show_settings {
             "settings"
         } else if self.offline.is_some() && game.is_none() {
             if remote { "remote" } else { "offline" }
@@ -130,7 +134,7 @@ impl Session {
             Some(Opponent::Remote(settings)) => (None, settings),
             None => (None, None),
         };
-        let local = self.local || offline.is_some();
+        let local = self.local || offline.is_some() || self.library.is_some();
         let screen = self.screen(game, remote);
         let connection = self.connection(remote, disconnected);
         let playing = game.filter(|g| g.phase == Phase::Play);
@@ -209,6 +213,11 @@ impl Session {
         }
         if matches!(screen, "lobby" | "live") && !local {
             self.roster.lobby(self.account.user, &mut status);
+        }
+        if let Some(review) = &self.review {
+            review.present(&mut status);
+        } else if let Some(library) = &self.library {
+            status["library"] = library.page();
         }
         self.ui.push(status);
     }

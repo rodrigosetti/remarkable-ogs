@@ -11,7 +11,7 @@ use tokio::{
 const FILES: &[u8] = b"ABCDEFGHJKLMNOPQRST";
 pub const KOMI: f64 = 7.5;
 
-fn vertex(size: BoardSize, point: Option<usize>) -> String {
+pub(crate) fn vertex(size: BoardSize, point: Option<usize>) -> String {
     let n = size.side();
     match point {
         Some(p) => format!("{}{}", FILES[p % n] as char, n - p / n),

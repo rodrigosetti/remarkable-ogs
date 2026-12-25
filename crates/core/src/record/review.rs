@@ -1,6 +1,6 @@
 use super::{Color, GameRecord, Move, Node, NodeId};
 use crate::Board;
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewError {
@@ -22,11 +22,11 @@ impl std::error::Error for ReviewError {}
 
 /// An independent board and selected line through a finished record.
 ///
-/// Node IDs refer to the borrowed record, including the root at move zero.
+/// Node IDs refer to the record, including the root at move zero.
 /// Walking backward keeps the selected line; it does not select a new variation.
 #[derive(Debug)]
 pub struct ReviewCursor<'a> {
-    record: &'a GameRecord,
+    record: Cow<'a, GameRecord>,
     board: Board,
     line: Vec<NodeId>,
     // Index of the first divergence, i.e. the last node shared with play.
@@ -39,21 +39,38 @@ impl<'a> ReviewCursor<'a> {
     /// # Errors
     /// Rejects unsupported handicap or illegal moves anywhere in the tree.
     pub fn new(record: &'a GameRecord) -> Result<Self, ReviewError> {
+        Self::open(Cow::Borrowed(record))
+    }
+
+    /// Keep a loaded record alive for the lifetime of the review session.
+    ///
+    /// # Errors
+    /// Rejects the same records as [`Self::new`].
+    pub fn from_owned(record: GameRecord) -> Result<Self, ReviewError> {
+        Self::open(Cow::Owned(record))
+    }
+
+    fn open(record: Cow<'a, GameRecord>) -> Result<Self, ReviewError> {
         let handicap = u8::try_from(record.metadata().handicap).map_err(|_| ReviewError {
             node: GameRecord::ROOT,
             reason: "Unsupported handicap".into(),
         })?;
-        let board = initial_board(record, handicap);
-        validate(record, board.clone())?;
+        let board = initial_board(&record, handicap);
+        validate(&record, board.clone())?;
 
         let mut cursor = Self {
+            line: Vec::with_capacity(record.played_len() + 1),
             record,
             board,
-            line: Vec::with_capacity(record.played_len() + 1),
             played_fork: None,
         };
         cursor.extend_line(GameRecord::ROOT, Node::played_next);
         Ok(cursor)
+    }
+
+    #[must_use]
+    pub fn metadata(&self) -> &super::Metadata {
+        self.record.metadata()
     }
 
     #[must_use]
@@ -84,20 +101,20 @@ impl<'a> ReviewCursor<'a> {
     /// `None` at setup; a pass is a colored move with no point.
     #[must_use]
     pub fn last_move(&self) -> Option<Move> {
-        node(self.record, self.current_node()).movement()
+        node(&self.record, self.current_node()).movement()
     }
 
     /// The played child (when present), then the saved review children in order.
     /// Children at the played endpoint are choices, not implicit next moves.
     pub fn continuations(&self) -> impl Iterator<Item = NodeId> + '_ {
-        children(node(self.record, self.current_node()))
+        children(node(&self.record, self.current_node()))
     }
 
     /// Select and enter a child of the current node. An explicitly selected
     /// review child follows first children to the next leaf by default.
     /// Returns false without changing the cursor if the ID is not a choice here.
     pub fn select_continuation(&mut self, child: NodeId) -> bool {
-        let current = node(self.record, self.current_node());
+        let current = node(&self.record, self.current_node());
         let ply = self.move_number();
         let follow: fn(&Node) -> Option<NodeId> = if current.played_next() == Some(child) {
             self.played_fork = None;
@@ -158,16 +175,16 @@ impl<'a> ReviewCursor<'a> {
         if target < self.move_number() {
             // Replaying only the ancestor path restores captures and repetition
             // history without retaining a full Board (and history) per move.
-            self.board = initial_board(self.record, self.board.handicap());
+            self.board = initial_board(&self.record, self.board.handicap());
         }
         for &id in &self.line[1..][self.move_number()..target] {
-            apply(self.record, &mut self.board, id).expect("review tree was validated");
+            apply(&self.record, &mut self.board, id).expect("review tree was validated");
         }
     }
 
     fn extend_line(&mut self, start: NodeId, next: impl Fn(&Node) -> Option<NodeId>) {
         self.line.extend(std::iter::successors(Some(start), |&id| {
-            next(node(self.record, id))
+            next(node(&self.record, id))
         }));
     }
 }

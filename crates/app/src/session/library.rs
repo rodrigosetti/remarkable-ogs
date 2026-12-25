@@ -1,0 +1,128 @@
+//! Device-local browsing. Keep the sorted summaries while a review is open;
+//! only the selected record and the visible page cross their respective boundaries.
+use crate::{gtp, settings::Settings};
+use goban_app::library::{GameId, Library, Summary};
+use goban_core::record::{Color, GameResult, ReviewCursor, Source};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const PAGE_SIZE: usize = 8;
+const LIST_ERROR: &str = "Could not read the Game Library. Try again.";
+const OPEN_ERROR: &str = "Could not open this game. Try again or choose another game.";
+
+pub(super) struct Browser {
+    store: Library,
+    games: Vec<Summary>,
+    page: usize,
+}
+
+impl Browser {
+    pub fn new(settings: &Settings) -> Result<Self, String> {
+        let store = settings.library().ok_or(LIST_ERROR)?;
+        let games = store.list().map_err(|_| LIST_ERROR)?;
+        Ok(Self {
+            store,
+            games,
+            page: 0,
+        })
+    }
+
+    pub fn set_page(&mut self, page: usize) {
+        self.page = page.min(self.games.len().saturating_sub(1) / PAGE_SIZE);
+    }
+
+    fn rows(&self) -> &[Summary] {
+        let start = self.page * PAGE_SIZE;
+        &self.games[start..self.games.len().min(start + PAGE_SIZE)]
+    }
+
+    pub fn page(&self) -> Value {
+        let rows = self.rows().iter().map(|game| {
+            let source = match game.source {
+                Source::Offline => "Offline",
+                Source::Remote => "Remote engine",
+                Source::Ogs { .. } => "OGS",
+            };
+            json!({"id":game.id.to_string(), "date":game.played_date, "source":source,
+                "size":game.size.side(), "result":result_label(game.result),
+                "black":game.black.name, "blackRank":game.black.rank,
+                "white":game.white.name, "whiteRank":game.white.rank})
+        });
+        let mut page = json!({"page":self.page, "pages":self.games.len().div_ceil(PAGE_SIZE),
+            "count":self.games.len()});
+        page["rows"] = Value::Array(rows.collect());
+        page
+    }
+
+    pub fn open(&self, id: &str) -> Result<Review, String> {
+        let id = id.parse().map_err(|_| OPEN_ERROR)?;
+        if !self.rows().iter().any(|game| game.id == id) {
+            return Err(OPEN_ERROR.into());
+        }
+        Review::open(&self.store, id)
+    }
+}
+
+fn result_label(result: GameResult) -> String {
+    let side = |color| if color == Color::Black { 'B' } else { 'W' };
+    match result {
+        GameResult::Points { winner, margin } => format!("{}+{margin}", side(winner)),
+        GameResult::Resignation { winner } => format!("{}+R", side(winner)),
+        GameResult::Timeout { winner } => format!("{}+T", side(winner)),
+        GameResult::Draw => "Draw".into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    First,
+    BackTen,
+    Previous,
+    Next,
+    ForwardTen,
+    Last,
+}
+
+pub(super) struct Review(ReviewCursor<'static>);
+
+impl Review {
+    pub fn open(store: &Library, id: GameId) -> Result<Self, String> {
+        let record = store.load(id).map_err(|_| OPEN_ERROR)?;
+        let mut cursor = ReviewCursor::from_owned(record).map_err(|_| OPEN_ERROR)?;
+        cursor.end();
+        Ok(Self(cursor))
+    }
+
+    pub fn navigate(&mut self, step: Step) {
+        match step {
+            Step::First => self.0.start(),
+            Step::BackTen => self.0.back_ten(),
+            Step::Previous => self.0.step_back(),
+            Step::Next => self.0.step_forward(),
+            Step::ForwardTen => self.0.forward_ten(),
+            Step::Last => self.0.end(),
+        }
+    }
+
+    // Publish the destination and its labels together, never intermediate boards.
+    pub fn present(&self, status: &mut Value) {
+        let cursor = &self.0;
+        let meta = cursor.metadata();
+        let last = cursor.last_move();
+        status["size"] = json!(meta.size.side());
+        status["moveNo"] = json!(cursor.move_number());
+        status["turn"] = json!(cursor.position().turn());
+        status["black"] = json!(meta.black.name);
+        status["white"] = json!(meta.white.name);
+        status["blackRank"] = json!(meta.black.rank);
+        status["whiteRank"] = json!(meta.white.rank);
+        status["result"] = json!(result_label(meta.result));
+        status["review"] = json!({"total":cursor.line_total(), "cells":cursor.position().cells(),
+            "last":last.and_then(|m| m.point), "vertex":last.map(|m| gtp::vertex(meta.size, m.point)),
+            "lastBlack":last.is_some_and(|m| m.color == Color::Black)});
+    }
+}
+
+#[cfg(test)]
+mod tests;
