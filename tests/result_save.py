@@ -50,24 +50,19 @@ async def review(
 ) -> None:
     await client.ui("button", label=REVIEW)
     await client.ui("review", ply=ply, last=last, stones=stones, message=message, photo=photo)
-    await client.ui("gesture", point=40, absentLabels=[*HIDDEN, "Play", "Pass", "Resign"])
-    await client.ui("review", ply=ply, last=last, stones=stones, message=message)
+    await client.ui("inspect", label="Pass", absentLabels=[*HIDDEN, "Play", "Resign"])
+    await client.ui("gesture", phase="press", point=40, preview=40)
     if connected:
-        await client.ui("button", label="Try moves")
-        await client.ui("inspect", label="Pass")
-        await client.ui("gesture", phase="press", point=40, preview=40)
         await client.ws.send(json.dumps(["active_game", {"id": 42, "phase": "finished"}]))
-        await client.ui("gesture", phase="release", point=40, afterReviewStatus=True)
-        await client.ui(
-            "review",
-            ply=2,
-            last=40,
-            stones=stones[:40] + "2" + stones[41:],
-            message="Last: White E5",
-        )
-        await client.ui(
-            "review", step="Discard", ply=ply, last=last, stones=stones, message=message
-        )
+    await client.ui("gesture", phase="release", point=40, afterReviewStatus=connected)
+    await client.ui(
+        "review",
+        ply=ply + 1,
+        last=40,
+        stones=stones[:40] + ("2" if ply % 2 else "1") + stones[41:],
+        message="Last: White E5" if ply % 2 else "Last: Black E5",
+    )
+    await client.ui("review", step="Discard", ply=ply, last=last, stones=stones, message=message)
     await client.ui("button", label="Back to library")
     await client.ui("inspect", screen="library", label="Back to main lobby")
 

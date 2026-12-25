@@ -142,14 +142,7 @@ fn connected_review_never_submits_trial_actions() {
     let games = Games::new();
     let mut s = review_finished_ogs_game(&games);
     s.requests.clear();
-    for action in [
-        "trymoves",
-        "trialpass",
-        "play",
-        "pass",
-        "savevariation",
-        "mainline",
-    ] {
+    for action in ["trialpass", "play", "pass", "savevariation", "mainline"] {
         s.input(json!({"action":action, "point":0}), 0);
         assert!(s.requests.is_empty(), "{action} submitted {:?}", s.requests);
         assert!(s.game.is_none() && s.offline.is_none());
@@ -173,7 +166,6 @@ fn stale_reviewer_keeps_the_trial_without_overwriting_another_branch() {
     for session in [&mut first, &mut second] {
         send(session, json!({"action":"library"}));
         send(session, json!({"action":"review","id":"ogs-1"}));
-        send(session, json!({"action":"trymoves"}));
     }
     send(&mut first, json!({"action":"trialpass"}));
     let trial = send(&mut second, json!({"action":"trialstone","point":40}));
@@ -201,20 +193,18 @@ fn trial_keeps_its_origin_through_undo_discard_exit_and_failed_save() {
     send(&mut s, json!({"action":"library"}));
     let end = send(&mut s, json!({"action":"review","id":"ogs-1"}));
     let mut act = |action| send(&mut s, json!({"action":action,"point":9,"step":"first"}));
-    let start = act("trymoves");
-    assert_eq!(act("trialback"), start);
+    assert_eq!(act("trialback"), end);
     let capture = act("trialstone");
     assert_eq!(capture["review"]["cells"][0], 0);
     assert_eq!(capture["turn"], 2);
     assert_eq!(act("trialstone")["review"], capture["review"]);
     assert_eq!(act("trialpass")["review"]["vertex"], "pass");
     assert_eq!(act("trialback"), capture);
-    assert_eq!(act("trialback"), start);
+    assert_eq!(act("trialback"), end);
     assert_eq!(act("trialstone"), capture);
     for stale in [
         "navigate",
         "mainline",
-        "trymoves",
         "play",
         "pass",
         "home",
@@ -229,7 +219,6 @@ fn trial_keeps_its_origin_through_undo_discard_exit_and_failed_save() {
     assert_eq!(act("keeptrying"), capture);
     assert_eq!(act("discardtrial"), end);
     assert_eq!(fs::read(&path).unwrap(), original);
-    act("trymoves");
     act("trialstone");
     let dir = games.0.join("library");
     let moved = games.0.join("moved");
@@ -241,18 +230,56 @@ fn trial_keeps_its_origin_through_undo_discard_exit_and_failed_save() {
     assert_eq!(fs::read(&path).unwrap(), original);
     let saved = act("savevariation");
     assert_eq!(saved["review"]["variation"], true);
-    assert_eq!(saved["review"]["trying"], false);
+    assert_eq!(saved["review"]["trialCount"], 0);
     assert_eq!(
         act("mainline")["review"]["choices"],
-        json!(["Variation 1   /   A8"])
+        json!([{"point":9,"actual":false,"selected":false}])
     );
     let updated = fs::read_to_string(&path).unwrap();
     assert!(updated.ends_with("C[root];B[ba];W[aa]C[end]LB[aa:A];B[ab])"));
-    act("trymoves");
+    assert_eq!(act("trialstone"), saved);
     act("trialpass");
     act("backtolibrary");
     assert_eq!(act("discardandexit")["screen"], "library");
     assert_eq!(fs::read_to_string(path).unwrap(), updated);
+}
+
+#[test]
+fn marked_moves_follow_the_selected_line_and_illegal_first_taps_stay_in_review() {
+    let games = Games::new();
+    let path = games.seed(1, 9, 2, ";B[aa](;W[])(;W[bb];B[cc])(;W[dd])");
+    let original = fs::read(&path).unwrap();
+    let mut s = games.session();
+    send(&mut s, json!({"action":"library"}));
+    let end = send(&mut s, json!({"action":"review","id":"ogs-1"}));
+    let previous = json!({"action":"navigate","step":"previous"});
+    let next = json!({"action":"navigate","step":"next"});
+    let fork = send(&mut s, previous.clone());
+    assert_eq!(
+        fork["review"]["choices"],
+        json!([
+            {"point":null,"actual":true,"selected":true},
+            {"point":10,"actual":false,"selected":false},
+            {"point":30,"actual":false,"selected":false}
+        ])
+    );
+    let illegal = send(&mut s, json!({"action":"trialstone","point":0}));
+    assert_eq!(illegal["review"], fork["review"]);
+    assert_ne!(illegal["note"], "");
+    assert_eq!(send(&mut s, next.clone()), end);
+    assert_eq!(send(&mut s, previous.clone()), fork);
+    let branch = send(&mut s, json!({"action":"trialstone","point":10}));
+    assert_eq!(branch["review"]["trialCount"], 0);
+    assert_eq!(branch["review"]["variation"], true);
+    assert_eq!(branch["review"]["last"], 10);
+    let selected = send(&mut s, previous.clone());
+    assert_eq!(selected["review"]["choices"][1]["selected"], true);
+    assert_eq!(selected["review"]["choices"][0]["selected"], false);
+    assert_eq!(send(&mut s, next.clone()), branch);
+    assert_eq!(send(&mut s, next)["review"]["last"], 20);
+    assert_eq!(send(&mut s, json!({"action":"mainline"})), fork);
+    assert_eq!(send(&mut s, json!({"action":"trialpass"})), end);
+    assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]

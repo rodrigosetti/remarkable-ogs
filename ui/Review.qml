@@ -1,21 +1,52 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// The shared Board occupies y=234…1638. Only dialogs intercept its gestures.
 Item {
     id: review
     required property var session
+    required property Board grid
     signal action(var intent)
     readonly property var position: session.review
     readonly property bool canGoBack: session.moveNo > 0
     readonly property bool canGoForward: session.moveNo < position.total
-    readonly property bool trying: !!position.trying
-    readonly property bool dirty: position.trialCount > 0
+    readonly property bool trying: position.trialCount > 0
     readonly property var choices: position.choices || []
-    property int choicePage: -1
-    readonly property int pageSize: 6
-    readonly property bool choosing: choicePage >= 0
+    readonly property int passIndex: choices.findIndex(choice => choice.point === null)
     readonly property bool confirming: !!position.confirmingExit
+
+    function letter(index: int): string {
+        let label = ''
+        while (index >= 0) {
+            label = String.fromCharCode(65 + index % 26) + label
+            index = Math.floor(index / 26) - 1
+        }
+        return label
+    }
+
+    // Visual only: the board handles press, drag, cancellation and release.
+    Repeater {
+        model: review.choices
+        Rectangle {
+            id: marker
+            required property int index
+            required property var modelData
+            readonly property int point: modelData.point ?? -1
+            visible: point >= 0
+            width: Math.round(review.grid.pitch * 0.72); height: width
+            x: review.grid.x + review.grid.intersection(point % review.grid.size) - width / 2
+            y: review.grid.y + review.grid.intersection(Math.floor(point / review.grid.size)) - height / 2
+            color: modelData.selected ? 'black' : 'white'
+            border.width: 4; radius: 6
+            Text {
+                objectName: 'reviewMarker' + marker.point
+                anchors.fill: parent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                font.pixelSize: Math.round(marker.width * 0.72); font.bold: true
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
+                color: marker.modelData.selected ? 'white' : 'black'
+                text: review.letter(marker.index)
+            }
+        }
+    }
 
     Rectangle {
         width: parent.width; height: 112; color: 'black'
@@ -23,13 +54,15 @@ Item {
             x: 48; width: 620; height: parent.height; verticalAlignment: Text.AlignVCenter
             font.pixelSize: 44; font.bold: true; color: 'white'; elide: Text.ElideRight
             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 30
-            text: review.trying ? 'TRY MOVES   /   +' + review.position.trialCount
+            text: review.trying ? 'UNSAVED VARIATION   /   +' + review.position.trialCount
                   : (review.position.variation ? 'VARIATION' : 'REVIEW') + '   /   ' +
                     review.session.size + '×' + review.session.size + '   /   ' + review.session.result
         }
-        Action {
-            x: 684; y: 6; width: 288; visible: !review.trying
-            label: 'Try moves'; onClicked: review.action({action:'trymoves'})
+        Text {
+            x: 680; width: 288; height: parent.height; verticalAlignment: Text.AlignVCenter
+            font.pixelSize: 36; font.bold: true; color: 'white'
+            visible: review.choices.length > 0
+            text: review.choices[0]?.actual ? 'A: Actual game' : 'Variations'
         }
         Action {
             objectName: 'reviewBack'; x: 984; y: 6; width: 414; label: 'Back to library'
@@ -37,30 +70,24 @@ Item {
         }
     }
     SavedPlayers {
-        x: 48; y: 138; width: lineActions.x - x - 16
-        visible: !review.trying; game: review.session
+        x: 48; y: 138; width: (mainLine.visible ? mainLine.x : 1356) - x - 16
+        visible: !review.trying && !review.session.note; game: review.session
     }
-    Row {
-        id: lineActions
-        anchors.right: parent.right; anchors.rightMargin: 48; y: 123; spacing: 12
-        visible: !review.trying
-        Action {
-            width: 426; visible: !!review.position.variation
-            label: 'Return to main line'; onClicked: review.action({action:'mainline'})
-        }
-        Action {
-            objectName: 'reviewLines'; width: 272; visible: review.choices.length > 0
-            label: 'Lines (' + review.choices.length + ')'; onClicked: review.choicePage = 0
-        }
+    Action {
+        id: mainLine
+        x: 930; y: 123; width: 426
+        visible: !review.trying && !!review.position.variation
+        label: 'Return to main line'; onClicked: review.action({action:'mainline'})
     }
     Text {
-        x: 48; y: 112; width: 1308; height: 122; verticalAlignment: Text.AlignVCenter
-        visible: review.trying; font.pixelSize: 38; font.bold: !!review.session.note
+        x: 48; y: 112; width: (mainLine.visible ? mainLine.x : 1356) - x - 16; height: 122
+        verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
+        visible: review.trying || !!review.session.note; font.pixelSize: 38; font.bold: !!review.session.note
         textFormat: Text.PlainText
-        text: review.session.note || 'Tap an empty point to try a move. The game stays unchanged.'
+        text: review.session.note || 'Play on, step back, or save this line. The actual game stays unchanged.'
     }
     Item {
-        x: 48; y: 1638; width: 1308; height: 108
+        x: 48; y: 1638; width: 1040; height: 108
         Text {
             anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 40; font.bold: true
             text: 'Move ' + review.session.moveNo + (review.trying ? '' : ' / ' + review.position.total)
@@ -74,6 +101,13 @@ Item {
             text: !review.position.vertex ? 'Start position' : 'Last: ' +
                   (review.position.lastBlack ? 'Black ' : 'White ') + review.position.vertex
         }
+    }
+    Action {
+        objectName: 'reviewPass'; x: 1112; y: 1642; width: 244
+        enabled: !review.confirming
+        label: review.passIndex < 0 ? 'Pass' : review.letter(review.passIndex) + ': Pass'
+        primary: review.passIndex >= 0 && review.choices[review.passIndex].selected
+        onClicked: review.action({action:'trialpass'})
     }
     component Step: Action {
         required property string step
@@ -92,19 +126,15 @@ Item {
     Row {
         x: 48; y: 1752; spacing: 16; visible: review.trying
         enabled: !review.confirming
-        Action { width: 232; label: 'Pass'; onClicked: review.action({action:'trialpass'}) }
+        Action { width: 380; label: 'Step back'; onClicked: review.action({action:'trialback'}) }
+        Action { width: 352; label: 'Discard'; onClicked: review.action({action:'discardtrial'}) }
         Action {
-            width: 300; label: 'Step back'; enabled: review.dirty
-            onClicked: review.action({action:'trialback'})
-        }
-        Action { width: 268; label: 'Discard'; onClicked: review.action({action:'discardtrial'}) }
-        Action {
-            width: 460; label: 'Save variation'; primary: true; enabled: review.dirty
+            width: 544; label: 'Save variation'; primary: true
             onClicked: review.action({action:'savevariation'})
         }
     }
     Rectangle {
-        anchors.fill: parent; color: '#99000000'; visible: review.choosing || review.confirming
+        anchors.fill: parent; color: '#99000000'; visible: review.confirming
         MouseArea { anchors.fill: parent }
         Rectangle {
             anchors.centerIn: parent; width: 1024; height: dialog.height + 112; border.width: 5
@@ -113,46 +143,15 @@ Item {
                 x: 60; y: 56; width: 904; spacing: 24
                 Text {
                     font.pixelSize: 54; font.bold: true
-                    text: review.confirming ? 'Discard unsaved moves?' : 'Choose the next move'
+                    text: 'Discard unsaved moves?'
                 }
-                Text {
-                    visible: review.confirming; font.pixelSize: 38
-                    text: 'Your saved game will not change.'
-                }
+                Text { font.pixelSize: 38; text: 'Your saved game will not change.' }
                 Row {
-                    visible: review.confirming; spacing: 24
+                    spacing: 24
                     Action { width: 440; label: 'Keep trying'; onClicked: review.action({action:'keeptrying'}) }
                     Action {
                         width: 440; label: 'Discard and exit'
                         onClicked: review.action({action:'discardandexit'})
-                    }
-                }
-                Repeater {
-                    model: review.choosing ? review.choices.slice(review.choicePage * review.pageSize,
-                                                                 (review.choicePage + 1) * review.pageSize) : []
-                    Action {
-                        required property int index
-                        required property string modelData
-                        objectName: 'lineChoice' + index; width: 904; label: modelData
-                        onClicked: {
-                            const choice = review.choicePage * review.pageSize + index
-                            review.choicePage = -1
-                            review.action({action:'chooseline', index:choice})
-                        }
-                    }
-                }
-                Row {
-                    visible: review.choosing; spacing: 20
-                    Action { width: 284; label: 'Cancel'; onClicked: review.choicePage = -1 }
-                    Action {
-                        width: 280; label: 'Earlier'; visible: review.choices.length > review.pageSize
-                        enabled: review.choicePage > 0; onClicked: --review.choicePage
-                    }
-                    Action {
-                        objectName: 'moreLines'; width: 300; label: 'More lines'
-                        visible: review.choices.length > review.pageSize
-                        enabled: (review.choicePage + 1) * review.pageSize < review.choices.length
-                        onClicked: ++review.choicePage
                     }
                 }
             }

@@ -316,7 +316,17 @@ class Acceptance : private QtDriver {
             throw std::runtime_error("last move is not on a stone");
         if (root->property("preview").toInt() != -1 || grid.item->property("last").toInt() != last)
             throw std::runtime_error("stale preview or last move");
+        const auto markers = cmd["markers"].toObject();
         for (int i = 0; i < grid.count(); ++i) {
+            if (!markers.isEmpty() && markers.contains(QString::number(i))) {
+                const auto key = QString::number(i);
+                const auto *marker = control("reviewMarker" + key, "objectName");
+                if (expected[i] != '0' || marker->property("text").toString() != markers[key].toString() ||
+                    marker->mapToScene(marker->boundingRect().center()).toPoint() != grid.point(i) ||
+                    !dark(image, grid.point(i, -25, -12)))
+                    throw std::runtime_error("missing or misplaced review continuation");
+                continue;
+            }
             const int color = grid.stone(image, i);
             if (expected[i].digitValue() != color ||
                 (color && dark(image, grid.point(i)) != ((color == 1) != (i == last)))) {

@@ -23,7 +23,7 @@ Rectangle {
                            mine:1, black:'', white:'', terms:'', result:'', moveNo:0, turn:1, accepted:false, local:false })
     readonly property string screen: session.screen
     readonly property bool inGame: ['play','scoring','result'].includes(screen)
-    readonly property bool trying: screen === 'review' && !!session.review.trying
+    readonly property bool reviewing: screen === 'review'
     readonly property bool recovering: !!session.remote && !!session.disconnected && (screen === 'play' || screen === 'scoring')
     property string confirming: ''
     readonly property var undo: screen === 'play' ? session.undo : null
@@ -90,23 +90,23 @@ Rectangle {
             onAction: intent => root.send(intent)
         }
         Repeater {
-            model: root.screen === 'review' ? 1 : 0
+            model: root.reviewing ? 1 : 0
             Review {
-                anchors.fill: parent; z: 1; session: root.session
+                anchors.fill: parent; z: 1; session: root.session; grid: board
                 onAction: intent => root.send(intent)
             }
         }
         Board {
             id: board; objectName: 'board'; y: 234
-            visible: root.inGame || root.screen === 'review'
-            side: root.trying ? root.session.turn : root.session.mine
-            playable: root.trying ? !root.session.review.confirmingExit
+            visible: root.inGame || root.reviewing
+            side: root.reviewing ? root.session.turn : root.session.mine
+            playable: root.reviewing ? !root.session.review.confirmingExit
                                   : root.screen === 'play' && !!root.session.canPlay && !root.confirming && !root.recovering
             scoring: root.screen === 'scoring' && !!root.session.canAct && !root.recovering
-            tapToPlay: root.trying || !!root.session.tapToPlay
+            tapToPlay: root.reviewing || !!root.session.tapToPlay
             boardToken: root.session.boardToken || 0
             onPlay: point => {
-                if (root.trying) root.send({action:'trialstone', point:point})
+                if (root.reviewing) root.send({action:'trialstone', point:point})
                 else root.play(point)
             }
             onMark: point => root.send({action:'mark',point:point})

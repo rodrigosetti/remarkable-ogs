@@ -90,11 +90,7 @@ pub enum Intent {
     Navigate {
         step: library::Step,
     },
-    ChooseLine {
-        index: usize,
-    },
     MainLine,
-    TryMoves,
     TrialStone {
         point: usize,
     },

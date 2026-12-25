@@ -104,6 +104,12 @@ impl<'a> ReviewCursor<'a> {
         node(&self.record, self.current_node()).movement()
     }
 
+    /// The child Next will visit, including after stepping back over a fork.
+    #[must_use]
+    pub fn selected_continuation(&self) -> Option<NodeId> {
+        self.line.get(self.move_number() + 1).copied()
+    }
+
     /// The played child (when present), then the saved review children in order.
     /// Children at the played endpoint are choices, not implicit next moves.
     pub fn continuations(&self) -> impl Iterator<Item = NodeId> + '_ {

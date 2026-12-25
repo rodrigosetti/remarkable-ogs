@@ -256,17 +256,20 @@ impl Review {
                 Intent::DiscardAndExit => return Ok(true),
                 _ => {}
             }
+        } else if let Intent::TrialStone { point } = intent {
+            self.follow_or_try(Some(*point))?;
+        } else if matches!(intent, Intent::TrialPass) {
+            self.follow_or_try(None)?;
         } else if let Some(board) = &mut self.trial {
             let moves = &board.history()[self.cursor.move_number()..];
             match intent {
-                Intent::TrialStone { point } => board.replay(&[Some(*point)])?,
-                Intent::TrialPass => board.replay(&[None])?,
-                Intent::TrialBack if !moves.is_empty() => {
+                Intent::TrialBack if moves.len() == 1 => self.trial = None,
+                Intent::TrialBack => {
                     let mut previous = self.cursor.position().clone();
                     previous.replay(&moves[..moves.len() - 1])?;
                     *board = previous;
                 }
-                Intent::SaveVariation if !moves.is_empty() => {
+                Intent::SaveVariation => {
                     let update = library
                         .store
                         .begin_update(self.id, self.cursor.record())
@@ -285,21 +288,13 @@ impl Review {
                     self.trial = None;
                 }
                 Intent::DiscardTrial => self.trial = None,
-                Intent::BackToLibrary if moves.is_empty() => return Ok(true),
                 Intent::BackToLibrary => self.confirming_exit = true,
                 _ => {}
             }
         } else {
             match intent {
                 Intent::Navigate { step } => self.navigate(*step),
-                Intent::ChooseLine { index } => {
-                    let child = self.cursor.continuations().nth(*index);
-                    if let Some(child) = child {
-                        self.cursor.select_continuation(child);
-                    }
-                }
                 Intent::MainLine => self.cursor.return_to_played(),
-                Intent::TryMoves => self.trial = Some(self.cursor.position().clone()),
                 Intent::BackToLibrary => return Ok(true),
                 _ => {}
             }
@@ -318,30 +313,53 @@ impl Review {
         }
     }
 
-    fn choices(&self) -> Vec<String> {
+    // Don't reveal ordinary next moves. At the recorded end even a single
+    // continuation needs a marker because Next stops at the result.
+    fn show_choices(&self) -> bool {
         let record = self.cursor.record();
         let current = record.node(self.cursor.current_node()).unwrap();
-        if self.trial.is_some()
-            || current.review_children().is_empty()
-            || (current.review_children().len() == 1
-                && current.played_next().is_none()
-                && self.cursor.current_node() != record.played_end())
-        {
-            return Vec::new();
+        let branches = current.review_children().len();
+        branches > 1
+            || (branches == 1
+                && (current.played_next().is_some()
+                    || self.cursor.current_node() == record.played_end()))
+    }
+
+    fn follow_or_try(&mut self, point: Option<usize>) -> Result<(), String> {
+        if let Some(board) = &mut self.trial {
+            return board.replay(&[point]);
         }
-        let played = current.played_next();
-        self.cursor
+        if self.show_choices() {
+            let record = self.cursor.record();
+            let child = self
+                .cursor
+                .continuations()
+                .find(|&id| record.node(id).unwrap().movement().unwrap().point == point);
+            if let Some(child) = child {
+                self.cursor.select_continuation(child);
+                return Ok(());
+            }
+        }
+        // Only enter the unsaved state once the first move succeeds.
+        let mut board = self.cursor.position().clone();
+        board.replay(&[point])?;
+        self.trial = Some(board);
+        Ok(())
+    }
+
+    fn choices(&self) -> Value {
+        if self.trial.is_some() || !self.show_choices() {
+            return Value::Array(Vec::new());
+        }
+        let cursor = &self.cursor;
+        let record = cursor.record();
+        let played = record.node(cursor.current_node()).unwrap().played_next();
+        cursor
             .continuations()
-            .enumerate()
-            .map(|(index, id)| {
+            .map(|id| {
                 let movement = record.node(id).unwrap().movement().unwrap();
-                let vertex = gtp::vertex(record.metadata().size, movement.point);
-                if Some(id) == played {
-                    format!("Actual game   /   {vertex}")
-                } else {
-                    let number = index + 1 - usize::from(played.is_some());
-                    format!("Variation {number}   /   {vertex}")
-                }
+                json!({"point":movement.point, "actual":Some(id) == played,
+                   "selected":Some(id) == cursor.selected_continuation()})
             })
             .collect()
     }
@@ -364,7 +382,7 @@ impl Review {
             "last":last.flatten(), "vertex":last.map(|point| gtp::vertex(meta.size, point)),
             "lastBlack":last.is_some() && board.turn() == 2,
             "variation":cursor.variation_selected(), "choices":self.choices(),
-            "trying":self.trial.is_some(), "trialCount":board.history().len() - cursor.move_number(),
+            "trialCount":board.history().len() - cursor.move_number(),
             "confirmingExit":self.confirming_exit});
     }
 }

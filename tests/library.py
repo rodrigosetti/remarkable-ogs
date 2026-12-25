@@ -55,7 +55,7 @@ async def navigate(client: Client, step: str, ply: int) -> None:
         last=last,
         message=message,
         controls=controls,
-        absentLabels=["Pass", "Play", "Resign", "Undo", "Reconnect"],
+        absentLabels=["Play", "Resign", "Undo", "Reconnect", "Save variation"],
         absentObjects=["clockDigits", "clockDetail"],
         photo=f"move-{ply}",
         **({"step": step} if step else {}),
@@ -64,7 +64,9 @@ async def navigate(client: Client, step: str, ply: int) -> None:
     await client.ui("inspect", text="White to play" if ply % 2 else "Black to play")
 
 
-async def variation_position(client: Client, line: str, step: str = "") -> None:
+async def variation_position(
+    client: Client, line: str, step: str = "", *, choices: str = ""
+) -> None:
     cells = ["0"] * 81
     for stone, points in [("1", "bc cb dc"), ("2", "cc bd dd ce")]:
         for point in points.split():
@@ -84,6 +86,11 @@ async def variation_position(client: Client, line: str, step: str = "") -> None:
         stones="".join(cells),
         last=last,
         message=f"Last: {'Black' if len(moves) % 2 else 'White'} {vertex}",
+        markers={
+            decode(move, 9): chr(ord("A") + i)
+            for i, move in enumerate(choices.split())
+            if move != "pass"
+        },
         absentLabels=["Play", "Resign", "Undo"],
         **({"step": step} if step else {}),
     )
@@ -113,8 +120,7 @@ async def variations(host: str, app: str, data: Path) -> None:
         await variation_position(client, end)
         await variation_position(client, fork + " ii", "Previous")
         await variation_position(client, fork, "Previous")
-        await ui("button", label="Try moves")
-        await ui("inspect", label="Pass", controls={"Step back": False, "Save variation": False})
+        await ui("inspect", label="Pass", absentLabels=["Step back", "Save variation"])
         await ui("gesture", phase="press", point=40, preview=40)
         await ui("gesture", phase="release", point=-1)
         await variation_position(client, fork)
@@ -124,13 +130,19 @@ async def variations(host: str, app: str, data: Path) -> None:
         await ui("inspect", text="Ko: immediate recapture is not allowed")
         await variation_position(client, capture)
         await variation_position(client, fork, "Step back")
-        await ui("gesture", point=decode("cd", 9))
+        await ui("inspect", label="Next", absentLabels=["Save variation"])
+        await ui("gesture", phase="press", point=40, preview=40)
+        await ui("gesture", phase="drag", point=decode("cd", 9), preview=decode("cd", 9))
+        await ui("gesture", phase="release", point=decode("cd", 9))
         await variation_position(client, capture)
         await ui("button", label="Back to library")
         await ui("inspect", text="Discard unsaved moves?")
         await ui("button", label="Keep trying")
         await ui(
-            "inspect", label="Pass", absentLabels=["Discard and exit"], text="TRY MOVES   /   +1"
+            "inspect",
+            label="Pass",
+            absentLabels=["Discard and exit"],
+            text="UNSAVED VARIATION   /   +1",
         )
         await variation_position(client, capture + " pass", "Pass")
         await ui("inspect", label="Save variation", photo="trial")
@@ -148,35 +160,27 @@ async def variations(host: str, app: str, data: Path) -> None:
         await ui("button", label="Save variation")
         await ui("inspect", label="Return to main line")
         await variation_position(client, capture, "Previous")
-        await ui("button", label="Try moves")
-        await ui("inspect", label="Pass")
         await ui("gesture", point=40)
         await variation_position(client, capture + " ee")
         await ui("button", label="Save variation")
         await ui("inspect", label="Return to main line")
-        await variation_position(client, fork, "Return to main line")
+        await variation_position(client, fork, "Return to main line", choices="ii cd")
 
-        # Repeat the existing capture and pass: follow, don't duplicate.
+        # Both a marked capture and a marked pass navigate without writing.
         before = path.read_bytes()
-        await ui("button", label="Try moves")
-        await ui("inspect", label="Pass")
         await ui("gesture", point=decode("cd", 9))
-        await variation_position(client, capture)
-        await variation_position(client, capture + " pass", "Pass")
-        await ui("button", label="Save variation")
-        await ui("inspect", label="Return to main line")
+        await variation_position(client, capture, choices="pass ee")
+        await variation_position(client, capture + " pass", "A: Pass")
+        await ui("inspect", label="Return to main line", absentLabels=["Save variation"])
         assert path.read_bytes() == before
-        await variation_position(client, fork, "Return to main line")
-        await ui("button", label="Try moves")
-        await ui("inspect", label="Pass")
+        await variation_position(client, fork, "Return to main line", choices="ii cd")
         await ui("gesture", point=0)
         await variation_position(client, fork + " aa")
         await ui("button", label="Save variation")
         await ui("inspect", label="Return to main line")
-        await variation_position(client, fork, "Return to main line")
+        lines = "ii cd aa"
+        await variation_position(client, fork, "Return to main line", choices=lines)
         await variation_position(client, end, "Last")
-        await ui("button", label="Try moves")
-        await ui("inspect", label="Pass")
         await variation_position(client, end + " pass", "Pass")
         await ui("button", label="Save variation")
         await ui("inspect", label="Return to main line")
@@ -193,30 +197,37 @@ async def variations(host: str, app: str, data: Path) -> None:
         await ui("open-saved", index=0)
         await variation_position(client, end)
         await ui("inspect", text="Move 4 / 4", controls={"Next": False})
-        await ui("button", label="Lines (1)")
-        await variation_position(client, end + " pass", "Variation 1   /   pass")
+        await variation_position(client, end + " pass", "A: Pass")
         await variation_position(client, end, "Return to main line")
         await variation_position(client, fork + " ii", "Previous")
-        await variation_position(client, fork, "Previous")
-        await ui("button", label="Lines (3)")
-        await ui("inspect", label="Actual game   /   J1", photo="fork")
-        await variation_position(client, capture, "Variation 1   /   C6")
-        await ui("button", label="Lines (2)")
-        await variation_position(client, capture + " ee", "Variation 2   /   E5")
-        await ui("button", label="Try moves")
-        await ui("inspect", label="Pass")
+        await variation_position(client, fork, "Previous", choices=lines)
+        await ui("inspect", text="A: Actual game", photo="fork")
+        await variation_position(client, fork + " ii", "Next")
+        await variation_position(client, fork, "Previous", choices=lines)
+        await ui("gesture", point=decode("cd", 9))
+        await variation_position(client, capture, choices="pass ee")
+        await ui("gesture", point=decode("cc", 9))
+        await ui("inspect", text="Ko: immediate recapture is not allowed", absentLabels=["Discard"])
+        await variation_position(client, capture, choices="pass ee")
+        await ui("gesture", point=40)
+        await variation_position(client, capture + " ee")
         await ui("gesture", point=0)
         await variation_position(client, capture + " ee aa")
         await variation_position(client, capture + " ee", "Discard")
-        await variation_position(client, capture, "Previous")
-        await ui("button", label="Lines (2)")
-        await variation_position(client, capture + " pass", "Variation 1   /   pass")
-        await variation_position(client, fork, "Return to main line")
-        await ui("button", label="Lines (3)")
-        await variation_position(client, fork + " aa", "Variation 2   /   A9")
-        await variation_position(client, fork, "Previous")
-        await ui("button", label="Lines (3)")
-        await variation_position(client, fork + " ii", "Actual game   /   J1")
+        await variation_position(client, capture, "Previous", choices="pass ee")
+        await variation_position(client, fork, "Previous", choices=lines)
+        await variation_position(client, capture, "Next", choices="pass ee")
+        await variation_position(client, capture + " ee", "Next")
+        await variation_position(client, capture, "Previous", choices="pass ee")
+        await variation_position(client, capture + " pass", "A: Pass")
+        await variation_position(client, fork, "Return to main line", choices=lines)
+        await ui("gesture", point=0)
+        await variation_position(client, fork + " aa")
+        await variation_position(client, fork, "Previous", choices=lines)
+        await variation_position(client, fork + " aa", "Next")
+        await variation_position(client, fork, "Previous", choices=lines)
+        await ui("gesture", point=decode("ii", 9))
+        await variation_position(client, fork + " ii")
         await variation_position(client, end, "Last")
         await ui("inspect", text="Move 4 / 4", absentLabels=["Return to main line"])
         await ui("quit")
@@ -415,7 +426,8 @@ async def exercise(host: str, app: str) -> None:
         await ui("open-saved", index=1)
         await navigate(client, "", 13)
         await ui("gesture", point=40)
-        await navigate(client, "", 13)
+        await ui("inspect", text="Last: White E5", label="Save variation")
+        await navigate(client, "Step back", 13)
         for step, ply in [
             ("−10", 3),
             ("Next", 4),

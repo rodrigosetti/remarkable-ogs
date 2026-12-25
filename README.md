@@ -22,15 +22,15 @@ On a confirmed result from GNU Go, a remote engine or OGS (live or correspondenc
 
 Choose **Game Library** in the main lobby to browse saved games. No sign-in, network or engine is needed. Records are SGF files stored only on this device (`/home/root/.goban/library/` on reMarkable); they are not uploaded or synced to OGS. The list shows games newest played date first. Each row shows Black and White, known ranks, date, source, board size and result (`B+R` means Black won by resignation, `W+T` means White won on time). Use **Previous** and **Next** to change pages.
 
-Tap a row to open the final position of the played game. **First** shows the setup before move 1. Step with **Previous** and **Next**, jump with **−10** and **+10**, or go to **Last** on the selected line. Below the board you’ll see the move number, total, side to play and last move or pass. The board ignores taps until you choose **Try moves**.
+Tap a row to open the final position of the played game. **First** shows the setup before move 1. Step with **Previous** and **Next**, jump with **−10** and **+10**, or go to **Last** on the selected line.
 
-At any position, including the end or inside a variation, tap **Try moves**. Press an empty intersection, drag to adjust and release to place a stone, or lift off the grid to cancel. Colors alternate automatically. **Pass** skips a turn. **Step back** takes back one trial move, no further than where you started. These gestures work the same with **Tap to play** on or off and never send moves to OGS or an engine.
+At a fork, tap a letter on the board to follow that move. **A** is the actual game when play continued there. Other letters follow save order. A saved pass appears below the board, for example **B: Pass**. **Next** follows the filled letter, initially the actual game. **Previous** retraces your selected line without switching it. At the recorded end, **Next** stops; tap a letter to explore beyond the result. **Return to main line** restores the actual game at the fork.
+
+Tap an unmarked empty intersection or **Pass** to start an unsaved variation, even at the end or inside another variation. Drag to adjust before releasing, or lift off the grid to cancel. Colors alternate automatically. **Step back** undoes one trial move; undo the first to return to browsing. These gestures work the same with **Tap to play** on or off and never send moves to OGS or an engine.
 
 **Save variation** keeps the line in the local game without changing the played moves or result. Matching moves follow existing branches rather than making duplicates. If saving fails, the trial stays open for retry. If another review changed the game, note your moves and reopen the game to try them against the latest version. **Discard** returns to where you started. **Back to library** asks before dropping unsaved moves. Save before closing the app.
 
-At a fork, tap **Lines** and choose the next move by coordinate or pass. **Actual game** comes first when play continued there, followed by numbered variations in save order. At the end of the actual game, **Lines** opens any saved continuations. **Return to main line** goes back to the point where the selected variation left the played game.
-
-<img src="docs/review-trial.png" width="320" alt="Trying a capture and a pass before saving a variation"> <img src="docs/review-fork.png" width="320" alt="Choosing the actual game or one of two saved variations">
+<img src="docs/review-fork.png" width="320" alt="A marks the actual move and B and C mark saved variations"> <img src="docs/review-trial.png" width="320" alt="An unsaved capture and pass with step back, discard and save controls">
 
 **Back to library** returns to the same page. If a game can’t open, choose another row or retry. **Back to main lobby** leaves the library.
 
