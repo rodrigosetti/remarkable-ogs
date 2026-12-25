@@ -1,6 +1,6 @@
 use goban_core::BoardSize;
 use serde::{Deserialize, Serialize};
-use std::{fmt::Write, io, net::SocketAddrV4, path::PathBuf, process::Stdio, time::Duration};
+use std::{io, net::SocketAddrV4, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -41,6 +41,20 @@ fn executable() -> io::Result<PathBuf> {
         Ok(std::env::current_exe()?.with_file_name("gnugo"))
     } else {
         Ok("gnugo".into())
+    }
+}
+
+pub struct Engine {
+    pub name: String,
+    pub settings: Option<String>,
+}
+
+impl Engine {
+    pub fn gnugo(level: u8) -> Self {
+        Self {
+            name: "GNU Go".into(),
+            settings: Some(format!("Level {level}")),
+        }
     }
 }
 
@@ -169,7 +183,7 @@ impl Gtp {
         Ok(gtp)
     }
 
-    pub async fn connect(remote: Remote, size: BoardSize) -> io::Result<(Self, String)> {
+    pub async fn connect(remote: Remote, size: BoardSize) -> io::Result<(Self, Engine)> {
         timeout(Duration::from_secs(10), async {
             let socket = TcpStream::connect(remote.address).await?;
             socket.set_nodelay(true)?;
@@ -197,29 +211,24 @@ impl Gtp {
             if has("kata-set-rules") {
                 gtp.command("kata-set-rules aga").await?;
             }
-            let name = if has("kata-set-param") {
-                gtp.configure(name, options, has("kata-get-models")).await?
+            let settings = if has("kata-set-param") {
+                gtp.configure(options, has("kata-get-models")).await?
             } else if options.opponent == Style::Katago
                 && options.variety == Variety::Normal
                 && options.resign
             {
                 // Plain GTP engines must already be configured for these terms.
-                name
+                None
             } else {
                 return Err(io::ErrorKind::InvalidInput.into());
             };
             gtp.initialize().await?;
-            Ok((gtp, name))
+            Ok((gtp, Engine { name, settings }))
         })
         .await?
     }
 
-    async fn configure(
-        &mut self,
-        mut name: String,
-        options: Options,
-        models: bool,
-    ) -> io::Result<String> {
+    async fn configure(&mut self, options: Options, models: bool) -> io::Result<Option<String>> {
         let human = options.opponent != Style::Katago;
         let human_model = if models {
             let reply = self.command("kata-get-models").await?;
@@ -231,13 +240,14 @@ impl Gtp {
         } else {
             false
         };
+        let mut settings = None;
         if human {
             if !human_model {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             let profile = match options.opponent {
                 Style::Historical => {
-                    write!(name, " · Pro {}", options.year).unwrap();
+                    settings = Some(format!("Pro {}", options.year));
                     format!("proyear_{}", options.year)
                 }
                 Style::Modern | Style::Classical => {
@@ -248,7 +258,7 @@ impl Gtp {
                     };
                     let suffix = if options.rank < 0 { 'k' } else { 'd' };
                     let rank = format!("{}{suffix}", options.rank.unsigned_abs());
-                    write!(name, " · {label} {rank}").unwrap();
+                    settings = Some(format!("{label} {rank}"));
                     format!("{prefix}_{rank}")
                 }
                 Style::Katago => unreachable!(),
@@ -289,7 +299,7 @@ impl Gtp {
         .await?;
         self.command("kata-set-param maxTime 5").await?;
         self.command("kata-set-param ponderingEnabled true").await?;
-        Ok(name)
+        Ok(settings)
     }
 
     async fn initialize(&mut self) -> io::Result<()> {

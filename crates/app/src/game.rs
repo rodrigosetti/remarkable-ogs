@@ -1,10 +1,15 @@
-use crate::score::{Score, Scoring};
+use crate::{
+    gtp::Engine,
+    score::{Score, Scoring},
+};
+use goban_core::record::{Color, GameRecord, GameResult, Metadata, Player, RecordError, Source};
 use goban_core::{
     Board, BoardSize, Clock, ClockSystem, Display, PauseReason, Rules, Speed, score_accepted,
 };
 use goban_ogs::PlayerRank;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use time::{Date, OffsetDateTime, format_description::well_known::Iso8601};
 
 pub const FIXTURE: &str = include_str!("../../../tests/fixtures/game.json");
 
@@ -48,11 +53,32 @@ pub struct UndoRequest {
     pub count: usize,
 }
 
+fn game_date(data: &Value) -> Option<Date> {
+    if let Some(date) = data["game_date"].as_str().and_then(|s| s.get(..10))
+        && let Ok(date) = Date::parse(date, &Iso8601::DATE)
+        && date.year() > 0
+    {
+        return Some(date);
+    }
+    let start = data["start_time"].as_i64().filter(|&s| s > 0)?;
+    // OGS timestamps occur in both Unix seconds and milliseconds.
+    let seconds = if start >= 1_000_000_000_000 {
+        start / 1000
+    } else {
+        start
+    };
+    Some(OffsetDateTime::from_unix_timestamp(seconds).ok()?.date())
+}
+
 pub struct Game {
     pub board: Board,
     pub phase: Phase,
     pub mine: u8,
-    pub names: [String; 2],
+    names: [String; 2],
+    engine_label: Option<String>,
+    engine_settings: Option<String>,
+    played_date: Date,
+    outcome: Option<GameResult>,
     pub ranks: [PlayerRank; 2],
     pub terms: String,
     pub result: String,
@@ -71,9 +97,13 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn offline(mine: u8, opponent: String, remote: bool, size: BoardSize) -> Self {
+    pub fn offline(mine: u8, engine: Engine, remote: bool, size: BoardSize) -> Self {
         let rules = if remote { "AGA" } else { "Chinese" };
-        let mut names = ["You".into(), opponent];
+        let engine_label = engine
+            .settings
+            .as_ref()
+            .map(|s| format!("{} · {s}", engine.name));
+        let mut names = ["You".into(), engine.name];
         if mine == 2 {
             names.swap(0, 1);
         }
@@ -86,6 +116,10 @@ impl Game {
             phase: Phase::Play,
             mine,
             names,
+            engine_label,
+            engine_settings: engine.settings,
+            played_date: OffsetDateTime::now_utc().date(),
+            outcome: None,
             ranks: Default::default(),
             terms: format!("{rules}  /  Untimed  /  Komi {}", crate::gtp::KOMI),
             result: String::new(),
@@ -106,6 +140,51 @@ impl Game {
             last_stamp: None,
             shown: [None, None],
         }
+    }
+
+    pub fn display_name(&self, side: usize) -> &str {
+        if side != usize::from(self.mine - 1)
+            && let Some(label) = &self.engine_label
+        {
+            return label;
+        }
+        &self.names[side]
+    }
+
+    pub fn finished_record(&self, source: Source) -> Result<Option<GameRecord>, RecordError> {
+        let (Phase::Finished, Some(result)) = (self.phase, self.outcome) else {
+            return Ok(None);
+        };
+        let [black, white] = [0, 1].map(|i| {
+            let name = &self.names[i];
+            // A GTP server can include its endpoint even in its `name` reply.
+            let endpoint = source == Source::Remote
+                && name
+                    .split(|c: char| !c.is_ascii_digit() && c != '.')
+                    .any(|part| part.parse::<std::net::Ipv4Addr>().is_ok());
+            Player {
+                name: if endpoint {
+                    "Remote engine".into()
+                } else {
+                    name.clone()
+                },
+                rank: self.ranks[i].label(),
+            }
+        });
+        let metadata = Metadata {
+            black,
+            white,
+            result,
+            source,
+            engine_settings: self.engine_settings.clone(),
+            played_date: self.played_date.to_string(),
+            size: self.board.size(),
+            rules: self.board.rules(),
+            komi: self.scoring.komi,
+            handicap: self.board.handicap().into(),
+        };
+        let (setup, moves) = self.board.record_line();
+        GameRecord::new(metadata, setup.clone(), moves).map(Some)
     }
 
     pub fn system(&self) -> Option<ClockSystem> {
@@ -217,6 +296,10 @@ impl Game {
             board,
             mine,
             names,
+            engine_label: None,
+            engine_settings: None,
+            played_date: game_date(data).unwrap_or_else(|| OffsetDateTime::now_utc().date()),
+            outcome: None,
             ranks: ["black", "white"].map(|color| PlayerRank::from_player(&players[color])),
             terms,
             result: String::new(),
@@ -243,6 +326,29 @@ impl Game {
             game.begin_scoring()?;
         }
         Ok(game)
+    }
+
+    pub fn retain_metadata(&mut self, old: &Self, data: &Value) {
+        if self.ids != old.ids {
+            return;
+        }
+        if data["game_date"].is_null() && data["start_time"].is_null() {
+            self.played_date = old.played_date;
+        }
+        if self.phase == Phase::Finished
+            && self.outcome.is_none()
+            && old.outcome.is_some()
+            && data["outcome"].is_null()
+        {
+            self.outcome = old.outcome;
+            self.result.clone_from(&old.result);
+        }
+        for (i, side) in ["black", "white"].into_iter().enumerate() {
+            if !data["players"][side]["username"].is_string() {
+                self.names[i].clone_from(&old.names[i]);
+            }
+            self.ranks[i] = self.ranks[i].or(old.ranks[i]);
+        }
     }
 
     pub fn can_request_undo(&self, local: bool) -> bool {
@@ -297,19 +403,26 @@ impl Game {
     }
 
     pub fn finish(&mut self, data: &Value) -> Result<(), String> {
-        let winner = match &data["winner"] {
-            Value::String(s) if s == "black" => "Black wins",
-            Value::String(s) if s == "white" => "White wins",
-            id if *id == self.ids[0] => "Black wins",
-            id if *id == self.ids[1] => "White wins",
-            id if *id == 0 || *id == "tie" => "Draw",
-            _ => "Game over",
+        let id = &data["winner"];
+        let winner = if *id == "black" || *id == self.ids[0] {
+            Some(Color::Black)
+        } else if *id == "white" || *id == self.ids[1] {
+            Some(Color::White)
+        } else {
+            None
+        };
+        let tie = *id == 0 || *id == "tie";
+        let label = match winner {
+            Some(Color::Black) => "Black wins",
+            Some(Color::White) => "White wins",
+            None if tie => "Draw",
+            None => "Game over",
         };
         let outcome = data["outcome"].as_str().unwrap_or("Finished");
         self.result = if ["Cancellation", "No Result"].contains(&outcome) {
             outcome.to_owned()
         } else {
-            format!("{winner} · {outcome}")
+            format!("{label} · {outcome}")
         };
         let margin = outcome
             .strip_suffix(" points")
@@ -331,9 +444,24 @@ impl Game {
                 let diff = score.rows[0].total - score.rows[1].total;
                 score.official
                     || (draw && diff == 0.0)
-                    || (winner == "Black wins" && margin == Some(diff))
-                    || (winner == "White wins" && margin == Some(-diff))
+                    || (winner == Some(Color::Black) && margin == Some(diff))
+                    || (winner == Some(Color::White) && margin == Some(-diff))
             });
+        // A local estimate, even a matching one, cannot decide an OGS result.
+        self.outcome = match (outcome, winner, margin) {
+            ("Cancellation" | "No Result", _, _) => None,
+            ("Resignation", Some(winner), _) => Some(GameResult::Resignation { winner }),
+            ("Timeout", Some(winner), _) => Some(GameResult::Timeout { winner }),
+            _ if draw || tie => Some(GameResult::Draw),
+            (_, Some(winner), Some(margin)) if margin > 0.0 && margin.is_finite() => {
+                Some(GameResult::Points { winner, margin })
+            }
+            _ => self
+                .score
+                .as_ref()
+                .filter(|s| s.official)
+                .map(Score::outcome),
+        };
         self.phase = Phase::Finished;
         Ok(())
     }
@@ -356,12 +484,25 @@ impl Game {
         Ok(())
     }
 
+    pub fn finish_resignation(&mut self, winner: u8) {
+        let (side, winner) = if winner == 1 {
+            ("Black", Color::Black)
+        } else {
+            ("White", Color::White)
+        };
+        self.result = format!("{side} wins · Resignation");
+        self.outcome = Some(GameResult::Resignation { winner });
+        self.phase = Phase::Finished;
+    }
+
     pub fn finish_local(&mut self) {
-        self.result = self
+        let outcome = self
             .score
             .as_ref()
             .expect("active scoring proposal")
-            .result();
+            .outcome();
+        self.outcome = Some(outcome);
+        self.result = Score::result(outcome);
         self.phase = Phase::Finished;
     }
 

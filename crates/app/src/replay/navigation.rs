@@ -477,6 +477,29 @@ fn auto_advance_requires_a_confirmed_correspondence_stone() {
 }
 
 #[test]
+fn final_confirmation_does_not_auto_advance_past_the_result() {
+    let (mut s, request) = auto_advance_game();
+    roster::overview(&mut s, 1, request, vec![roster::snapshot(51)]);
+    submit_move(&mut s, json!({"action":"play","point":0}));
+    assert!(s.finished_record().unwrap().is_none());
+    let mut d = daily();
+    d["moves"] = json!(["aa"]);
+    d["phase"] = json!("finished");
+    d["winner"] = json!(7);
+    d["outcome"] = json!("Timeout");
+    sync(&mut s, 1, d);
+    routed(&mut s, 1, None);
+    let record = s.assert_record(goban_core::record::GameResult::Timeout {
+        winner: goban_core::record::Color::Black,
+    });
+    assert_eq!(record.played_len(), 1);
+    assert_eq!(
+        record.metadata().source,
+        goban_core::record::Source::Ogs { game_id: 42 }
+    );
+}
+
+#[test]
 fn reconnect_advances_only_after_both_confirmation_and_a_fresh_overview() {
     for (confirmed, overview_first) in [(false, false), (true, false), (true, true)] {
         let (mut s, request) = auto_advance_game();

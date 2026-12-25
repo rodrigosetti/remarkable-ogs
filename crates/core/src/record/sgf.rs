@@ -88,6 +88,13 @@ pub(super) fn validate_metadata(metadata: &Metadata) -> Result<(), RecordError> 
             return Err(property(rank));
         }
     }
+    if let Some(settings) = &metadata.engine_settings
+        && (settings.is_empty()
+            || settings.contains('\0')
+            || matches!(metadata.source, super::Source::Ogs { .. }))
+    {
+        return Err(property("GC"));
+    }
     if !valid_date(&metadata.played_date) {
         return Err(property("DT"));
     }
@@ -405,6 +412,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<GameRecord, RecordError> {
         white: p.player("PW", "WR")?,
         played_date: p.required("DT")?.to_owned(),
         source: p.source()?,
+        engine_settings: p.optional("GC")?.map(|raw| text(raw, false)),
         size,
         rules: Rules::from(p.required("RU")?.to_ascii_lowercase().as_str()),
         komi: real(p.required("KM")?, "KM")?,
@@ -551,6 +559,9 @@ fn write_root(out: &mut String, record: &GameRecord) -> Result<(), RecordError> 
         }
     }
     field(out, "DT", &m.played_date);
+    if let Some(settings) = &m.engine_settings {
+        field(out, "GC", settings);
+    }
     match m.source {
         Source::Offline => out.push_str("SO[Goban Offline]"),
         Source::Remote => out.push_str("SO[Goban Remote]"),

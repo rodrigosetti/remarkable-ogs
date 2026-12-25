@@ -47,6 +47,8 @@ pub struct Metadata {
     /// Single played date in YYYY-MM-DD form.
     pub played_date: String,
     pub source: Source,
+    /// Engine level or playing profile, never a player rank or connection string.
+    pub engine_settings: Option<String>,
     pub size: BoardSize,
     pub rules: Rules,
     pub komi: f64,

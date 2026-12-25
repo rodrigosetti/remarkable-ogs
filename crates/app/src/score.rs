@@ -1,3 +1,4 @@
+use goban_core::record::{Color, GameResult};
 use goban_core::{Board, Rules};
 use serde::Serialize;
 use serde_json::Value;
@@ -133,17 +134,35 @@ impl Scoring {
 }
 
 impl Score {
-    pub fn result(&self) -> String {
+    pub fn outcome(&self) -> GameResult {
         let margin = self.rows[0].total - self.rows[1].total;
         if margin == 0.0 {
-            return "Draw".into();
+            return GameResult::Draw;
         }
-        let winner = if margin > 0.0 { "Black" } else { "White" };
-        let unit = if margin.abs().total_cmp(&1.0).is_eq() {
+        GameResult::Points {
+            winner: if margin > 0.0 {
+                Color::Black
+            } else {
+                Color::White
+            },
+            margin: margin.abs(),
+        }
+    }
+
+    pub fn result(outcome: GameResult) -> String {
+        let GameResult::Points { winner, margin } = outcome else {
+            return "Draw".into();
+        };
+        let winner = if winner == Color::Black {
+            "Black"
+        } else {
+            "White"
+        };
+        let unit = if margin.total_cmp(&1.0).is_eq() {
             "point"
         } else {
             "points"
         };
-        format!("{winner} wins · {} {unit}", margin.abs())
+        format!("{winner} wins · {margin} {unit}")
     }
 }

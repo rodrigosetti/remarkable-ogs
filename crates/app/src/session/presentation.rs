@@ -172,7 +172,7 @@ impl Session {
             "opponentPassed":opponent_passed,
             "canUndo":can_act && game.is_some_and(|g|g.can_request_undo(local)),
             "undo":game.and_then(|g|g.undo),
-            "black":game.map_or("",|g|g.names[0].as_str()),"white":game.map_or("",|g|g.names[1].as_str()),
+            "black":game.map_or("",|g|g.display_name(0)),"white":game.map_or("",|g|g.display_name(1)),
             "blackRank":game.and_then(|g|g.ranks[0].label()),"whiteRank":game.and_then(|g|g.ranks[1].label()),
             "canPlay":can_act && game.is_some_and(Game::my_turn),"canAct":can_act,"accepted":game.is_some_and(|g|g.accepted[mine as usize-1]),
             "score":game.and_then(|g|g.score.as_ref()),

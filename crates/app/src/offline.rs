@@ -3,7 +3,7 @@ mod tests;
 
 use crate::{
     game::{Game, Phase},
-    gtp::{BoardSizeRefused, EngineMove, Gtp, Remote},
+    gtp::{BoardSizeRefused, Engine, EngineMove, Gtp, Remote},
     session::Intent,
     settings::{BoardMode, Settings},
 };
@@ -61,7 +61,7 @@ impl Operation {
 enum Reply {
     Started {
         color: u8,
-        name: String,
+        engine: Engine,
         opponent: Opponent,
     },
     Move(EngineMove),
@@ -120,13 +120,13 @@ impl Offline {
                     return Err("Choose a level from 0 to 10 and a stone color.".into());
                 }
                 self.search = Some(search(120, async move {
-                    let name = format!("GNU Go · Level {level}");
+                    let engine = Engine::gnugo(level);
                     let opponent = Opponent::GnuGo(level);
                     Ok((
                         Gtp::start(level, size).await?,
                         Reply::Started {
                             color,
-                            name,
+                            engine,
                             opponent,
                         },
                     ))
@@ -159,13 +159,13 @@ impl Offline {
                     side => side,
                 };
                 self.search = Some(search(10, async move {
-                    let (engine, name) = Gtp::connect(remote, size).await?;
+                    let (gtp, engine) = Gtp::connect(remote, size).await?;
                     let opponent = Opponent::Remote(Some(remote));
                     Ok((
-                        engine,
+                        gtp,
                         Reply::Started {
                             color,
-                            name,
+                            engine,
                             opponent,
                         },
                     ))
@@ -239,10 +239,7 @@ impl Offline {
     }
 
     fn resignation(&mut self, winner: u8) {
-        let game = self.game.as_mut().unwrap();
-        let side = if winner == 1 { "Black" } else { "White" };
-        game.result = format!("{side} wins · Resignation");
-        game.phase = Phase::Finished;
+        self.game.as_mut().unwrap().finish_resignation(winner);
         self.engine = None;
     }
 
@@ -336,12 +333,12 @@ impl Offline {
         match reply {
             Reply::Started {
                 color,
-                name,
+                engine,
                 opponent,
             } => {
                 let changed = self.opponent != opponent;
                 self.opponent = opponent;
-                let game = Game::offline(color, name, self.remote(), size);
+                let game = Game::offline(color, engine, self.remote(), size);
                 game.snapshot(ui);
                 self.game = Some(game);
                 if color == 2 {

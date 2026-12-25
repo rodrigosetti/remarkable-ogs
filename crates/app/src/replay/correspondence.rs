@@ -341,6 +341,14 @@ fn handicap_undo_scoring_and_server_result_survive_untimed_replacement() {
     );
     assert_eq!(s.ui.last().unwrap()["result"], "White wins · Resignation");
     assert_eq!(s.ui.last().unwrap()["canAct"], false);
+    let record = s.assert_record(goban_core::record::GameResult::Resignation {
+        winner: goban_core::record::Color::White,
+    });
+    assert_eq!(record.setup().black, [42, 126].into());
+    assert_eq!(record.setup().to_play, goban_core::record::Color::White);
+    assert_eq!(record.metadata().handicap, 2);
+    assert_eq!(record.played_len(), 2);
+    assert!(record.played_moves().all(|mv| mv.point.is_none()));
     assert!(matches!(
         s.requests.as_slice(),
         [Request::Game {
