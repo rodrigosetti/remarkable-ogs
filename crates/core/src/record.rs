@@ -1,6 +1,9 @@
 //! Finished Go records. Review edits never change the played line or its result.
 
+mod review;
 mod sgf;
+
+pub use review::{ReviewCursor, ReviewError};
 
 use crate::{BoardSize, Rules};
 use std::collections::{BTreeMap, BTreeSet};

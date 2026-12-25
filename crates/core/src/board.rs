@@ -467,7 +467,31 @@ impl Board {
         Ok(board)
     }
 
-    fn player_color(&self) -> Color {
+    pub(crate) fn from_record_setup(
+        size: BoardSize,
+        rules: Rules,
+        handicap: u8,
+        setup: &Setup,
+    ) -> Self {
+        let turn = match setup.to_play {
+            Color::Black => BLACK,
+            Color::White => WHITE,
+        };
+        let mut board = Self::empty(size, turn, 0);
+        board.handicap = handicap;
+        for (stones, color) in [(&setup.black, BLACK), (&setup.white, WHITE)] {
+            for &point in stones {
+                board.cells[point] = color;
+            }
+        }
+        board.setup = setup.clone();
+        if rules != Rules::Japanese {
+            board.positions = Some(Positions::new(&board.cells, turn, rules));
+        }
+        board
+    }
+
+    pub(crate) fn player_color(&self) -> Color {
         if self.turn == WHITE {
             Color::White
         } else {
