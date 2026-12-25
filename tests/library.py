@@ -64,6 +64,168 @@ async def navigate(client: Client, step: str, ply: int) -> None:
     await client.ui("inspect", text="White to play" if ply % 2 else "Black to play")
 
 
+async def variation_position(client: Client, line: str, step: str = "") -> None:
+    cells = ["0"] * 81
+    for stone, points in [("1", "bc cb dc"), ("2", "cc bd dd ce")]:
+        for point in points.split():
+            cells[decode(point, 9)] = stone
+    moves = line.split()
+    last = -1
+    for i, move in enumerate(moves):
+        last = -1 if move == "pass" else decode(move, 9)
+        if last >= 0:
+            cells[last] = "12"[i % 2]
+        if move == "cd":
+            cells[decode("cc", 9)] = "0"
+    vertex = "pass" if last < 0 else gtp_vertex(last, 9)
+    await client.ui(
+        "review",
+        ply=len(moves),
+        stones="".join(cells),
+        last=last,
+        message=f"Last: {'Black' if len(moves) % 2 else 'White'} {vertex}",
+        absentLabels=["Play", "Resign", "Undo"],
+        **({"step": step} if step else {}),
+    )
+
+
+async def variations(host: str, app: str, data: Path) -> None:
+    library = data / "library"
+    library.mkdir(parents=True)
+    path = library / "ogs-7.sgf"
+    prefix = (
+        "(;FF[4]GM[1]CA[UTF-8]SZ[9]XGOBANPL[4]PB[Jun]BR[3d]PW[Lee]WR[1d]"
+        "DT[2026-04-07]SO[OGS]XOGSID[7]RU[Chinese]KM[7.5]RE[W+2.5]PL[B]"
+        "AB[cb][bc][dc]AW[cc][bd][dd][ce]C[shape];B[ia];W[ha]TR[ha]"
+    )
+    played = ";B[ii];W[hi]C[result]LB[hi:A]"
+    original = prefix + played + ")"
+    path.write_text(original)
+    env = {"GOBAN_OFFLINE_DIR": str(data), "GOBAN_TEST_PLAYER": "variations"}
+    fork = "ia ha"
+    end = fork + " ii hi"
+    capture = fork + " cd"
+    async with process(host, "library-acceptance", app, **env) as device:
+        client = Client(device, 9)
+        ui = client.ui
+        await ui("button", label="Game Library")
+        await ui("open-saved", index=0)
+        await variation_position(client, end)
+        await variation_position(client, fork + " ii", "Previous")
+        await variation_position(client, fork, "Previous")
+        await ui("button", label="Try moves")
+        await ui("inspect", label="Pass", controls={"Step back": False, "Save variation": False})
+        await ui("gesture", phase="press", point=40, preview=40)
+        await ui("gesture", phase="release", point=-1)
+        await variation_position(client, fork)
+        await ui("gesture", point=decode("cd", 9))
+        await variation_position(client, capture)
+        await ui("gesture", point=decode("cc", 9))
+        await ui("inspect", text="Ko: immediate recapture is not allowed")
+        await variation_position(client, capture)
+        await variation_position(client, fork, "Step back")
+        await ui("gesture", point=decode("cd", 9))
+        await variation_position(client, capture)
+        await ui("button", label="Back to library")
+        await ui("inspect", text="Discard unsaved moves?")
+        await ui("button", label="Keep trying")
+        await ui(
+            "inspect", label="Pass", absentLabels=["Discard and exit"], text="TRY MOVES   /   +1"
+        )
+        await variation_position(client, capture + " pass", "Pass")
+        await ui("inspect", label="Save variation", photo="trial")
+
+        # Keep the file readable but prevent replacement, including when run as root.
+        moved = data / "held"
+        library.rename(moved)
+        library.symlink_to(moved.resolve(), target_is_directory=True)
+        await ui("button", label="Save variation")
+        await ui("inspect", text="Could not save variation. Try again or discard.")
+        assert path.read_text() == original
+        await variation_position(client, capture + " pass")
+        library.unlink()
+        moved.rename(library)
+        await ui("button", label="Save variation")
+        await ui("inspect", label="Return to main line")
+        await variation_position(client, capture, "Previous")
+        await ui("button", label="Try moves")
+        await ui("inspect", label="Pass")
+        await ui("gesture", point=40)
+        await variation_position(client, capture + " ee")
+        await ui("button", label="Save variation")
+        await ui("inspect", label="Return to main line")
+        await variation_position(client, fork, "Return to main line")
+
+        # Repeat the existing capture and pass: follow, don't duplicate.
+        before = path.read_bytes()
+        await ui("button", label="Try moves")
+        await ui("inspect", label="Pass")
+        await ui("gesture", point=decode("cd", 9))
+        await variation_position(client, capture)
+        await variation_position(client, capture + " pass", "Pass")
+        await ui("button", label="Save variation")
+        await ui("inspect", label="Return to main line")
+        assert path.read_bytes() == before
+        await variation_position(client, fork, "Return to main line")
+        await ui("button", label="Try moves")
+        await ui("inspect", label="Pass")
+        await ui("gesture", point=0)
+        await variation_position(client, fork + " aa")
+        await ui("button", label="Save variation")
+        await ui("inspect", label="Return to main line")
+        await variation_position(client, fork, "Return to main line")
+        await variation_position(client, end, "Last")
+        await ui("button", label="Try moves")
+        await ui("inspect", label="Pass")
+        await variation_position(client, end + " pass", "Pass")
+        await ui("button", label="Save variation")
+        await ui("inspect", label="Return to main line")
+        await ui("quit")
+
+    expected = prefix + "(" + played + ";B[])(;B[cd](;W[])(;W[ee]))(;B[aa]))"
+    assert path.read_text() == expected
+    (data / "preferences.json").write_text('{"tap-to-play":true}')
+    async with process(host, "library-acceptance", app, **env) as device:
+        client = Client(device, 9)
+        ui = client.ui
+        await ui("button", label="Game Library")
+        await ui("row", index=0, texts=["Jun [3d]", "Lee [1d]", "W+2.5", "2026-04-07"])
+        await ui("open-saved", index=0)
+        await variation_position(client, end)
+        await ui("inspect", text="Move 4 / 4", controls={"Next": False})
+        await ui("button", label="Lines (1)")
+        await variation_position(client, end + " pass", "Variation 1   /   pass")
+        await variation_position(client, end, "Return to main line")
+        await variation_position(client, fork + " ii", "Previous")
+        await variation_position(client, fork, "Previous")
+        await ui("button", label="Lines (3)")
+        await ui("inspect", label="Actual game   /   J1", photo="fork")
+        await variation_position(client, capture, "Variation 1   /   C6")
+        await ui("button", label="Lines (2)")
+        await variation_position(client, capture + " ee", "Variation 2   /   E5")
+        await ui("button", label="Try moves")
+        await ui("inspect", label="Pass")
+        await ui("gesture", point=0)
+        await variation_position(client, capture + " ee aa")
+        await variation_position(client, capture + " ee", "Discard")
+        await variation_position(client, capture, "Previous")
+        await ui("button", label="Lines (2)")
+        await variation_position(client, capture + " pass", "Variation 1   /   pass")
+        await variation_position(client, fork, "Return to main line")
+        await ui("button", label="Lines (3)")
+        await variation_position(client, fork + " aa", "Variation 2   /   A9")
+        await variation_position(client, fork, "Previous")
+        await ui("button", label="Lines (3)")
+        await variation_position(client, fork + " ii", "Actual game   /   J1")
+        await variation_position(client, end, "Last")
+        await ui("inspect", text="Move 4 / 4", absentLabels=["Return to main line"])
+        await ui("quit")
+    assert path.read_text() == expected
+    print(
+        "PASS review variations: ko, exit, retry, siblings, nested and endpoint lines after restart"
+    )
+
+
 async def select_count(client: Client, count: int) -> None:
     await client.ui(
         "inspect",
@@ -292,6 +454,7 @@ async def exercise(host: str, app: str) -> None:
         await ui("quit")
     print("PASS Game Library: pagination, recovery, review pixels and return to offline play")
     await deletion(host, app, data.parent / "deletion")
+    await variations(host, app, data.parent / "variations")
 
 
 if __name__ == "__main__":

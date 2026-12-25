@@ -45,6 +45,25 @@ Item {
             mouseClick(findChild(lobby, 'libraryHome'))
             compare(requests.signalArguments[3][0], {action:'home'})
         }
+        function test_choicePages(): void {
+            const choices = ['Actual game   /   A9']
+            for (let i = 1; i <= 7; ++i) choices.push('Variation ' + i + '   /   B' + i)
+            review.session = Object.assign({}, review.session, {review:{total:1,choices:choices}})
+            review.visible = true
+            verify(waitForRendering(review))
+            mouseClick(findChild(review, 'reviewLines'))
+            verify(waitForRendering(review))
+            compare(findChild(review, 'lineChoice0').label, choices[0])
+            mouseClick(findChild(review, 'moreLines'))
+            verify(waitForRendering(review))
+            compare(findChild(review, 'lineChoice0').label, choices[6])
+            verify(!findChild(review, 'moreLines').enabled)
+            steps.clear()
+            mouseClick(findChild(review, 'lineChoice1'))
+            compare(steps.signalArguments[0][0], {action:'chooseline',index:7})
+            verify(!review.choosing)
+            review.visible = false
+        }
         function test_destinations(): void {
             review.visible = true
             verify(waitForRendering(review))

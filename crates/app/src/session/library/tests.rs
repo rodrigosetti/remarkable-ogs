@@ -138,6 +138,96 @@ fn saved_ogs_review_and_library_do_not_join_an_external_match() {
 }
 
 #[test]
+fn connected_review_never_submits_trial_actions() {
+    let games = Games::new();
+    let mut s = review_finished_ogs_game(&games);
+    s.requests.clear();
+    for action in [
+        "trymoves",
+        "trialpass",
+        "play",
+        "pass",
+        "savevariation",
+        "mainline",
+    ] {
+        s.input(json!({"action":action, "point":0}), 0);
+        assert!(s.requests.is_empty(), "{action} submitted {:?}", s.requests);
+        assert!(s.game.is_none() && s.offline.is_none());
+        assert_eq!(s.ui.last().unwrap()["screen"], "review");
+    }
+    assert_eq!(
+        s.ui.last().unwrap()["review"]["choices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn trial_keeps_its_origin_through_undo_discard_exit_and_failed_save() {
+    let games = Games::new();
+    let path = games.seed(1, 9, 2, "C[root];B[ba];W[aa]C[end]LB[aa:A]");
+    let original = fs::read(&path).unwrap();
+    let mut s = games.session();
+    send(&mut s, json!({"action":"library"}));
+    let end = send(&mut s, json!({"action":"review","id":"ogs-1"}));
+    let mut act = |action| send(&mut s, json!({"action":action,"point":9,"step":"first"}));
+    let start = act("trymoves");
+    assert_eq!(act("trialback"), start);
+    let capture = act("trialstone");
+    assert_eq!(capture["review"]["cells"][0], 0);
+    assert_eq!(capture["turn"], 2);
+    assert_eq!(act("trialstone")["review"], capture["review"]);
+    assert_eq!(act("trialpass")["review"]["vertex"], "pass");
+    assert_eq!(act("trialback"), capture);
+    assert_eq!(act("trialback"), start);
+    assert_eq!(act("trialstone"), capture);
+    for stale in [
+        "navigate",
+        "mainline",
+        "trymoves",
+        "play",
+        "pass",
+        "home",
+        "discardandexit",
+    ] {
+        assert_eq!(act(stale), capture);
+    }
+    let prompt = act("backtolibrary");
+    assert_eq!(prompt["review"]["confirmingExit"], true);
+    assert_eq!(act("trialback"), prompt);
+    assert_eq!(act("savevariation"), prompt);
+    assert_eq!(act("keeptrying"), capture);
+    assert_eq!(act("discardtrial"), end);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    act("trymoves");
+    act("trialstone");
+    let dir = games.0.join("library");
+    let moved = games.0.join("moved");
+    fs::rename(&dir, &moved).unwrap();
+    let failed = act("savevariation");
+    assert_eq!(failed["review"], capture["review"]);
+    assert!(failed["note"].as_str().unwrap().contains("Try again"));
+    fs::rename(moved, dir).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let saved = act("savevariation");
+    assert_eq!(saved["review"]["variation"], true);
+    assert_eq!(saved["review"]["trying"], false);
+    assert_eq!(
+        act("mainline")["review"]["choices"],
+        json!(["Variation 1   /   A8"])
+    );
+    let updated = fs::read_to_string(&path).unwrap();
+    assert!(updated.ends_with("C[root];B[ba];W[aa]C[end]LB[aa:A];B[ab])"));
+    act("trymoves");
+    act("trialpass");
+    act("backtolibrary");
+    assert_eq!(act("discardandexit")["screen"], "library");
+    assert_eq!(fs::read_to_string(path).unwrap(), updated);
+}
+
+#[test]
 fn library_open_failure_stays_visible_during_ogs_reconnect() {
     use crate::session::Intent;
     use goban_ogs::Event;

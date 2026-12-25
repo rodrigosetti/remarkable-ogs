@@ -1,9 +1,12 @@
 //! Device-local browsing. Keep the sorted summaries while a review is open;
 //! only the selected record and the visible page cross their respective boundaries.
-use super::Session;
+use super::{Intent, Session};
 use crate::{game::RecordSave, gtp, settings::Settings};
 use goban_app::library::{GameId, Library, Summary};
-use goban_core::record::{Color, GameResult, ReviewCursor, Source};
+use goban_core::{
+    Board,
+    record::{Color, GameResult, ReviewCursor, Source},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -223,43 +226,135 @@ pub enum Step {
     Last,
 }
 
-pub(super) struct Review(ReviewCursor<'static>);
+pub(super) struct Review {
+    id: GameId,
+    cursor: ReviewCursor<'static>,
+    trial: Option<Board>,
+    confirming_exit: bool,
+}
 
 impl Review {
     pub fn open(store: &Library, id: GameId) -> Result<Self, String> {
         let record = store.load(id).map_err(|_| OPEN_ERROR)?;
         let mut cursor = ReviewCursor::from_owned(record).map_err(|_| OPEN_ERROR)?;
         cursor.end();
-        Ok(Self(cursor))
+        Ok(Self {
+            id,
+            cursor,
+            trial: None,
+            confirming_exit: false,
+        })
     }
 
-    pub fn navigate(&mut self, step: Step) {
-        match step {
-            Step::First => self.0.start(),
-            Step::BackTen => self.0.back_ten(),
-            Step::Previous => self.0.step_back(),
-            Step::Next => self.0.step_forward(),
-            Step::ForwardTen => self.0.forward_ten(),
-            Step::Last => self.0.end(),
+    // Only an explicit exit returns true. While trying moves, neither normal
+    // navigation nor a stale live-board intent may move the branch point.
+    pub fn handle(&mut self, intent: &Intent, library: &Browser) -> Result<bool, String> {
+        if self.confirming_exit {
+            match intent {
+                Intent::KeepTrying => self.confirming_exit = false,
+                Intent::DiscardAndExit => return Ok(true),
+                _ => {}
+            }
+        } else if let Some(board) = &mut self.trial {
+            let moves = &board.history()[self.cursor.move_number()..];
+            match intent {
+                Intent::TrialStone { point } => board.replay(&[Some(*point)])?,
+                Intent::TrialPass => board.replay(&[None])?,
+                Intent::TrialBack if !moves.is_empty() => {
+                    let mut previous = self.cursor.position().clone();
+                    previous.replay(&moves[..moves.len() - 1])?;
+                    *board = previous;
+                }
+                Intent::SaveVariation if !moves.is_empty() => {
+                    self.cursor.save_variation(moves, |record| {
+                        library.store.update(self.id, record).map_err(|_| {
+                            "Could not save variation. Try again or discard.".to_owned()
+                        })
+                    })?;
+                    self.trial = None;
+                }
+                Intent::DiscardTrial => self.trial = None,
+                Intent::BackToLibrary if moves.is_empty() => return Ok(true),
+                Intent::BackToLibrary => self.confirming_exit = true,
+                _ => {}
+            }
+        } else {
+            match intent {
+                Intent::Navigate { step } => self.navigate(*step),
+                Intent::ChooseLine { index } => {
+                    let child = self.cursor.continuations().nth(*index);
+                    if let Some(child) = child {
+                        self.cursor.select_continuation(child);
+                    }
+                }
+                Intent::MainLine => self.cursor.return_to_played(),
+                Intent::TryMoves => self.trial = Some(self.cursor.position().clone()),
+                Intent::BackToLibrary => return Ok(true),
+                _ => {}
+            }
         }
+        Ok(false)
+    }
+
+    fn navigate(&mut self, step: Step) {
+        match step {
+            Step::First => self.cursor.start(),
+            Step::BackTen => self.cursor.back_ten(),
+            Step::Previous => self.cursor.step_back(),
+            Step::Next => self.cursor.step_forward(),
+            Step::ForwardTen => self.cursor.forward_ten(),
+            Step::Last => self.cursor.end(),
+        }
+    }
+
+    fn choices(&self) -> Vec<String> {
+        let record = self.cursor.record();
+        let current = record.node(self.cursor.current_node()).unwrap();
+        if self.trial.is_some()
+            || current.review_children().is_empty()
+            || (current.review_children().len() == 1
+                && current.played_next().is_none()
+                && self.cursor.current_node() != record.played_end())
+        {
+            return Vec::new();
+        }
+        let played = current.played_next();
+        self.cursor
+            .continuations()
+            .enumerate()
+            .map(|(index, id)| {
+                let movement = record.node(id).unwrap().movement().unwrap();
+                let vertex = gtp::vertex(record.metadata().size, movement.point);
+                if Some(id) == played {
+                    format!("Actual game   /   {vertex}")
+                } else {
+                    let number = index + 1 - usize::from(played.is_some());
+                    format!("Variation {number}   /   {vertex}")
+                }
+            })
+            .collect()
     }
 
     // Publish the destination and its labels together, never intermediate boards.
     pub fn present(&self, status: &mut Value) {
-        let cursor = &self.0;
+        let cursor = &self.cursor;
         let meta = cursor.metadata();
-        let last = cursor.last_move();
+        let board = self.trial.as_ref().unwrap_or_else(|| cursor.position());
+        let last = board.history().last().copied();
         status["size"] = json!(meta.size.side());
-        status["moveNo"] = json!(cursor.move_number());
-        status["turn"] = json!(cursor.position().turn());
+        status["moveNo"] = json!(board.history().len());
+        status["turn"] = json!(board.turn());
         status["black"] = json!(meta.black.name);
         status["white"] = json!(meta.white.name);
         status["blackRank"] = json!(meta.black.rank);
         status["whiteRank"] = json!(meta.white.rank);
         status["result"] = json!(result_label(meta.result));
-        status["review"] = json!({"total":cursor.line_total(), "cells":cursor.position().cells(),
-            "last":last.and_then(|m| m.point), "vertex":last.map(|m| gtp::vertex(meta.size, m.point)),
-            "lastBlack":last.is_some_and(|m| m.color == Color::Black)});
+        status["review"] = json!({"total":cursor.line_total(), "cells":board.cells(),
+            "last":last.flatten(), "vertex":last.map(|point| gtp::vertex(meta.size, point)),
+            "lastBlack":last.is_some() && board.turn() == 2,
+            "variation":cursor.variation_selected(), "choices":self.choices(),
+            "trying":self.trial.is_some(), "trialCount":board.history().len() - cursor.move_number(),
+            "confirmingExit":self.confirming_exit});
     }
 }
 

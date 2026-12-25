@@ -110,6 +110,77 @@ impl<'a> ReviewCursor<'a> {
         children(node(&self.record, self.current_node()))
     }
 
+    #[must_use]
+    pub fn record(&self) -> &GameRecord {
+        &self.record
+    }
+
+    /// True even when stepping back along the shared prefix of a selected variation.
+    #[must_use]
+    pub fn variation_selected(&self) -> bool {
+        self.played_fork.is_some()
+    }
+
+    /// Follow matching children, then publish only the new suffix. The selected
+    /// line and position change only on success. A fully known line needs no write.
+    ///
+    /// # Errors
+    /// Leaves the cursor and record unchanged on illegal play or failed publication.
+    pub fn save_variation(
+        &mut self,
+        points: &[Option<usize>],
+        publish: impl FnOnce(&GameRecord) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if points.is_empty() {
+            return Ok(());
+        }
+        let start = self.move_number();
+        let mut parent = self.current_node();
+        if let Err(error) = self.board.replay(points) {
+            self.seek(start);
+            return Err(error);
+        }
+
+        let mut fork = self.played_fork.filter(|&ply| ply < start);
+        let mut path = Vec::with_capacity(points.len());
+        let mut attachment = None;
+        for movement in self.board.record_line().1.skip(start) {
+            let current = node(&self.record, parent);
+            let existing =
+                children(current).find(|&id| node(&self.record, id).movement() == Some(movement));
+            if existing.is_none() || existing != current.played_next() {
+                fork.get_or_insert(start + path.len());
+            }
+            path.push(parent);
+            parent = existing.unwrap_or_else(|| {
+                attachment.get_or_insert((parent, self.record.nodes.len()));
+                self.record
+                    .to_mut()
+                    .push_review(parent, movement, super::Annotation::default())
+            });
+        }
+        // A linear trial adds exactly one edge to the previously saved tree.
+        if let Some((base, count)) = attachment
+            && let Err(error) = publish(&self.record)
+        {
+            let record = self.record.to_mut();
+            record.nodes[base.0].review_children.pop();
+            record.nodes.truncate(count);
+            self.seek(start);
+            return Err(error);
+        }
+
+        self.played_fork = fork;
+        self.line.truncate(start);
+        self.line.extend(path);
+        if fork.is_some() {
+            self.extend_line(parent, |n| n.review_children().first().copied());
+        } else {
+            self.extend_line(parent, Node::played_next);
+        }
+        Ok(())
+    }
+
     /// Select and enter a child of the current node. An explicitly selected
     /// review child follows first children to the next leaf by default.
     /// Returns false without changing the cursor if the ID is not a choice here.
