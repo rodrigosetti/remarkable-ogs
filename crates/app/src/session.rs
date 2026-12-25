@@ -676,7 +676,12 @@ impl Session {
                 self.check_open();
             }
             "automatch/entry" | "automatch/cancel" | "automatch/start" => {
-                return self.automatch(event, data, now);
+                // The library also backs review; neither screen can control a live search.
+                return if self.library.is_some() {
+                    Ok(false)
+                } else {
+                    self.automatch(event, data, now)
+                };
             }
             // Unscoped ERROR frames cannot reject the current board's action.
             _ => return self.game_frame(event, data, now),

@@ -80,6 +80,60 @@ fn duplicate_save_intents_do_not_review_or_publish_twice() {
 }
 
 #[test]
+fn saved_ogs_review_and_library_do_not_join_an_external_match() {
+    use crate::game::FIXTURE;
+    use crate::session::{Intent, board::Origin};
+    use goban_ogs::{Event, PlayerRank};
+
+    let games = Games::new();
+    let mut s = games.session();
+    s.event(
+        Event::Connected {
+            generation: 1,
+            id: 7,
+            username: "Player".into(),
+            rank: PlayerRank::default(),
+        },
+        0,
+    );
+    s.join(42, Origin::Automatch, 0);
+    let mut finished: Value = serde_json::from_str(FIXTURE).unwrap();
+    finished["phase"] = json!("finished");
+    finished["winner"] = json!(7);
+    finished["outcome"] = json!("Resignation");
+    s.load(&finished, 0).unwrap();
+    s.intent(Intent::SaveGame, 0);
+    s.intent(Intent::ReviewSavedGame, 0);
+    assert_eq!(s.ui.last().unwrap()["screen"], "review");
+    assert_eq!(s.ui.last().unwrap()["online"], true);
+
+    for screen in ["review", "library"] {
+        s.requests.clear();
+        for frame in [
+            json!(["automatch/entry", {"uuid":"external","size_speed_options":[
+                {"size":"19x19","speed":"live","system":"fischer"}
+            ]}]),
+            json!(["automatch/start", {"uuid":"external","game_id":43}]),
+        ] {
+            s.event(
+                Event::Frame {
+                    generation: 1,
+                    frame,
+                },
+                0,
+            );
+        }
+        assert!(s.requests.is_empty(), "{screen} sent {:?}", s.requests);
+        assert_eq!(s.ui.last().unwrap()["screen"], screen);
+        assert!(s.ui.last().unwrap().get("boardToken").is_none());
+        s.intent(Intent::BackToLibrary, 0);
+    }
+    s.event(Event::Disconnected, 0);
+    assert_eq!(s.ui.last().unwrap()["screen"], "library");
+    assert_eq!(s.ui.last().unwrap()["online"], false);
+}
+
+#[test]
 fn empty_then_paged_same_names_recover_on_the_same_page() {
     let games = Games::new();
     let mut s = games.session();
