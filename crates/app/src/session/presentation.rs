@@ -59,7 +59,10 @@ impl Session {
         uncertain: bool,
         awaiting_turn: bool,
     ) -> &str {
-        if game.is_some_and(|g| g.phase == Phase::Finished) && !self.note.is_empty() {
+        // Library and review are local even when an OGS account is reconnecting.
+        if self.library.is_some()
+            || (game.is_some_and(|g| g.phase == Phase::Finished) && !self.note.is_empty())
+        {
             &self.note
         } else if let Some(engine) = thinking {
             if engine.recovering {

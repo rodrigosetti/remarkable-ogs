@@ -1042,11 +1042,9 @@ async def scenario(
 
         result: Mapping[str, object]
         if result_save:
-            from result_save import exercise_engines, exercise_ogs
+            from result_save import exercise_result_save
 
-            async with launch(7, 9) as client:
-                await exercise_engines(client, settings / "7")
-            await exercise_ogs(launch, settings / "7")
+            await exercise_result_save(launch, settings / "7")
             result = {"sources": ["GNU Go", "remote GTP", "OGS live", "OGS correspondence"]}
         elif tap_play:
             from tap_to_play import exercise_tap_to_play

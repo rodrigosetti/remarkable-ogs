@@ -49,11 +49,18 @@ async def review(
     await client.ui("inspect", screen="library", label="Back to main lobby")
 
 
-async def exercise_engines(client: Client, data: Path) -> None:
-    ui = client.ui
+async def exercise_result_save(launch: Launch, data: Path) -> None:
+    # The backend reads these settings at startup, before the first UI action.
     data.mkdir()
     (data / "gnugo-level").write_text("0\n")
     (data / "preferences.json").write_text('{"tap-to-play":true}')
+    async with launch(7, 9) as client:
+        await exercise_engines(client, data)
+    await exercise_ogs(launch, data)
+
+
+async def exercise_engines(client: Client, data: Path) -> None:
+    ui = client.ui
     for saved in (True, False):
         await ui("button", label="Offline game")
         await ui("button", label="9×9")

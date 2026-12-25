@@ -79,13 +79,11 @@ fn duplicate_save_intents_do_not_review_or_publish_twice() {
     assert_eq!(review["result"], "W+R");
 }
 
-#[test]
-fn saved_ogs_review_and_library_do_not_join_an_external_match() {
+fn review_finished_ogs_game(games: &Games) -> Session {
     use crate::game::FIXTURE;
     use crate::session::{Intent, board::Origin};
     use goban_ogs::{Event, PlayerRank};
 
-    let games = Games::new();
     let mut s = games.session();
     s.event(
         Event::Connected {
@@ -106,7 +104,16 @@ fn saved_ogs_review_and_library_do_not_join_an_external_match() {
     s.intent(Intent::ReviewSavedGame, 0);
     assert_eq!(s.ui.last().unwrap()["screen"], "review");
     assert_eq!(s.ui.last().unwrap()["online"], true);
+    s
+}
 
+#[test]
+fn saved_ogs_review_and_library_do_not_join_an_external_match() {
+    use crate::session::Intent;
+    use goban_ogs::Event;
+
+    let games = Games::new();
+    let mut s = review_finished_ogs_game(&games);
     for screen in ["review", "library"] {
         s.requests.clear();
         for frame in [
@@ -128,9 +135,23 @@ fn saved_ogs_review_and_library_do_not_join_an_external_match() {
         assert!(s.ui.last().unwrap().get("boardToken").is_none());
         s.intent(Intent::BackToLibrary, 0);
     }
+}
+
+#[test]
+fn library_open_failure_stays_visible_during_ogs_reconnect() {
+    use crate::session::Intent;
+    use goban_ogs::Event;
+
+    let games = Games::new();
+    let mut s = review_finished_ogs_game(&games);
+    s.intent(Intent::BackToLibrary, 0);
     s.event(Event::Disconnected, 0);
-    assert_eq!(s.ui.last().unwrap()["screen"], "library");
-    assert_eq!(s.ui.last().unwrap()["online"], false);
+    fs::remove_file(games.0.join("library/ogs-42.sgf")).unwrap();
+    s.input(json!({"action":"review","id":"ogs-42"}), 0);
+    let status = s.ui.last().unwrap();
+    assert_eq!(status["screen"], "library");
+    assert_eq!(status["online"], false);
+    assert_eq!(status["note"], OPEN_ERROR);
 }
 
 #[test]
