@@ -17,6 +17,7 @@ fn metadata(size: BoardSize, result: GameResult) -> Metadata {
         },
         played_date: "2024-02-29".into(),
         source: Source::Ogs { game_id: 987_654 },
+        engine_settings: None,
         size,
         rules: Rules::Aga,
         komi: 7.5,

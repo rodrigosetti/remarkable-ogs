@@ -2,7 +2,10 @@
 //! action is retained, never a command that could be sent twice.
 use super::{Activity, Operation, Session, roster};
 use crate::game::{Game, Phase};
-use goban_core::Speed;
+use goban_core::{
+    Speed,
+    record::{GameRecord, RecordError, Source},
+};
 use goban_ogs::Request;
 use serde_json::{Value, json};
 
@@ -99,6 +102,26 @@ impl Subscription {
 }
 
 impl Session {
+    /// Snapshot for Save game. Practice boards and pending results have no record.
+    #[cfg_attr(not(test), expect(dead_code, reason = "Save game action boundary"))]
+    pub fn finished_record(&self) -> Result<Option<GameRecord>, RecordError> {
+        let Some(game) = self.current_game() else {
+            return Ok(None);
+        };
+        let source = if let Some(offline) = &self.offline {
+            if offline.remote() {
+                Source::Remote
+            } else {
+                Source::Offline
+            }
+        } else if let Some(sub) = self.subscription() {
+            Source::Ogs { game_id: sub.id }
+        } else {
+            return Ok(None);
+        };
+        game.finished_record(source)
+    }
+
     pub(super) fn subscription(&self) -> Option<&Subscription> {
         match &self.activity {
             Activity::Board(sub) => Some(sub),
@@ -244,6 +267,7 @@ impl Session {
         }
         let resync = self.op() == Some(Operation::Join);
         if let Some(old) = &self.game {
+            game.retain_metadata(old, data);
             if old.phase == Phase::Finished && game.phase != Phase::Finished {
                 return Ok(());
             }
@@ -278,7 +302,10 @@ impl Session {
             self.roster.gamedata(id, data, self.account.user);
             self.roster.board(id, &game, self.server_ms(now), now, true);
         }
-        if update == Update::ConfirmedStone && self.advance_after_play(now) {
+        if game.phase != Phase::Finished
+            && update == Update::ConfirmedStone
+            && self.advance_after_play(now)
+        {
             return Ok(());
         }
         game.snapshot(&mut self.ui);

@@ -1,4 +1,7 @@
-use crate::Rules;
+use crate::{
+    Rules,
+    record::{Color, Move, Setup},
+};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
@@ -215,7 +218,10 @@ pub struct Board {
     turn: u8,
     ko: Option<usize>,
     positions: Option<Positions>,
+    handicap: u8,
     handicap_left: u8,
+    setup: Setup,
+    setup_moves: usize,
     history: Vec<Option<usize>>,
     last_moves: [usize; 2],
     prisoners: [usize; 2],
@@ -229,7 +235,14 @@ impl Board {
             turn,
             ko: None,
             positions: None,
+            handicap: 0,
             handicap_left,
+            setup: Setup {
+                black: BTreeSet::new(),
+                white: BTreeSet::new(),
+                to_play: Color::Black,
+            },
+            setup_moves: 0,
             history: Vec::new(),
             prisoners: [0; 2],
             last_moves: [0; 2],
@@ -381,6 +394,7 @@ impl Board {
             _ => return Err("Invalid initial player".into()),
         };
         let mut board = Self::empty(size, turn, if free { handicap } else { 0 });
+        board.handicap = handicap;
         if let Some(state) = data.get("initial_state") {
             let state = state.as_object().ok_or("Invalid initial position")?;
             for (name, color) in [("black", BLACK), ("white", WHITE)] {
@@ -390,7 +404,7 @@ impl Board {
                         if board.cells[p] != 0 {
                             return Err("Overlapping initial stones".into());
                         }
-                        board.cells[p] = color;
+                        board.setup_stone(p, color);
                     }
                 }
             }
@@ -415,13 +429,21 @@ impl Board {
                 .into_iter()
                 .take(usize::from(handicap) - usize::from(center))
             {
-                board.cells[size.point(x, y)?] = BLACK;
+                board.setup_stone(size.point(x, y)?, BLACK);
             }
             if center {
-                board.cells[size.point(mid, mid)?] = BLACK;
+                board.setup_stone(size.point(mid, mid)?, BLACK);
             }
             board.turn = WHITE;
         }
+        // A resumed game can supply the completed handicap as initial stones.
+        if free && handicap > 0 && board.setup.black.len() >= usize::from(handicap) {
+            board.handicap_left = 0;
+            if data.get("initial_player").is_none() {
+                board.turn = WHITE;
+            }
+        }
+        board.setup.to_play = board.player_color();
         if rules != Rules::Japanese {
             board.positions = Some(Positions::new(&board.cells, board.turn, rules));
         }
@@ -443,6 +465,43 @@ impl Board {
             _ => return Err("Invalid move history".into()),
         }
         Ok(board)
+    }
+
+    fn player_color(&self) -> Color {
+        if self.turn == WHITE {
+            Color::White
+        } else {
+            Color::Black
+        }
+    }
+
+    fn setup_stone(&mut self, p: usize, color: u8) {
+        self.cells[p] = color;
+        if color == BLACK {
+            self.setup.black.insert(p);
+        } else {
+            self.setup.white.insert(p);
+        }
+    }
+
+    #[must_use]
+    pub fn handicap(&self) -> u8 {
+        self.handicap
+    }
+
+    /// OGS numbers free placements as moves. SGF stores them once, in AB,
+    /// and starts the played line with the player after placement.
+    pub fn record_line(&self) -> (&Setup, impl Iterator<Item = Move> + '_) {
+        let mut color = self.setup.to_play;
+        let moves = self.history[self.setup_moves..].iter().map(move |&point| {
+            let movement = Move { color, point };
+            color = match color {
+                Color::Black => Color::White,
+                Color::White => Color::Black,
+            };
+            movement
+        });
+        (&self.setup, moves)
     }
 
     #[must_use]
@@ -564,7 +623,15 @@ impl Board {
                 }
                 positions.current = next;
             }
-            self.cells[p] = self.turn;
+            if self.handicap_left > 0 {
+                self.setup_stone(p, self.turn);
+                for &stone in captures.stones() {
+                    self.setup.black.remove(&stone);
+                    self.setup.white.remove(&stone);
+                }
+            } else {
+                self.cells[p] = self.turn;
+            }
             changed(p, self.turn);
             self.prisoners[usize::from(self.turn - 1)] += captures.len;
             for &stone in captures.stones() {
@@ -580,8 +647,12 @@ impl Board {
         self.ko = ko;
         self.history.push(point);
         self.last_moves[usize::from(self.turn - 1)] = self.history.len();
-        self.handicap_left = self.handicap_left.saturating_sub(1);
         self.turn = next_turn;
+        if self.handicap_left > 0 {
+            self.handicap_left -= 1;
+            self.setup_moves += 1;
+            self.setup.to_play = self.player_color();
+        }
         Ok(())
     }
 

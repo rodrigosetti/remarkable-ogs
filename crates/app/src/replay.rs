@@ -353,6 +353,7 @@ fn automatch_cannot_open_non_live_positions() {
 
 mod correspondence;
 mod navigation;
+mod records;
 
 #[test]
 fn resume_chinese_fischer_with_five_free_placements() {

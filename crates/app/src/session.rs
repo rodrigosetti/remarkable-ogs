@@ -2,6 +2,8 @@ mod account;
 mod board;
 mod matchmaking;
 mod presentation;
+#[cfg(test)]
+mod records;
 mod roster;
 
 use crate::game::{FIXTURE, Game, Phase};

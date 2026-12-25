@@ -3,6 +3,7 @@ use crate::{
     gtp::{Options, Style},
     session::Session,
 };
+use goban_core::record::{Color, GameResult, Source};
 use goban_ogs::PlayerRank;
 use serde_json::json;
 use std::{env, fs, path::PathBuf};
@@ -471,7 +472,9 @@ async fn passes_after_reject_and_undo_start_a_new_pair() {
         s.engine_reply().await;
         s.engine_reply().await;
         assert_eq!(s.ui.last().unwrap()["screen"], "scoring");
+        assert!(s.finished_record().unwrap().is_none());
         s.intent(Intent::Reject, 0);
+        assert!(s.finished_record().unwrap().is_none());
 
         s.intent(Intent::Play { point: 0 }, 0);
         s.engine_reply().await;
@@ -487,6 +490,18 @@ async fn passes_after_reject_and_undo_start_a_new_pair() {
         assert_eq!(s.ui.last().unwrap()["moveNo"], 4);
         s.engine_reply().await;
         assert_eq!(s.ui.last().unwrap()["screen"], "scoring");
+        s.intent(
+            Intent::Accept {
+                proposal: String::new(),
+            },
+            0,
+        );
+        let record = s.assert_record(GameResult::Points {
+            winner: Color::White,
+            margin: 7.5,
+        });
+        assert_eq!(record.played_len(), 4);
+        assert!(record.played_moves().all(|mv| mv.point.is_none()));
     };
     timeout(Duration::from_secs(3), async {
         tokio::join!(server, client)
@@ -559,6 +574,24 @@ async fn replay_peer(
     .await;
 }
 
+fn assert_remote_record(s: &Session, point: usize) {
+    let record = s.assert_record(GameResult::Resignation {
+        winner: Color::Black,
+    });
+    let meta = record.metadata();
+    assert_eq!(meta.source, Source::Remote);
+    assert_eq!(meta.white.name, "KataGo");
+    assert_eq!(meta.white.rank, None);
+    assert_eq!(meta.engine_settings.as_deref(), Some("Modern 3d"));
+    assert_eq!(
+        record.played_moves().map(|mv| mv.point).collect::<Vec<_>>(),
+        [Some(point), None, None]
+    );
+    let sgf = record.to_sgf().unwrap();
+    assert!(sgf.contains("GC[Modern 3d]"));
+    assert!(!sgf.contains("127.0.0.1") && !sgf.contains("kata-set-param") && !sgf.contains("WR["));
+}
+
 async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -603,6 +636,7 @@ async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
         assert_eq!(s.ui.last().unwrap()["busy"], true);
         s.engine_reply().await;
         assert_eq!(s.ui.last().unwrap()["disconnected"], true);
+        assert!(s.finished_record().unwrap().is_none());
         s.intent(Intent::Pass, 0);
         assert_eq!(s.ui.last().unwrap()["moveNo"], 1);
         s.intent(Intent::Reconnect, 0);
@@ -646,6 +680,7 @@ async fn replay(size: BoardSize, right: &str, top: &str, outside: &str) {
         s.intent(Intent::Reject, 0);
         s.engine_reply().await;
         assert_eq!(s.ui.last().unwrap()["result"], "Black wins · Resignation");
+        assert_remote_record(&s, point);
         assert!(s.requests.is_empty());
     };
     timeout(Duration::from_secs(3), async {
