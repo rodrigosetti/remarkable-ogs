@@ -165,6 +165,34 @@ fn connected_review_never_submits_trial_actions() {
 }
 
 #[test]
+fn stale_reviewer_keeps_the_trial_without_overwriting_another_branch() {
+    let games = Games::new();
+    let path = games.seed(1, 9, 1, ";B[aa]");
+    let mut first = games.session();
+    let mut second = games.session();
+    for session in [&mut first, &mut second] {
+        send(session, json!({"action":"library"}));
+        send(session, json!({"action":"review","id":"ogs-1"}));
+        send(session, json!({"action":"trymoves"}));
+    }
+    send(&mut first, json!({"action":"trialpass"}));
+    let trial = send(&mut second, json!({"action":"trialstone","point":40}));
+    send(&mut first, json!({"action":"savevariation"}));
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.ends_with(";B[aa];W[])"));
+    let conflict = send(&mut second, json!({"action":"savevariation"}));
+    assert!(
+        conflict["note"]
+            .as_str()
+            .unwrap()
+            .contains("changed elsewhere")
+    );
+    assert_eq!(conflict["review"], trial["review"]);
+    assert_eq!(conflict["review"]["cells"][40], 2);
+    assert_eq!(fs::read_to_string(path).unwrap(), saved);
+}
+
+#[test]
 fn trial_keeps_its_origin_through_undo_discard_exit_and_failed_save() {
     let games = Games::new();
     let path = games.seed(1, 9, 2, "C[root];B[ba];W[aa]C[end]LB[aa:A]");

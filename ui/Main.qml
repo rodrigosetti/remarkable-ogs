@@ -49,8 +49,14 @@ Rectangle {
                     (confirming === 'pass' && (!msg.canPlay || msg.handicapLeft)))
                 confirming = ''
             if (msg.proposal !== session.proposal) board.clearPreview()
-            if (msg.review) board.sync(msg.review.cells, msg.review.last ?? -1, msg.size)
-            else board.showScore(msg.score)
+            if (msg.review) {
+                // Account updates can repeat a position during a trial gesture.
+                // A pass still changes the position even if every cell matches.
+                if (!session.review || msg.size !== session.size || msg.moveNo !== session.moveNo ||
+                        msg.turn !== session.turn || msg.review.last !== session.review.last ||
+                        msg.review.cells.some((cell, i) => cell !== session.review.cells[i]))
+                    board.sync(msg.review.cells, msg.review.last ?? -1, msg.size)
+            } else board.showScore(msg.score)
             session = msg; break
         case 'board': board.sync(msg.cells, msg.last, msg.size); break
         case 'delta': board.delta(msg.changes, msg.last); break

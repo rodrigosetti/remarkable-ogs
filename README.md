@@ -26,7 +26,7 @@ Tap a row to open the final position of the played game. **First** shows the set
 
 At any position, including the end or inside a variation, tap **Try moves**. Press an empty intersection, drag to adjust and release to place a stone, or lift off the grid to cancel. Colors alternate automatically. **Pass** skips a turn. **Step back** takes back one trial move, no further than where you started. These gestures work the same with **Tap to play** on or off and never send moves to OGS or an engine.
 
-**Save variation** keeps the line in the local game without changing the played moves or result. Matching moves follow existing branches rather than making duplicates. If saving fails, retry without re-entering the moves. **Discard** returns to where you started. **Back to library** asks before dropping unsaved moves. Save before closing the app.
+**Save variation** keeps the line in the local game without changing the played moves or result. Matching moves follow existing branches rather than making duplicates. If saving fails, the trial stays open for retry. If another review changed the game, note your moves and reopen the game to try them against the latest version. **Discard** returns to where you started. **Back to library** asks before dropping unsaved moves. Save before closing the app.
 
 At a fork, tap **Lines** and choose the next move by coordinate or pass. **Actual game** comes first when play continued there, followed by numbered variations in save order. At the end of the actual game, **Lines** opens any saved continuations. **Return to main line** goes back to the point where the selected variation left the played game.
 

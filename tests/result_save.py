@@ -39,12 +39,35 @@ async def save(client: Client, data: Path, text: str, exit_label: str, photo: st
 
 
 async def review(
-    client: Client, *, ply: int, last: int, stones: str, message: str, photo: str
+    client: Client,
+    *,
+    ply: int,
+    last: int,
+    stones: str,
+    message: str,
+    photo: str,
+    connected: bool = False,
 ) -> None:
     await client.ui("button", label=REVIEW)
     await client.ui("review", ply=ply, last=last, stones=stones, message=message, photo=photo)
     await client.ui("gesture", point=40, absentLabels=[*HIDDEN, "Play", "Pass", "Resign"])
     await client.ui("review", ply=ply, last=last, stones=stones, message=message)
+    if connected:
+        await client.ui("button", label="Try moves")
+        await client.ui("inspect", label="Pass")
+        await client.ui("gesture", phase="press", point=40, preview=40)
+        await client.ws.send(json.dumps(["active_game", {"id": 42, "phase": "finished"}]))
+        await client.ui("gesture", phase="release", point=40, afterReviewStatus=True)
+        await client.ui(
+            "review",
+            ply=2,
+            last=40,
+            stones=stones[:40] + "2" + stones[41:],
+            message="Last: White E5",
+        )
+        await client.ui(
+            "review", step="Discard", ply=ply, last=last, stones=stones, message=message
+        )
     await client.ui("button", label="Back to library")
     await client.ui("inspect", screen="library", label="Back to main lobby")
 
@@ -263,6 +286,7 @@ async def exercise_ogs(launch: Launch, data: Path) -> None:
                     stones="1" + "0" * 80,
                     message="Last: Black A9",
                     photo=f"{mode}-review",
+                    connected=True,
                 )
                 await client.expect("game/disconnect", {"game_id": number}, ack=False)
                 try:

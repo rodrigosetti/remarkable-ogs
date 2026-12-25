@@ -15,6 +15,7 @@ const PAGE_SIZE: usize = 8;
 const LIST_ERROR: &str = "Could not read the Game Library. Try again.";
 const OPEN_ERROR: &str = "Could not open this game. Try again or choose another game.";
 const SAVE_ERROR: &str = "Could not save this game. Try again.";
+const VARIATION_ERROR: &str = "Could not save variation. Try again or discard.";
 
 impl Session {
     pub(super) fn result_save(&self) -> Option<RecordSave> {
@@ -266,10 +267,20 @@ impl Review {
                     *board = previous;
                 }
                 Intent::SaveVariation if !moves.is_empty() => {
+                    let update = library
+                        .store
+                        .begin_update(self.id, self.cursor.record())
+                        .map_err(|error| {
+                            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                                "Game changed elsewhere. Reopen it before saving new moves."
+                            } else {
+                                VARIATION_ERROR
+                            }
+                        })?;
                     self.cursor.save_variation(moves, |record| {
-                        library.store.update(self.id, record).map_err(|_| {
-                            "Could not save variation. Try again or discard.".to_owned()
-                        })
+                        update
+                            .publish(record)
+                            .map_err(|_| VARIATION_ERROR.to_owned())
                     })?;
                     self.trial = None;
                 }
