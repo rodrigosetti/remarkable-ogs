@@ -70,7 +70,9 @@ Column {
         height: 112; padding: 20; verticalAlignment: TextInput.AlignVCenter
         font.pixelSize: 48; selectByMouse: true
         onAccepted: setup.finishEditing()
-        cursorDelegate: Rectangle { width: 3; color: 'black'; visible: field.activeFocus }
+        cursorDelegate: Component {
+            Rectangle { width: 3; color: 'black'; visible: field.activeFocus }
+        }
         Rectangle {
             anchors.fill: parent; color: 'transparent'
             border.width: field.activeFocus ? 7 : 2
