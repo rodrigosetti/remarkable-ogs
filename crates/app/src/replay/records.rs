@@ -139,6 +139,41 @@ fn a_sparse_final_refresh_does_not_erase_the_confirmed_result() {
 }
 
 #[test]
+fn resignation_refresh_fills_only_compatible_missing_fields() {
+    for (patch, retained) in [
+        (json!({"outcome":"Resignation"}), true),
+        (json!({"winner":"white"}), true),
+        (json!({"winner":7}), false),
+        (json!({"outcome":"Timeout"}), false),
+        (json!({"outcome":"Cancellation"}), false),
+        (json!({"outcome":"No Result"}), false),
+    ] {
+        let mut s = game();
+        let mut update = data();
+        update["phase"] = json!("finished");
+        let mut complete = update.clone();
+        complete["winner"] = json!(9);
+        complete["outcome"] = json!("Resignation");
+        sync(&mut s, 1, complete);
+        let expected = GameResult::Resignation {
+            winner: Color::White,
+        };
+        let original = s.assert_record(expected);
+        update
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        sync(&mut s, 1, update);
+        if retained {
+            assert_eq!(s.assert_record(expected), original);
+            assert_eq!(s.ui.last().unwrap()["result"], "White wins · Resignation");
+        } else {
+            assert!(s.finished_record().unwrap().is_none(), "{patch}");
+        }
+    }
+}
+
+#[test]
 fn terminal_events_require_a_result_and_never_use_the_local_estimate() {
     for (payload, expected) in [
         (
@@ -158,6 +193,13 @@ fn terminal_events_require_a_result_and_never_use_the_local_estimate() {
                 winner: Color::White,
             }),
         ),
+        (
+            json!({"winner":7,"outcome":"Stone Removal Timeout"}),
+            Some(GameResult::Timeout {
+                winner: Color::Black,
+            }),
+        ),
+        (json!({"outcome":"Stone Removal Timeout"}), None),
         (json!({"winner":0,"outcome":"Cancellation"}), None),
         (json!({"outcome":"No Result"}), None),
         (json!({"winner":7}), None),

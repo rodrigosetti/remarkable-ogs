@@ -70,6 +70,23 @@ fn game_date(data: &Value) -> Option<Date> {
     Some(OffsetDateTime::from_unix_timestamp(seconds).ok()?.date())
 }
 
+fn point_margin(outcome: &str) -> Option<f64> {
+    outcome
+        .strip_suffix(" points")
+        .or_else(|| outcome.strip_suffix(" point"))
+        .and_then(|n| n.parse().ok())
+}
+
+fn ogs_win(outcome: &str, winner: Color, margin: Option<f64>) -> Option<GameResult> {
+    match outcome {
+        "Resignation" => Some(GameResult::Resignation { winner }),
+        "Timeout" | "Stone Removal Timeout" => Some(GameResult::Timeout { winner }),
+        _ => margin
+            .filter(|m| *m > 0.0 && m.is_finite())
+            .map(|margin| GameResult::Points { winner, margin }),
+    }
+}
+
 pub struct Game {
     pub board: Board,
     pub phase: Phase,
@@ -161,7 +178,7 @@ impl Game {
             let endpoint = source == Source::Remote
                 && name
                     .split(|c: char| !c.is_ascii_digit() && c != '.')
-                    .any(|part| part.parse::<std::net::Ipv4Addr>().is_ok());
+                    .any(|part| part.trim_matches('.').parse::<std::net::Ipv4Addr>().is_ok());
             Player {
                 name: if endpoint {
                     "Remote engine".into()
@@ -337,8 +354,9 @@ impl Game {
         }
         if self.phase == Phase::Finished
             && self.outcome.is_none()
-            && old.outcome.is_some()
-            && data["outcome"].is_null()
+            && old
+                .outcome
+                .is_some_and(|result| self.compatible_refresh(data, result))
         {
             self.outcome = old.outcome;
             self.result.clone_from(&old.result);
@@ -402,15 +420,37 @@ impl Game {
         Ok(())
     }
 
-    pub fn finish(&mut self, data: &Value) -> Result<(), String> {
-        let id = &data["winner"];
-        let winner = if *id == "black" || *id == self.ids[0] {
+    fn winner_color(&self, id: &Value) -> Option<Color> {
+        if *id == "black" || *id == self.ids[0] {
             Some(Color::Black)
         } else if *id == "white" || *id == self.ids[1] {
             Some(Color::White)
         } else {
             None
+        }
+    }
+
+    // Only fill gaps in a finished snapshot. Any supplied field must agree
+    // with the confirmed result, including a points margin.
+    fn compatible_refresh(&self, data: &Value, confirmed: GameResult) -> bool {
+        let winner = match confirmed {
+            GameResult::Resignation { winner }
+            | GameResult::Timeout { winner }
+            | GameResult::Points { winner, .. } => winner,
+            GameResult::Draw => return data["winner"].is_null() && data["outcome"].is_null(),
         };
+        if !data["winner"].is_null() && self.winner_color(&data["winner"]) != Some(winner) {
+            return false;
+        }
+        data["outcome"].is_null()
+            || data["outcome"].as_str().is_some_and(|outcome| {
+                ogs_win(outcome, winner, point_margin(outcome)) == Some(confirmed)
+            })
+    }
+
+    pub fn finish(&mut self, data: &Value) -> Result<(), String> {
+        let id = &data["winner"];
+        let winner = self.winner_color(id);
         let tie = *id == 0 || *id == "tie";
         let label = match winner {
             Some(Color::Black) => "Black wins",
@@ -424,10 +464,7 @@ impl Game {
         } else {
             format!("{label} · {outcome}")
         };
-        let margin = outcome
-            .strip_suffix(" points")
-            .or_else(|| outcome.strip_suffix(" point"))
-            .and_then(|n| n.parse::<f64>().ok());
+        let margin = point_margin(outcome);
         let draw = matches!(outcome, "Draw" | "Jigo" | "Tie");
         let scored = margin.is_some()
             || draw
@@ -448,19 +485,17 @@ impl Game {
                     || (winner == Some(Color::White) && margin == Some(-diff))
             });
         // A local estimate, even a matching one, cannot decide an OGS result.
-        self.outcome = match (outcome, winner, margin) {
-            ("Cancellation" | "No Result", _, _) => None,
-            ("Resignation", Some(winner), _) => Some(GameResult::Resignation { winner }),
-            ("Timeout", Some(winner), _) => Some(GameResult::Timeout { winner }),
+        self.outcome = match outcome {
+            "Cancellation" | "No Result" => None,
             _ if draw || tie => Some(GameResult::Draw),
-            (_, Some(winner), Some(margin)) if margin > 0.0 && margin.is_finite() => {
-                Some(GameResult::Points { winner, margin })
-            }
-            _ => self
-                .score
-                .as_ref()
-                .filter(|s| s.official)
-                .map(Score::outcome),
+            _ => winner
+                .and_then(|color| ogs_win(outcome, color, margin))
+                .or_else(|| {
+                    self.score
+                        .as_ref()
+                        .filter(|s| s.official)
+                        .map(Score::outcome)
+                }),
         };
         self.phase = Phase::Finished;
         Ok(())

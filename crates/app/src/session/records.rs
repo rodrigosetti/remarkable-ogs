@@ -103,18 +103,24 @@ fn gnugo_capture_and_passes_only_save_the_accepted_score() {
 fn remote_name_cannot_export_an_engine_endpoint() {
     let mut s = Session::with_settings(false, Settings::default());
     s.intent(Intent::Remote, 0);
-    let engine = Engine {
-        name: "guest@192.168.0.1:19190".into(),
-        settings: None,
-    };
-    s.offline.as_mut().unwrap().game = Some(Game::offline(1, engine, true, BoardSize::Nine));
-    s.intent(Intent::Resign { confirmed: true }, 0);
-    let record = s.assert_record(GameResult::Resignation {
-        winner: Color::White,
-    });
-    let sgf = record.to_sgf().unwrap();
-    for private in ["guest", "192.168.0.1", "19190"] {
-        assert!(!sgf.contains(private));
+    for name in [
+        "guest@192.168.0.1:19190",
+        "GNU Go on 192.168.0.1.",
+        "...192.168.0.1...",
+    ] {
+        let engine = Engine {
+            name: name.into(),
+            settings: None,
+        };
+        s.offline.as_mut().unwrap().game = Some(Game::offline(1, engine, true, BoardSize::Nine));
+        s.intent(Intent::Resign { confirmed: true }, 0);
+        let record = s.assert_record(GameResult::Resignation {
+            winner: Color::White,
+        });
+        let sgf = record.to_sgf().unwrap();
+        for private in ["guest", "192.168.0.1", "19190"] {
+            assert!(!sgf.contains(private), "{name}");
+        }
     }
 }
 
