@@ -2,7 +2,7 @@ use crate::gtp::Remote;
 use goban_core::BoardSize;
 use std::{
     collections::BTreeMap,
-    env, fs, io,
+    fs, io,
     io::Write,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -30,7 +30,7 @@ pub(crate) struct Settings(Option<PathBuf>);
 
 impl Settings {
     pub fn new() -> Self {
-        Self(settings_dir())
+        Self(goban_app::device_data_directory())
     }
 
     #[cfg(test)]
@@ -98,16 +98,4 @@ impl Settings {
     pub fn save_remote(&self, remote: Option<Remote>) -> io::Result<()> {
         self.save("remote.json", serde_json::to_vec(&remote)?)
     }
-}
-
-fn settings_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("GOBAN_OFFLINE_DIR") {
-        return Some(dir.into());
-    }
-    let home = if cfg!(all(target_arch = "arm", target_os = "linux")) {
-        PathBuf::from("/home/root")
-    } else {
-        env::var_os("HOME")?.into()
-    };
-    Some(home.join(".goban"))
 }
