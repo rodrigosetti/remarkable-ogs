@@ -18,7 +18,9 @@ Play Go on the reMarkable 2. Goban runs in [AppLoad](https://github.com/asivery/
 
 ## Review saved games
 
-Choose **Game Library** in the main lobby. No sign-in, network or engine is needed. The list shows games saved on this device, newest played date first. Each row shows Black and White, known ranks, date, source, board size and result (`B+R` means Black won by resignation, `W+T` means White won on time). Use **Previous** and **Next** to change pages. This browser reads existing Goban records; finishing a game does not yet save it here.
+On a confirmed result from GNU Go, a remote engine or OGS (live or correspondence), tap **Save game** to keep the played game. Saving leaves you on the result screen. Once saved, the same button becomes **Review game** and opens that saved record directly. If saving fails, the result stays open and you can try again. Leaving with **Lobby** or **Back to games** does not save automatically.
+
+Choose **Game Library** in the main lobby to browse saved games. No sign-in, network or engine is needed. Records are SGF files stored only on this device (`/home/root/.goban/library/` on reMarkable); they are not uploaded or synced to OGS. The list shows games newest played date first. Each row shows Black and White, known ranks, date, source, board size and result (`B+R` means Black won by resignation, `W+T` means White won on time). Use **Previous** and **Next** to change pages.
 
 Tap a row to open the final position of the played game. **First** shows the setup before move 1. Step with **Previous** and **Next**, jump with **−10** and **+10**, or return to **Last**. Below the board you’ll see the move number, total, side to play and last move or pass. Tapping the board never plays a stone, even with **Tap to play** on.
 
@@ -207,6 +209,7 @@ The macOS test harness runs the tablet’s Qt Quick interface and Rust backend w
 | `make acceptance-board` | Check shared touch, pixel and GNU Go referee drivers on 9×9, 13×13 and 19×19 boards, without launching a game mode. |
 | `make acceptance-library` | Browse isolated synthetic SGFs, check rendered moves on all three board sizes and return to offline GNU Go. Screenshots: `dist/acceptance-library/`. |
 | `make acceptance-tap-to-play` | Check the saved device setting, release-to-play gestures and confirmations with loopback OGS (new and resumed live games), local GNU Go and loopback GTP. Check that turning it off restores **Play** and that correspondence always requires **Play**. |
+| `make acceptance-result-save` | Check result controls, local save and direct review at tablet size with GNU Go, loopback GTP and loopback OGS live and correspondence fixtures. Screenshots: `dist/acceptance-result-save/`. |
 | `make acceptance-offline` | Play GNU Go through the real launch screen on 9×9, 13×13 and 19×19 as both colors. Checks rendered stones, undo, scoring, results and remembered size and level after relaunch. Screenshots: `dist/acceptance-offline/`. |
 | `make acceptance-remote` | Play through scoring against KataGo and check openings for every HumanSL style on 9×9, 13×13 and 19×19. Checks board pixels, undo, recovery, scoring, resignation and rejection of an unsupported size. Screenshots: `dist/acceptance-remote/`. |
 | `make acceptance-correspondence` | Switch between synthetic 9×9, 13×13 and 19×19 games. Check lobby pagination and list updates, scoring, account changes, move recovery, and Auto-advance settings persistence, ordering and fallback. Screenshots and `result.json`: `dist/acceptance-correspondence/`. No GNU Go or OGS account needed. |

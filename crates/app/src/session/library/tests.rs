@@ -54,6 +54,107 @@ fn send(session: &mut Session, intent: Value) -> Value {
 }
 
 #[test]
+fn duplicate_save_intents_do_not_review_or_publish_twice() {
+    use crate::game::Game;
+    use goban_core::BoardSize;
+
+    let games = Games::new();
+    let mut s = games.session();
+    s.input(json!({"action":"offline"}), 0);
+    let mut game = Game::offline(1, gtp::Engine::gnugo(0), false, BoardSize::Nine);
+    game.finish_resignation(2);
+    s.offline.as_mut().unwrap().game = Some(game);
+    for _ in 0..2 {
+        s.input(json!({"action":"savegame"}), 0);
+        let status = s.ui.pop().unwrap();
+        assert_eq!(status["screen"], "result");
+        assert_eq!(status["resultSaved"], true);
+        assert_eq!(status["note"], "");
+        assert!(s.requests.is_empty());
+    }
+    assert_eq!(fs::read_dir(games.0.join("library")).unwrap().count(), 1);
+    s.ui.clear();
+    let review = send(&mut s, json!({"action":"reviewsavedgame"}));
+    assert_eq!(review["screen"], "review");
+    assert_eq!(review["result"], "W+R");
+}
+
+fn review_finished_ogs_game(games: &Games) -> Session {
+    use crate::game::FIXTURE;
+    use crate::session::{Intent, board::Origin};
+    use goban_ogs::{Event, PlayerRank};
+
+    let mut s = games.session();
+    s.event(
+        Event::Connected {
+            generation: 1,
+            id: 7,
+            username: "Player".into(),
+            rank: PlayerRank::default(),
+        },
+        0,
+    );
+    s.join(42, Origin::Automatch, 0);
+    let mut finished: Value = serde_json::from_str(FIXTURE).unwrap();
+    finished["phase"] = json!("finished");
+    finished["winner"] = json!(7);
+    finished["outcome"] = json!("Resignation");
+    s.load(&finished, 0).unwrap();
+    s.intent(Intent::SaveGame, 0);
+    s.intent(Intent::ReviewSavedGame, 0);
+    assert_eq!(s.ui.last().unwrap()["screen"], "review");
+    assert_eq!(s.ui.last().unwrap()["online"], true);
+    s
+}
+
+#[test]
+fn saved_ogs_review_and_library_do_not_join_an_external_match() {
+    use crate::session::Intent;
+    use goban_ogs::Event;
+
+    let games = Games::new();
+    let mut s = review_finished_ogs_game(&games);
+    for screen in ["review", "library"] {
+        s.requests.clear();
+        for frame in [
+            json!(["automatch/entry", {"uuid":"external","size_speed_options":[
+                {"size":"19x19","speed":"live","system":"fischer"}
+            ]}]),
+            json!(["automatch/start", {"uuid":"external","game_id":43}]),
+        ] {
+            s.event(
+                Event::Frame {
+                    generation: 1,
+                    frame,
+                },
+                0,
+            );
+        }
+        assert!(s.requests.is_empty(), "{screen} sent {:?}", s.requests);
+        assert_eq!(s.ui.last().unwrap()["screen"], screen);
+        assert!(s.ui.last().unwrap().get("boardToken").is_none());
+        s.intent(Intent::BackToLibrary, 0);
+    }
+}
+
+#[test]
+fn library_open_failure_stays_visible_during_ogs_reconnect() {
+    use crate::session::Intent;
+    use goban_ogs::Event;
+
+    let games = Games::new();
+    let mut s = review_finished_ogs_game(&games);
+    s.intent(Intent::BackToLibrary, 0);
+    s.event(Event::Disconnected, 0);
+    fs::remove_file(games.0.join("library/ogs-42.sgf")).unwrap();
+    s.input(json!({"action":"review","id":"ogs-42"}), 0);
+    let status = s.ui.last().unwrap();
+    assert_eq!(status["screen"], "library");
+    assert_eq!(status["online"], false);
+    assert_eq!(status["note"], OPEN_ERROR);
+}
+
+#[test]
 fn empty_then_paged_same_names_recover_on_the_same_page() {
     let games = Games::new();
     let mut s = games.session();

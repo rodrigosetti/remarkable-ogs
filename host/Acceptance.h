@@ -426,6 +426,8 @@ class Acceptance : private QtDriver {
             if (cmd.contains("photo"))
                 save(view.grabWindow(), cmd["photo"].toString());
         } else if (action == "inspect") {
+            if (cmd.contains("screen"))
+                screen(cmd["screen"].toString());
             if (cmd.contains("text"))
                 control(cmd["text"].toString(), "text");
             if (cmd.contains("label"))
@@ -535,6 +537,29 @@ class Acceptance : private QtDriver {
             save(image, cmd["photo"].toString("scoring"));
             if (action == "accept")
                 button("Accept score");
+        } else if (action == "result") {
+            screen("result");
+            const auto label = cmd["label"].toString(), exit = cmd["exit"].toString();
+            auto *saveAction = control(label, "label");
+            auto *exitAction = control(exit, "label");
+            auto *text = control(cmd["text"].toString(), "text");
+            const auto image = view.grabWindow();
+            const auto bounds = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
+            const auto result = bounds(text), saveBounds = bounds(saveAction), exitBounds = bounds(exitAction);
+            const auto *saveLabel = find(saveAction, "text", label);
+            const auto *exitLabel = find(exitAction, "text", exit);
+            if (image.size() != QSize(1404, 1872) || !image.rect().contains(result.toRect()) ||
+                !image.rect().contains(saveBounds.toRect()) || !image.rect().contains(exitBounds.toRect()) ||
+                result.intersects(saveBounds) || result.intersects(exitBounds) || saveBounds.intersects(exitBounds) ||
+                text->property("truncated").toBool() ||
+                text->property("contentWidth").toReal() > text->width() ||
+                text->property("contentHeight").toReal() > text->height() ||
+                !saveLabel || saveLabel->property("truncated").toBool() ||
+                !exitLabel || exitLabel->property("truncated").toBool())
+                throw std::runtime_error("result text or actions do not fit the tablet");
+            controls(cmd);
+            if (cmd.contains("photo"))
+                save(image, cmd["photo"].toString());
         } else if (action == "finish") {
             screen("result");
             if (!find(root, "text", cmd["result"].toString()))

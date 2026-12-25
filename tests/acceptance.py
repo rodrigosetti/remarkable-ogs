@@ -927,6 +927,7 @@ async def scenario(
     preference: int | None = None,
     *,
     tap_play: bool = False,
+    result_save: bool = False,
 ) -> Mapping[str, object]:
     from correspondence import NOW, enable_auto_advance, exercise, exercise_auto_advance
     from websockets.asyncio.server import serve
@@ -1040,7 +1041,12 @@ async def scenario(
                 yield client
 
         result: Mapping[str, object]
-        if tap_play:
+        if result_save:
+            from result_save import exercise_result_save
+
+            await exercise_result_save(launch, settings / "7")
+            result = {"sources": ["GNU Go", "remote GTP", "OGS live", "OGS correspondence"]}
+        elif tap_play:
             from tap_to_play import exercise_tap_to_play
 
             result = await exercise_tap_to_play(launch, settings / "7")
@@ -1089,6 +1095,9 @@ async def scenario(
             result = live_result
     if failures:
         raise failures[0]
+    if result_save:
+        check(closed == [7, 7], f"unexpected result-save socket closures: {closed}")
+        return result
     if tap_play:
         print(f"PASS Tap to play {result} — {directory}")
         return result
@@ -1107,7 +1116,13 @@ async def scenario(
 async def main(mode: str) -> None:
     check(
         mode
-        in ("acceptance", "acceptance-correspondence", "acceptance-tap-to-play", "acceptance-beta"),
+        in (
+            "acceptance",
+            "acceptance-correspondence",
+            "acceptance-tap-to-play",
+            "acceptance-beta",
+            "acceptance-result-save",
+        ),
         "unknown test mode",
     )
     directory = Path("dist") / mode
@@ -1122,6 +1137,8 @@ async def main(mode: str) -> None:
             result = await scenario(directory, None, None, settings)
         elif mode == "acceptance-tap-to-play":
             result = await scenario(directory, 19, None, settings, tap_play=True)
+        elif mode == "acceptance-result-save":
+            result = await scenario(directory, 9, None, settings, result_save=True)
         else:
             combined: dict[str | int, Mapping[str, object]] = {
                 "correspondence": await scenario(

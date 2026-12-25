@@ -103,23 +103,24 @@ impl Subscription {
 
 impl Session {
     /// Snapshot for Save game. Practice boards and pending results have no record.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Save game action boundary"))]
     pub fn finished_record(&self) -> Result<Option<GameRecord>, RecordError> {
-        let Some(game) = self.current_game() else {
-            return Ok(None);
-        };
-        let source = if let Some(offline) = &self.offline {
-            if offline.remote() {
+        match (self.current_game(), self.record_source()) {
+            (Some(game), Some(source)) => game.finished_record(source),
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) fn record_source(&self) -> Option<Source> {
+        if let Some(offline) = &self.offline {
+            Some(if offline.remote() {
                 Source::Remote
             } else {
                 Source::Offline
-            }
-        } else if let Some(sub) = self.subscription() {
-            Source::Ogs { game_id: sub.id }
+            })
         } else {
-            return Ok(None);
-        };
-        game.finished_record(source)
+            self.subscription()
+                .map(|sub| Source::Ogs { game_id: sub.id })
+        }
     }
 
     pub(super) fn subscription(&self) -> Option<&Subscription> {
