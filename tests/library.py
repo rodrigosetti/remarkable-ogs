@@ -355,8 +355,11 @@ async def annotations(host: str, app: str, data: Path) -> None:
         await ui("button", label="Game Library")
         await ui("open-saved", index=1)
         await position(client, "cc", note="Played")
+        header = ["Annotate", "Back to library"]
+        await ui("inspect", headerActions=header)
         await ui("button", label="Previous")
         await position(client, "", marks={white: "circle"}, note="Fork", photo="fork")
+        await ui("inspect", text="A: Actual game", headerActions=header)
         await ui("tap-marker-corner", point=white)
         await position(client, note="No comment")
         await ui("inspect", absentLabels=["Save variation"], label="Return to main line")

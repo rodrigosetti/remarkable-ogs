@@ -305,6 +305,18 @@ class Acceptance : private QtDriver {
         if (cmd.contains("step") && changes.count() != 1)
             throw std::runtime_error("review step did not publish exactly one destination");
     }
+    void fittingActions(const QJsonArray &labels, const QRectF &area) {
+        for (const auto &label : labels) {
+            auto *action = control(label.toString());
+            polish(*action);
+            auto *text = find(action, "text", label.toString());
+            const auto rect = action->mapRectToScene(action->boundingRect());
+            if (!area.contains(rect) || !text || text->property("truncated").toBool()) {
+                qWarning() << label.toString() << rect << (text && text->property("truncated").toBool());
+                throw std::runtime_error("action label clipped or outside its portrait area");
+            }
+        }
+    }
     void comment(const QJsonObject &cmd) {
         auto *edit = control("reviewComment", "objectName");
         if (cmd.contains("insert")) {
@@ -316,16 +328,7 @@ class Acceptance : private QtDriver {
         if (edit->property("text").toString() != cmd["text"].toString())
             throw std::runtime_error("wrong text in the comment editor");
         controls(cmd);
-        for (const auto &label : cmd["topActions"].toArray()) {
-            auto *action = control(label.toString());
-            polish(*action);
-            auto *text = find(action, "text", label.toString());
-            const auto rect = action->mapRectToScene(action->boundingRect());
-            if (!QRectF(0, 0, 1404, 266).contains(rect) || !text || text->property("truncated").toBool()) {
-                qWarning() << label.toString() << rect << (text && text->property("truncated").toBool());
-                throw std::runtime_error("comment action does not fit above the editor");
-            }
-        }
+        fittingActions(cmd["topActions"].toArray(), QRectF(0, 0, 1404, 266));
         if (cmd.contains("photo"))
             save(view.grabWindow(), cmd["photo"].toString());
     }
@@ -503,6 +506,7 @@ class Acceptance : private QtDriver {
                 control(cmd["text"].toString(), "text");
             if (cmd.contains("label"))
                 control(cmd["label"].toString(), "label");
+            fittingActions(cmd["headerActions"].toArray(), QRectF(0, 0, 1404, 112));
             controls(cmd);
             if (cmd.contains("photo"))
                 save(view.grabWindow(), cmd["photo"].toString());

@@ -91,7 +91,9 @@ Item {
     Rectangle {
         width: parent.width; height: 112; color: 'black'; z: 2
         Text {
-            x: 48; width: 570; height: parent.height; verticalAlignment: Text.AlignVCenter
+            x: 48; height: parent.height; verticalAlignment: Text.AlignVCenter
+            width: (legend.visible ? legend.x : annotateButton.visible ? annotateButton.x
+                                   : backButton.visible ? backButton.x : cancelButton.x) - x - 16
             font.pixelSize: 44; font.bold: true; color: 'white'; elide: Text.ElideRight
             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 30
             text: review.annotating ? 'ANNOTATE   /   MOVE ' + review.session.moveNo
@@ -100,23 +102,30 @@ Item {
                     review.session.size + '×' + review.session.size + '   /   ' + review.session.result
         }
         Text {
-            x: 620; width: 282; height: parent.height; verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 36; font.bold: true; color: 'white'
-            visible: !review.commentOpen && !!review.choices[0]?.actual
+            id: legend
+            anchors.right: annotateButton.left; anchors.rightMargin: 16
+            width: 260; height: parent.height; verticalAlignment: Text.AlignVCenter
+            font.pixelSize: 36; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28
+            font.bold: true; color: 'white'
+            visible: annotateButton.visible && !!review.choices[0]?.actual
             text: 'A: Actual game'
         }
         Action {
-            x: 900; y: 6; width: 182; label: 'Annotate'
+            id: annotateButton
+            anchors.right: backButton.left; anchors.rightMargin: 12
+            y: 6; width: 224; label: 'Annotate'
             visible: !review.annotating && !review.trying && !review.commentOpen
             onClicked: review.action({action:'annotate'})
         }
         Action {
+            id: backButton
             objectName: 'reviewBack'; x: 1094; y: 6; width: 304; label: 'Back to library'
             visible: !review.annotating && !review.commentOpen
             enabled: !review.confirming
             onClicked: review.action({action:'backtolibrary'})
         }
         Action {
+            id: cancelButton
             x: 906; y: 6; width: 236; label: 'Cancel'
             visible: review.annotating
             onClicked: {
