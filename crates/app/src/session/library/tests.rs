@@ -295,27 +295,27 @@ fn identical_sibling_moves_and_passes_keep_distinct_destinations() {
     let mut s = games.session();
     send(&mut s, json!({"action":"library"}));
     send(&mut s, json!({"action":"review","id":"ogs-1"}));
-    for index in 0..4 {
-        send(&mut s, json!({"action":"navigate","step":"first"}));
-        let kind = index % 2;
-        let action = if kind == 0 { "trialstone" } else { "trialpass" };
-        let pending = send(&mut s, json!({"action":action,"point":0}));
-        assert_eq!(pending["review"]["pending"], json!([kind, kind + 2]));
-        assert_eq!(pending["moveNo"], 0);
-        assert_eq!(
-            send(&mut s, json!({"action":"followchoice","index":1-kind})),
-            pending
-        );
-        let branch = send(&mut s, json!({"action":"followchoice","index":index}));
-        assert_eq!(branch["moveNo"], 1);
-        assert_eq!(branch["review"]["variation"], index != 0);
-        assert_eq!(branch["review"]["trialCount"], 0);
-        assert_eq!(
-            send(&mut s, json!({"action":"followchoice","index":index})),
-            branch
-        );
-        let leaf = send(&mut s, json!({"action":"navigate","step":"next"}));
-        assert_eq!(leaf["review"]["last"], (index + 1) * 10);
+    for (action, points) in [("trialstone", [10, 30]), ("trialpass", [20, 40])] {
+        for point in points {
+            let fork = send(&mut s, json!({"action":"navigate","step":"first"}));
+            assert_eq!(fork["review"]["choices"].as_array().unwrap().len(), 2);
+            let branch = send(&mut s, json!({"action":action,"point":0}));
+            assert_eq!(branch["moveNo"], 1);
+            assert_eq!(branch["review"]["trialCount"], 0);
+            let choices = &branch["review"]["choices"];
+            assert_eq!(choices[0]["point"], points[0]);
+            assert_eq!(choices[1]["point"], points[1]);
+            assert_eq!(choices[0]["actual"], action == "trialstone");
+            let leaf = send(&mut s, json!({"action":"trialstone","point":point}));
+            assert_eq!(leaf["review"]["last"], point);
+            assert_eq!(leaf["review"]["variation"], point != 10);
+            assert_eq!(leaf["review"]["trialCount"], 0);
+            send(&mut s, json!({"action":"navigate","step":"previous"}));
+            assert_eq!(
+                send(&mut s, json!({"action":"navigate","step":"next"})),
+                leaf
+            );
+        }
     }
     assert_eq!(fs::read(path).unwrap(), original);
 }

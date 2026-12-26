@@ -26,7 +26,7 @@ Tap a row to open the final position of the played game. **First** shows the set
 
 At a fork, tap a letter on the board to follow that move. **A** is the actual game when play continued there. Other letters follow save order. A saved pass appears below the board, for example **B: Pass**. The **Next** button shows which move it will follow, initially **Next: A**. Saved variations use the same navigation controls as the actual game. **Previous** retraces your selected line without switching it. At the recorded end, **Next** stops; tap a letter to explore beyond the result. **Return to main line** restores the actual game at the fork.
 
-If two saved lines begin with the same move or pass, the letter has a **+**. Tap it, then choose a letter above the board. Swipe the choices sideways if needed.
+Lines that start with the same moves or passes share one path until they diverge. Their original comments and markings stay separate in the saved game.
 
 Tap an unmarked empty intersection or **Pass** to start an unsaved variation, even at the end or inside another variation. Drag to adjust before releasing, or lift off the grid to cancel. Colors alternate automatically. **Step back** undoes one trial move; undo the first to return to browsing. These gestures work the same with **Tap to play** on or off and never send moves to OGS or an engine.
 

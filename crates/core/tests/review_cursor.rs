@@ -306,6 +306,87 @@ fn trial_reuses_annotated_prefix_and_rolls_back_illegal_or_unpublished_moves() {
 }
 
 #[test]
+fn shared_moves_and_passes_diverge_only_at_the_first_different_move() {
+    let game = saved(
+        9,
+        "Chinese",
+        3,
+        "PL[B](;B[aa]C[played];W[];B[bb])(;B[aa]C[other];W[]TR[aa];B[cc])(;B[aa];W[];B[cc]C[third];W[dd])",
+    );
+    let mut cursor = ReviewCursor::new(&game).unwrap();
+    assert_eq!(cursor.continuations().count(), 1);
+    cursor.step_forward();
+    assert_eq!(cursor.continuations().count(), 1);
+    cursor.step_forward();
+    let fork = cursor.current_node();
+    let choices: Vec<_> = cursor.continuations().collect();
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[0], game.played_end());
+    assert!(cursor.select_continuation(choices[1]));
+    assert_eq!(cursor.position().history(), &[Some(0), None, Some(20)]);
+    cursor.end();
+    assert_eq!(cursor.last_move().unwrap().point, Some(30));
+    cursor.return_to_played();
+    assert_eq!(cursor.current_node(), fork);
+    assert_eq!(cursor.move_number(), 2);
+    cursor.start();
+    cursor
+        .save_variation(&[Some(0), None, Some(20), Some(30)], |_| {
+            panic!("existing line")
+        })
+        .unwrap();
+    assert_eq!(cursor.record(), &game);
+    cursor.return_to_played();
+    assert_eq!(cursor.current_node(), fork);
+
+    cursor
+        .save_variation(&[Some(40)], |_| Err("full".into()))
+        .unwrap_err();
+    assert_eq!(cursor.record(), &game);
+    assert_eq!(cursor.continuations().collect::<Vec<_>>(), choices);
+    cursor.save_variation(&[Some(40)], |_| Ok(())).unwrap();
+    cursor.return_to_played();
+    let positions = |c: &ReviewCursor<'_>| {
+        c.continuations()
+            .map(|id| c.record().node(id).unwrap().movement().unwrap().point)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(&cursor), [Some(10), Some(20), Some(40)]);
+    let sgf = cursor.record().to_sgf().unwrap();
+    assert!(sgf.contains("(;B[aa]C[played];W[];B[bb])(;B[aa]C[other];W[]TR[aa];B[cc])"));
+    assert!(sgf.contains("(;B[aa];W[](;B[cc]C[third];W[dd])(;B[ee]))"));
+    let reopened = GameRecord::from_sgf(sgf.as_bytes()).unwrap();
+    assert_eq!(reopened.played_len(), 3);
+    assert!(reopened.played_moves().eq(game.played_moves()));
+    let mut after = ReviewCursor::new(&reopened).unwrap();
+    after.seek(2);
+    assert_eq!(positions(&after), positions(&cursor));
+    after.end();
+    assert_eq!(after.last_move().unwrap().point, Some(10));
+}
+
+#[test]
+fn shared_prefix_can_continue_beyond_the_recorded_end() {
+    let game = saved(
+        9,
+        "Chinese",
+        1,
+        "PL[B](;B[aa]C[end])(;B[aa]C[extra];W[];B[bb])",
+    );
+    let mut cursor = ReviewCursor::new(&game).unwrap();
+    cursor.end();
+    assert_eq!(cursor.current_node(), game.played_end());
+    assert_eq!(cursor.selected_continuation(), None);
+    let pass = cursor.continuations().next().unwrap();
+    assert!(cursor.select_continuation(pass));
+    cursor.end();
+    assert_eq!(cursor.position().history(), &[Some(0), None, Some(10)]);
+    cursor.return_to_played();
+    assert_eq!(cursor.current_node(), game.played_end());
+    assert_eq!(cursor.line_total(), 1);
+}
+
+#[test]
 fn variation_at_setup_only_result_never_becomes_played() {
     let game = saved(13, "AGA", 0, "AB[dd][jj]PL[W]");
     let mut cursor = ReviewCursor::new(&game).unwrap();

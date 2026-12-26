@@ -91,9 +91,6 @@ pub enum Intent {
         step: library::Step,
     },
     MainLine,
-    FollowChoice {
-        index: usize,
-    },
     TrialStone {
         point: usize,
     },
