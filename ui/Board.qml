@@ -11,17 +11,23 @@ Item {
     property int side: 1
     property bool playable: false
     property bool tapToPlay: false
+    property bool showCoordinates: false
     readonly property bool hasPreview: !tapToPlay && preview >= 0
     property bool scoring: false
     property double boardToken: 0
     property int last: -1
     readonly property bool counted: stones.counted
     property int size: 19
-    readonly property real pitch: width / (size + 0.5)
-    readonly property real inset: 0.75 * pitch
+    readonly property int coordinateMargin: showCoordinates ? 24 : 0
+    readonly property real pitch: (width - coordinateMargin) / (size + 0.5)
+    readonly property real inset: coordinateMargin + 0.75 * pitch
     signal mark(int point)
     signal play(int point)
     onSizeChanged: grid.requestPaint()
+    onShowCoordinatesChanged: {
+        clearPreview()
+        grid.requestPaint()
+    }
     onPlayableChanged: clearPreview()
     onScoringChanged: clearPreview()
     onTapToPlayChanged: clearPreview()
@@ -83,6 +89,28 @@ Item {
                     g.arc(board.intersection(x), board.intersection(y), 10 * board.pitch / 72, 0, Math.PI * 2)
                     g.fill()
                 }
+            }
+        }
+    }
+    Repeater {
+        model: board.showCoordinates ? board.size : 0
+        Item {
+            id: coordinates
+            required property int index
+            readonly property real center: board.intersection(index)
+            // An edge point's touch target starts half a pitch before its center.
+            readonly property real gutterCenter: (board.inset - board.pitch / 2) / 2
+            Text {
+                text: 'ABCDEFGHJKLMNOPQRST'[coordinates.index]
+                font.pixelSize: 26; font.bold: true
+                x: coordinates.center - width / 2
+                y: coordinates.gutterCenter - height / 2
+            }
+            Text {
+                text: String(board.size - coordinates.index)
+                font.pixelSize: 26; font.bold: true
+                x: coordinates.gutterCenter - width / 2
+                y: coordinates.center - height / 2
             }
         }
     }

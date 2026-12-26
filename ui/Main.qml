@@ -96,6 +96,7 @@ Rectangle {
             playable: root.screen === 'play' && !!root.session.canPlay && !root.confirming && !root.recovering
             scoring: root.screen === 'scoring' && !!root.session.canAct && !root.recovering
             tapToPlay: !!root.session.tapToPlay
+            showCoordinates: !!root.session.showCoordinates
             boardToken: root.session.boardToken || 0
             onPlay: point => root.play(point)
             onMark: point => root.send({action:'mark',point:point})

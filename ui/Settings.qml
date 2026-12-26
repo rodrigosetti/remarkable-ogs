@@ -4,6 +4,7 @@ import QtQuick
 Column {
     id: settings
     required property bool tapToPlay
+    required property bool showCoordinates
     required property bool autoAdvance
     required property string note
     signal action(var intent)
@@ -22,6 +23,14 @@ Column {
         }
     }
     Rectangle { width: parent.width; height: 5; color: 'black' }
+    Text { text: 'Board'; font.pixelSize: 48; font.bold: true }
+    ToggleRow {
+        width: parent.width
+        label: 'Show coordinates'
+        description: 'Show letters along the top and numbers down the left of the board.'
+        checked: settings.showCoordinates
+        onToggled: checked => settings.action({action:'setpreference', key:'show-coordinates', enabled:checked})
+    }
     Text {
         width: parent.width; wrapMode: Text.Wrap
         text: 'Live, offline and remote games'; font.pixelSize: 48; font.bold: true

@@ -217,9 +217,10 @@ class Acceptance : private QtDriver {
         const auto bounds = item->mapRectToScene(item->boundingRect());
         if (bounds != QRectF(0, 234, 1404, 1404) || bounds.bottom() > view.height())
             throw std::runtime_error("board is not full-width within the tablet viewport");
-        // Derive the expected grid from the viewport and requested size, not from QML's hit mapping.
-        const auto pitch = bounds.width() / (size + 0.5);
-        return {item, size, 0.75 * pitch, pitch};
+        // Derive the expected grid from the viewport and settings, not from QML's hit mapping.
+        const int margin = field("showCoordinates").toBool() ? 24 : 0;
+        const auto pitch = (bounds.width() - margin) / (size + 0.5);
+        return {item, size, margin + 0.75 * pitch, pitch};
     }
     static int expectedSize(const QJsonObject &cmd) {
         return cmd.contains("size") ? cmd["size"].toInt() : 19;

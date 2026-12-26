@@ -72,6 +72,8 @@ If the tablet times out, look for `Connected:` in the terminal. If it never appe
 
 Choose **9×9**, **13×13** or **19×19** before starting an offline or remote game or searching for a rated Quick Match. Each mode remembers its own selection; previous installs without a saved size start at 19×19. A smaller grid still fills the board's width, with more space between intersections.
 
+Turn on **Settings → Board → Show coordinates** to see letters across the top (skipping I) and numbers down the left (from the board size to 1). This device-wide setting is off by default and saves immediately. It applies during play, scoring, results and [saved-game review](docs/board-coordinates.png), but not to lobby thumbnails.
+
 In an online game **your clock is always below**; the board does not rotate. By default, on your turn, press an empty intersection, drag to adjust and release to preview. **Play** submits. To clear the preview without playing, tap its intersection again, tap **Cancel**, or drag off the grid.
 
 With **Settings → Tap to play** on, lifting your finger on a legal intersection plays the stone in new and resumed OGS live games, offline GNU Go games and remote engine games. Drag to adjust before lifting, or lift off the grid to cancel. **Play** and the preview **Cancel** button are hidden. Pass and resignation still require confirmation. Correspondence always requires **Play**.
