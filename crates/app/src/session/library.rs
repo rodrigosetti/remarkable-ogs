@@ -356,6 +356,7 @@ impl Review {
         } else {
             match intent {
                 Intent::Navigate { step } => self.navigate(*step),
+                Intent::JumpToStone { point } => self.cursor.jump_to_stone(*point),
                 Intent::MainLine => self.cursor.return_to_played(),
                 Intent::Annotate => self.annotation = Some(self.cursor.annotation().clone()),
                 Intent::BackToLibrary => return Ok(true),

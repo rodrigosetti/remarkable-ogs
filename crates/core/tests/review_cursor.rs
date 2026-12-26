@@ -407,6 +407,74 @@ fn variation_at_setup_only_result_never_becomes_played() {
 }
 
 #[test]
+fn stone_jumps_use_only_visible_placements_on_the_selected_prefix() {
+    for size in [9, 13, 19] {
+        let game = saved(
+            size,
+            "Japanese",
+            4,
+            &format!(
+                "{KO_SETUP};B[ia];W[ha](;B[ii];W[hi])\
+                 (;B[cd];W[](;B[ee];W[ff])(;B[];W[cc];B[];W[];B[cd];W[hh]))"
+            ),
+        );
+        let black = 3 * size + 2; // cd
+        let white = 2 * size + 2; // cc
+        let mut cursor = ReviewCursor::new(&game).unwrap();
+        cursor.end();
+        for point in [white, black, 8 * size + 7, usize::MAX] {
+            cursor.jump_to_stone(point);
+            assert_eq!(cursor.current_node(), game.played_end());
+        }
+        cursor.jump_to_stone(8);
+        assert_eq!(cursor.move_number(), 1);
+        assert_eq!(cursor.position().cells()[7], 0);
+        cursor.step_forward();
+
+        let saved_capture = cursor.continuations().last().unwrap();
+        assert!(cursor.select_continuation(saved_capture));
+        cursor.step_forward();
+        let saved_pass = cursor.continuations().last().unwrap();
+        assert!(cursor.select_continuation(saved_pass));
+        cursor.end();
+        let end = cursor.current_node();
+
+        cursor.jump_to_stone(black);
+        assert_eq!(cursor.move_number(), 9);
+        assert_eq!(cursor.last_move().unwrap().point, Some(black));
+        assert_eq!(cursor.position().cells()[white], 0);
+        cursor.jump_to_stone(white); // Captured; do not jump to its former placement.
+        assert_eq!(cursor.move_number(), 9);
+        cursor.step_back();
+        cursor.jump_to_stone(white);
+        assert_eq!(cursor.move_number(), 6);
+        assert_eq!(cursor.last_move().unwrap().color, Color::White);
+        assert_eq!(cursor.position().cells()[black], 0);
+
+        cursor.seek(4);
+        cursor.jump_to_stone(black); // The replay at move 9 is still in the future.
+        assert_eq!(cursor.current_node(), saved_capture);
+        assert_eq!(cursor.position().cells()[white], 0);
+        cursor.jump_to_stone(8);
+        assert_eq!(cursor.move_number(), 1);
+        assert_eq!(cursor.position().cells()[white], 2); // Setup restored.
+        cursor.jump_to_stone(white);
+        assert_eq!(cursor.move_number(), 1);
+
+        cursor.step_forward();
+        assert_eq!(cursor.selected_continuation(), Some(saved_capture));
+        cursor.step_forward();
+        cursor.step_forward();
+        assert_eq!(cursor.selected_continuation(), Some(saved_pass));
+        cursor.step_forward();
+        assert_eq!(cursor.last_move().unwrap().point, None);
+        cursor.end();
+        assert_eq!(cursor.current_node(), end);
+        assert!(cursor.variation_selected());
+    }
+}
+
+#[test]
 fn reverse_restores_simple_ko_and_prisoners_across_passes() {
     let game = saved(9, "Japanese", 4, &format!("{KO_SETUP};B[cd];W[];B[];W[cc]"));
     let mut cursor = ReviewCursor::new(&game).unwrap();

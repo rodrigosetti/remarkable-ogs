@@ -245,6 +245,38 @@ fn trial_keeps_its_origin_through_undo_discard_exit_and_failed_save() {
 }
 
 #[test]
+fn stone_jump_intent_never_changes_trials_annotations_or_saved_files() {
+    let games = Games::new();
+    let path = games.seed(1, 9, 2, ";B[aa];W[bb]");
+    let original = fs::read(&path).unwrap();
+    let mut s = games.session();
+    send(&mut s, json!({"action":"library"}));
+    let end = send(&mut s, json!({"action":"review","id":"ogs-1"}));
+    let jump = json!({"action":"jumptostone","point":0});
+    let trial = send(&mut s, json!({"action":"trialstone","point":20}));
+    assert_eq!(trial["review"]["trialCount"], 1);
+    assert_eq!(send(&mut s, jump.clone()), trial);
+    assert_eq!(send(&mut s, json!({"action":"discardtrial"})), end);
+    send(&mut s, json!({"action":"annotate"}));
+    let draft = send(
+        &mut s,
+        json!({"action":"annotationmark","point":0,"tool":"circle"}),
+    );
+    assert_eq!(draft["review"]["marks"]["0"], "circle");
+    assert_eq!(send(&mut s, jump.clone()), draft);
+    assert_eq!(send(&mut s, json!({"action":"cancelannotation"})), end);
+    let first = send(&mut s, jump);
+    assert_eq!(first["moveNo"], 1);
+    assert_eq!(first["review"]["last"], 0);
+    assert_eq!(first["review"]["cells"][10], 0);
+    assert_eq!(
+        send(&mut s, json!({"action":"navigate","step":"next"})),
+        end
+    );
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
 fn marked_moves_follow_the_selected_line_and_illegal_first_taps_stay_in_review() {
     let games = Games::new();
     let path = games.seed(1, 9, 2, ";B[aa](;W[])(;W[bb];B[cc])(;W[dd])");

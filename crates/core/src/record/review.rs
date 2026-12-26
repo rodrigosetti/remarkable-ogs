@@ -362,6 +362,23 @@ impl<'a> ReviewCursor<'a> {
         self.seek(self.line_total());
     }
 
+    /// Rewind to the placement of a visible stone, keeping the selected line.
+    /// Empty points, setup-only stones and the current move do not change the position.
+    ///
+    /// # Panics
+    /// Panics if the board cannot replay a move that passed validation at construction.
+    pub fn jump_to_stone(&mut self, point: usize) {
+        if self.board.cells().get(point).copied().unwrap_or(0) == 0 {
+            return;
+        }
+        let history = self.board.history();
+        if let Some(index) = history.iter().rposition(|&played| played == Some(point))
+            && index + 1 < history.len()
+        {
+            self.seek(index + 1);
+        }
+    }
+
     /// Go to a move on the selected line, clamping to its endpoint.
     ///
     /// # Panics

@@ -11,6 +11,7 @@ Item {
     property int side: 1
     property bool playable: false
     property bool tapToPlay: false
+    property bool stoneNavigation: false
     readonly property bool hasPreview: !tapToPlay && preview >= 0
     property bool scoring: false
     property bool annotating: false
@@ -24,6 +25,7 @@ Item {
     signal mark(int point)
     signal annotate(int point)
     signal play(int point)
+    signal stoneTap(int point)
     onSizeChanged: grid.requestPaint()
     onPlayableChanged: clearPreview()
     onScoringChanged: clearPreview()
@@ -176,19 +178,38 @@ Item {
         preventStealing: true
         property int cancelPoint: -1
         property bool gestureActive: false
+        property int pressedStone: -1
+        property point pressPosition
+
+        function trackStoneTap(point: int, x: real, y: real): void {
+            if (pressedStone >= 0 && (point !== pressedStone ||
+                    Math.abs(x - pressPosition.x) > board.pitch / 4 ||
+                    Math.abs(y - pressPosition.y) > board.pitch / 4))
+                pressedStone = -1
+        }
+
         function adjust(point: int): void {
             if (point !== cancelPoint) cancelPoint = -1
             board.preview = point >= 0 && board.at(point) === 0 ? point : -1
         }
         onPressed: mouse => {
             gestureActive = true
+            pressedStone = -1
             if (board.scoring || board.annotating) return
             const point = board.hit(mouse.x, mouse.y)
+            if (board.stoneNavigation && point >= 0 && board.at(point) !== 0) {
+                pressedStone = point
+                pressPosition = Qt.point(mouse.x, mouse.y)
+            }
             cancelPoint = point === board.preview ? point : -1
             adjust(point)
         }
         onPositionChanged: mouse => {
-            if (gestureActive && !board.scoring && !board.annotating) adjust(board.hit(mouse.x, mouse.y))
+            if (gestureActive && !board.scoring && !board.annotating) {
+                const point = board.hit(mouse.x, mouse.y)
+                trackStoneTap(point, mouse.x, mouse.y)
+                adjust(point)
+            }
         }
         onReleased: mouse => {
             if (!gestureActive) return
@@ -200,7 +221,12 @@ Item {
                 if (point >= 0) board.mark(point)
             } else if (board.tapToPlay) {
                 board.preview = -1
-                if (point >= 0 && board.at(point) === 0) board.play(point)
+                if (point >= 0 && board.at(point) === 0) {
+                    board.play(point)
+                } else if (board.stoneNavigation) {
+                    trackStoneTap(point, mouse.x, mouse.y)
+                    if (pressedStone >= 0) board.stoneTap(pressedStone)
+                }
             } else if (cancelPoint >= 0 && point === cancelPoint) {
                 board.preview = -1
             } else {

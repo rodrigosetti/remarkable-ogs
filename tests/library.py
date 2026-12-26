@@ -657,6 +657,156 @@ async def deletion(host: str, app: str, data: Path) -> None:
     )
 
 
+async def stone_jumps(host: str, app: str, data: Path) -> None:
+    library = data / "library"
+    library.mkdir(parents=True)
+    records: dict[Path, bytes] = {}
+    for size in (9, 13, 19):
+        path = library / f"ogs-{size}.sgf"
+        original = (
+            f"(;FF[4]GM[1]CA[UTF-8]SZ[{size}]XGOBANPL[4]PB[Jun]PW[Lee]"
+            f"DT[2026-04-{size:02}]SO[OGS]XOGSID[{size}]RU[Japanese]KM[6.5]RE[B+R]"
+            "AB[cb][bc][dc]AW[cc][bd][dd][ce]PL[B];B[ia];W[ha](;B[ii];W[hi])"
+            "(;B[cd];W[](;B[ee];W[ff])(;B[];W[cc];B[];W[];B[cd];W[hh])))"
+        )
+        path.write_text(original)
+        records[path] = original.encode()
+
+    env = {"GOBAN_OFFLINE_DIR": str(data), "GOBAN_TEST_PLAYER": "stone-jump"}
+    async with process(host, "library-acceptance", app, **env) as device:
+        client = Client(device, 19)
+        ui = client.ui
+        await ui("button", label="Game Library")
+        for slot, size in enumerate((19, 13, 9)):
+            client.size = size
+            await ui("open-saved", index=slot)
+
+            def pt(move: str) -> int:
+                return decode(move, client.size)
+
+            async def position(
+                moves: str,
+                total: int | None,
+                *,
+                next_move: str | None = None,
+                markers: dict[int, str] | None = None,
+                annotations: dict[int, str] | None = None,
+                photo: str | None = None,
+            ) -> None:
+                cells = ["0"] * (client.size**2)
+                for move in ("cb", "bc", "dc"):
+                    cells[pt(move)] = "1"
+                for move in ("cc", "bd", "dd", "ce"):
+                    cells[pt(move)] = "2"
+                last = -1
+                line = moves.split()
+                for i, move in enumerate(line):
+                    last = -1 if move == "pass" else pt(move)
+                    if last >= 0:
+                        cells[last] = "12"[i % 2]
+                    if move in ("cd", "cc"):
+                        cells[pt("cc" if move == "cd" else "cd")] = "0"
+                vertex = "pass" if last < 0 else gtp_vertex(last, client.size)
+                await ui(
+                    "review",
+                    ply=len(line),
+                    stones="".join(cells),
+                    last=last,
+                    message=f"Last: {'Black' if len(line) % 2 else 'White'} {vertex}",
+                    controls={next_move: True} if next_move else {},
+                    markers=markers or {},
+                    annotations=annotations or {},
+                    absentLabels=["Play", "Undo", "Resign", "Reconnect"],
+                    **({"photo": photo} if photo else {}),
+                )
+                counter = f"Move {len(line)}" + (f" / {total}" if total is not None else "")
+                await ui("inspect", text=counter)
+
+            played = "ia ha ii hi"
+            fork = {pt("ii"): "A", pt("cd"): "B"}
+            nested = {pt("ee"): "A"}
+            branch = "ia ha cd pass pass cc pass pass cd hh".split()
+
+            await position(played, 4)
+            for move in ("cc", "hi"):
+                await ui("gesture", point=pt(move))  # Setup and current move.
+                await position(played, 4)
+            for start, via, end in [
+                ("ee", "ia", "ia"),  # Empty to stone.
+                ("ha", "ia", "ia"),  # Stone to a different stone.
+                ("ia", "ee", "ia"),  # Leave and re-enter the same point.
+                ("ia", "ee", ""),  # Release off-grid.
+            ]:
+                await ui(
+                    "gesture",
+                    phase="press",
+                    point=pt(start),
+                    preview=pt(start) if start == "ee" else -1,
+                )
+                await ui(
+                    "gesture", phase="drag", point=pt(via), preview=pt(via) if via == "ee" else -1
+                )
+                await ui("gesture", phase="release", point=pt(end) if end else -1)
+                await position(played, 4)
+
+            await ui("gesture", point=pt("ha"))
+            await position("ia ha", 4, next_move="Next: A", markers=fork)
+            await ui("gesture", point=pt("cd"))  # Choose the saved letter B.
+            await position("ia ha cd", 6)
+            await ui("button", label="Next")
+            await position("ia ha cd pass", 6, next_move="Next: A", markers=nested)
+            await ui("button", label="B: Pass")
+            await ui("button", label="Last")
+            await position(" ".join(branch), 10)
+            await ui("gesture", point=pt("cd"))
+            await position(" ".join(branch[:9]), 10)
+            await ui("button", label="Previous")
+            await position(" ".join(branch[:8]), 10)
+            await ui("gesture", point=pt("cc"))
+            await position(" ".join(branch[:6]), 10)
+            await ui("button", label="Previous")
+            await position(" ".join(branch[:5]), 10)
+            await ui("button", label="Previous")
+            await position(" ".join(branch[:4]), 10, next_move="Next: B", markers=nested)
+            await ui("gesture", point=pt("cd"))  # Earlier placement, not move 9.
+            await position("ia ha cd", 10)
+            await ui("gesture", point=pt("ha"))
+            await position(
+                "ia ha", 10, next_move="Next: B", markers=fork, photo=f"{size}-after-stone-jump"
+            )
+            await ui("gesture", point=pt("ia"))
+            await position("ia", 10)
+            await ui("gesture", point=pt("cc"))  # Back to the setup stone, not move 6.
+            await position("ia", 10)
+            edge = {2: ("Next: B", fork), 4: ("Next: B", nested)}
+            for ply in range(2, 11):
+                await ui("button", label=edge.get(ply - 1, ("Next", {}))[0])
+                next_move, markers = edge.get(ply, (None, None))
+                await position(" ".join(branch[:ply]), 10, next_move=next_move, markers=markers)
+
+            await ui("gesture", phase="press", point=pt("ee"), preview=pt("ee"))
+            await ui("gesture", phase="drag", point=pt("ff"), preview=pt("ff"))
+            await ui("gesture", phase="release", point=pt("ff"))
+            trial = " ".join([*branch, "ff"])
+            await position(trial, None)
+            await ui("gesture", point=pt("ia"))
+            await position(trial, None)
+            await ui("inspect", text="UNSAVED VARIATION   /   +1", label="Save variation")
+            await ui("button", label="Step back")
+            await position(" ".join(branch), 10)
+            await ui("button", label="Annotate")
+            await ui("inspect", label="Save")
+            await ui("gesture", point=pt("ia"))
+            await position(" ".join(branch), 10, annotations={pt("ia"): "triangle"})
+            await ui("button", label="Cancel")
+            await position(" ".join(branch), 10)
+            await ui("button", label="Back to library")
+            await ui("inspect", screen="library")
+            print(f"PASS {size}×{size} stone jumps, drag cancellation, trial and annotation taps")
+        await ui("quit")
+    assert {path: path.read_bytes() for path in records} == records
+
+
 async def exercise(host: str, app: str) -> None:
     data = Path(os.environ["GOBAN_OFFLINE_DIR"]) / "synthetic"
     data.mkdir()
@@ -731,6 +881,7 @@ async def exercise(host: str, app: str) -> None:
     await deletion(host, app, data.parent / "deletion")
     await variations(host, app, data.parent / "variations")
     await annotations(host, app, data.parent / "annotations")
+    await stone_jumps(host, app, data.parent / "stone-jumps")
 
 
 if __name__ == "__main__":
