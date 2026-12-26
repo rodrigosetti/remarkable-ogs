@@ -1,6 +1,7 @@
 """Play back private, synthetic games through the packaged UI, then start GNU Go."""
 
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -34,7 +35,7 @@ def seed(directory: Path) -> Path:
     return directory / "ogs-4.sgf"
 
 
-async def navigate(client: Client, step: str, ply: int) -> None:
+async def navigate(client: Client, step: str, ply: int, photo: str | None = None) -> None:
     cells = ["0"] * 81
     last = -1
     message = "Start position"
@@ -57,7 +58,7 @@ async def navigate(client: Client, step: str, ply: int) -> None:
         controls=controls,
         absentLabels=["Play", "Resign", "Undo", "Reconnect", "Save variation"],
         absentObjects=["clockDigits", "clockDetail"],
-        photo=f"move-{ply}",
+        photo=photo or f"move-{ply}",
         **({"step": step} if step else {}),
     )
     await client.ui("inspect", text=f"Move {ply} / {len(MOVES)}")
@@ -672,6 +673,7 @@ async def stone_jumps(host: str, app: str, data: Path) -> None:
         path.write_text(original)
         records[path] = original.encode()
 
+    (data / "preferences.json").write_text('{"show-coordinates":true}')
     env = {"GOBAN_OFFLINE_DIR": str(data), "GOBAN_TEST_PLAYER": "stone-jump"}
     async with process(host, "library-acceptance", app, **env) as device:
         client = Client(device, 19)
@@ -728,6 +730,11 @@ async def stone_jumps(host: str, app: str, data: Path) -> None:
             branch = "ia ha cd pass pass cc pass pass cd hh".split()
 
             await position(played, 4)
+            for gutter in ("top", "left"):
+                await ui("gesture", point=0, gutter=gutter)
+                await ui("gesture", phase="press", point=pt("ee"), preview=pt("ee"))
+                await ui("gesture", phase="release", point=0, gutter=gutter)
+                await position(played, 4)
             for move in ("cc", "hi"):
                 await ui("gesture", point=pt(move))  # Setup and current move.
                 await position(played, 4)
@@ -796,6 +803,11 @@ async def stone_jumps(host: str, app: str, data: Path) -> None:
             await position(" ".join(branch), 10)
             await ui("button", label="Annotate")
             await ui("inspect", label="Save")
+            for gutter in ("top", "left"):
+                await ui("gesture", point=0, gutter=gutter)
+                await ui("gesture", phase="press", point=pt("ia"))
+                await ui("gesture", phase="release", point=0, gutter=gutter)
+            await position(" ".join(branch), 10)
             await ui("gesture", point=pt("ia"))
             await position(" ".join(branch), 10, annotations={pt("ia"): "triangle"})
             await ui("button", label="Cancel")
@@ -810,10 +822,10 @@ async def stone_jumps(host: str, app: str, data: Path) -> None:
 async def exercise(host: str, app: str) -> None:
     data = Path(os.environ["GOBAN_OFFLINE_DIR"]) / "synthetic"
     data.mkdir()
-    (data / "preferences.json").write_text('{"tap-to-play":true}')
-    async with process(
-        host, "library-acceptance", app, GOBAN_OFFLINE_DIR=str(data), GOBAN_TEST_PLAYER="library"
-    ) as device:
+    preferences = data / "preferences.json"
+    preferences.write_text('{"tap-to-play":true}')
+    host_env = {"GOBAN_OFFLINE_DIR": str(data), "GOBAN_TEST_PLAYER": "library"}
+    async with process(host, "library-acceptance", app, **host_env) as device:
         client = Client(device, 9)
         ui = client.ui
         await ui("inspect", label="Game Library", photo="menu")
@@ -821,6 +833,33 @@ async def exercise(host: str, app: str) -> None:
         await ui("inspect", text="No saved games yet.", photo="empty")
         await ui("button", label="Back to main lobby")
         damaged = seed(data / "library")
+        await ui("button", label="Game Library")
+        await ui("button", label="Next")
+        await ui("inspect", text="Page 2 of 2")
+        await ui("open-saved", index=1)
+        await navigate(client, "", 13, photo="coordinates-off")
+        await ui("gesture", point=40)
+        await ui(
+            "inspect", text="Last: White E5", label="Save variation", absent=["A", "J", "9", "1"]
+        )
+        await navigate(client, "Step back", 13, photo="coordinates-off")
+        await ui("button", label="Back to library")
+        await ui("button", label="Back to main lobby")
+        await ui("button", label="Settings")
+        await ui("setting", label="Show coordinates", checked=False)
+        for enabled in (True, False, True):
+            await ui("setting", label="Show coordinates", checked=enabled, toggle=True)
+            assert json.loads(preferences.read_text()) == {
+                "tap-to-play": True,
+                "show-coordinates": enabled,
+            }
+        await ui("quit")
+    async with process(host, "library-acceptance", app, **host_env) as device:
+        client = Client(device, 9)
+        ui = client.ui
+        await ui("button", label="Settings")
+        await ui("setting", label="Show coordinates", checked=True, photo="coordinates-setting")
+        await ui("button", label="Back")
         await ui("button", label="Game Library")
         await ui("row", index=0, texts=["2026-04-12", "Offline", "9×9", "W+2.5"])
         await ui("row", index=1, texts=["2026-04-11", "Remote engine", "13×13", "B+R"])
@@ -838,6 +877,7 @@ async def exercise(host: str, app: str) -> None:
         )
         await ui("open-saved", index=1)
         await navigate(client, "", 13)
+        await ui("inspect", text="J", absent=["I"])
         await ui("gesture", point=40)
         await ui("inspect", text="Last: White E5", label="Save variation")
         await navigate(client, "Step back", 13)
@@ -864,6 +904,7 @@ async def exercise(host: str, app: str) -> None:
                 message=f"Last: Black {gtp_vertex(size * size - 1, size)}",
                 photo=str(size),
             )
+            await ui("inspect", text="N" if size == 13 else "T", absent=["I"])
         await ui("button", label="Back to library")
         await ui("inspect", text="Page 2 of 2")
         await ui("button", label="Previous")

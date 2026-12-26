@@ -21,8 +21,10 @@ Item {
         when: windowShown
 
         // Physical coordinates on the half-scale surface, independent of Board.hit().
-        function pitch(size: int): real { return ({9: 73.894737, 13: 52, 19: 36})[size] }
-        function pixel(size: int, n: real): int { return Math.round(pitch(size) * (0.75 + n)) }
+        function pitch(size: int): real { return (board.showCoordinates ? 690 : 702) / (size + 0.5) }
+        function pixel(size: int, n: real): int {
+            return Math.round((board.showCoordinates ? 12 : 0) + pitch(size) * (0.75 + n))
+        }
         function red(image: var, size: int, col: int, row: int, dx: int, dy: int): int {
             return image.red(pixel(size, col) + dx, pixel(size, row) + dy)
         }
@@ -31,7 +33,8 @@ Item {
             const end = size - 1, mid = end / 2
             return [[0,0], [end,0], [0,end], [end,end], [mid,0], [end,mid], [mid,end], [0,mid], [mid,mid]]
         }
-        function reset(size: int): void {
+        function reset(size: int, coordinates: bool): void {
+            board.showCoordinates = coordinates
             board.tapToPlay = false
             board.playable = true
             board.scoring = false
@@ -41,11 +44,15 @@ Item {
             plays.clear()
         }
         function test_gestures_data(): var {
-            return [9, 13, 19].map(size => ({tag: String(size), size: size}))
+            const rows = []
+            for (const size of [9, 13, 19])
+                for (const coordinates of [false, true])
+                    rows.push({tag: `${size}-coordinates-${coordinates}`, size, coordinates})
+            return rows
         }
         function test_gestures(data: var): void {
             const size = data.size
-            reset(size)
+            reset(size, !!data.coordinates)
             const end = size - 1, mid = end / 2
             for (const [col, row] of points(size)) {
                 // Aim away from the exact intersection, but inside its target.
@@ -76,14 +83,18 @@ Item {
             }
             mouseClick(surface, pixel(size, mid), pixel(size, mid))
             compare(marks.signalArguments[9][0], mid * size + mid)
-            mouseClick(surface, 1, pixel(size, mid))
+            for (const [x, y] of [[1, pixel(size, mid)], [pixel(size, mid), 1]]) {
+                mouseClick(surface, x, y)
+                mousePress(surface, pixel(size, 0), pixel(size, 0))
+                mouseRelease(surface, x, y)
+            }
             compare(marks.count, 10)
             compare(plays.count, 0)
         }
         function test_repeatTapAndDrag_data(): var { return test_gestures_data() }
         function test_repeatTapAndDrag(data: var): void {
             const size = data.size
-            reset(size)
+            reset(size, !!data.coordinates)
             const mid = (size - 1) / 2
             const x = pixel(size, mid), y = pixel(size, mid)
             const nextX = pixel(size, mid + 1), otherX = pixel(size, mid - 1)
@@ -120,7 +131,7 @@ Item {
         function test_tapToPlay_data(): var { return test_gestures_data() }
         function test_tapToPlay(data: var): void {
             const size = data.size
-            reset(size)
+            reset(size, !!data.coordinates)
             board.tapToPlay = true
             const x = pixel(size, 1), y = pixel(size, 1), next = pixel(size, 2)
             const touch = touchEvent(surface)
@@ -150,17 +161,59 @@ Item {
             compare(marks.signalArguments[0][0], size + 2)
             compare(plays.count, 1)
         }
+        function test_coordinateGutters_data(): var { return test_gestures_data() }
+        function test_coordinateGutters(data: var): void {
+            const size = data.size
+            reset(size, data.coordinates)
+            const edge = Math.floor(pixel(size, -0.5)) - 1
+            const image = grabImage(surface)
+            for (let i = 0; i < size; i++) {
+                const center = pixel(size, i)
+                let top = -1, left = -1
+                // The strips are outside the hit region, and the windows are centered on each intersection.
+                for (let d = -12; d <= 12; d++)
+                    for (let n = 0; n < edge; n++) {
+                        if (image.red(center + d, n) < 128) top = Math.max(top, n)
+                        if (image.red(n, center + d) < 128) left = Math.max(left, n)
+                        compare(image.red(center + d, 701 - n), 255)
+                        compare(image.red(701 - n, center + d), 255)
+                    }
+                if (data.coordinates) {
+                    verify(top >= edge - 6, 'Letter sits near the inner edge of the gutter')
+                    verify(left >= edge - 6, 'Number sits near the inner edge of the gutter')
+                } else {
+                    compare(top, -1)
+                    compare(left, -1)
+                }
+            }
+            const center = pixel(size, 0), label = edge - 4
+            for (const mode of ['preview', 'tap', 'scoring']) {
+                board.tapToPlay = mode === 'tap'
+                board.playable = mode !== 'scoring'
+                board.scoring = mode === 'scoring'
+                for (const [x, y] of [[center, label], [label, center]]) {
+                    mouseClick(surface, x, y)
+                    compare(board.preview, -1)
+                    mousePress(surface, center, center)
+                    mouseMove(surface, x, y)
+                    mouseRelease(surface, x, y)
+                    compare(board.preview, -1)
+                }
+                compare(marks.count, 0)
+                compare(plays.count, 0)
+            }
+        }
         function test_invalidatedGesture_data(): var {
             const rows = []
             for (const size of [9, 13, 19])
                 for (const mode of ['preview', 'tap', 'scoring'])
-                    for (const change of ['sync', 'delta', 'cancel', 'token', 'tapMode', 'scoringMode', 'lock'])
+                    for (const change of ['sync', 'delta', 'cancel', 'token', 'tapMode', 'scoringMode', 'lock', 'coordinates'])
                         rows.push({tag: `${size}-${mode}-${change}`, size, mode, change})
             return rows
         }
         function test_invalidatedGesture(data: var): void {
             const size = data.size
-            reset(size)
+            reset(size, !!data.coordinates)
             board.tapToPlay = data.mode === 'tap'
             board.scoring = data.mode === 'scoring'
             board.playable = !board.scoring
@@ -178,6 +231,7 @@ Item {
             case 'cancel': board.clearPreview(); break
             case 'token': board.boardToken++; break
             case 'tapMode': board.tapToPlay = !board.tapToPlay; break
+            case 'coordinates': board.showCoordinates = true; break
             case 'scoringMode':
                 // Keep the MouseArea enabled across the mode change.
                 if (board.scoring) {
@@ -208,7 +262,7 @@ Item {
             compare(plays.count, 0, 'Held release cannot play')
             compare(marks.count, 0, 'Held release cannot mark')
 
-            mouseClick(surface, next, y)
+            mouseClick(surface, pixel(size, 2), pixel(size, 1))
             if (board.scoring) {
                 compare(marks.count, 1)
                 compare(marks.signalArguments[0][0], target)
@@ -225,8 +279,11 @@ Item {
                 compare(marks.count, 0)
             }
         }
-        function test_resizeAndMarks(): void {
-            reset(19)
+        function test_resizeAndMarks_data(): var {
+            return [false, true].map(coordinates => ({tag: `coordinates-${coordinates}`, coordinates}))
+        }
+        function test_resizeAndMarks(data: var): void {
+            reset(19, data.coordinates)
             for (const size of [19, 9, 9, 13, 19]) {
                 const end = size - 1, mid = end / 2, star = size === 9 ? 2 : 3
                 const dx = Math.round(pitch(size) * 0.17)
@@ -262,7 +319,7 @@ Item {
             }
         }
         function test_clockTicks(): void {
-            reset(19)
+            reset(19, false)
             tryVerify(() => board.paints > 0)
             grabImage(surface)
             const paints = board.paints, changes = clock.changes

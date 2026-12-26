@@ -11,6 +11,7 @@ Item {
     property int side: 1
     property bool playable: false
     property bool tapToPlay: false
+    property bool showCoordinates: false
     property bool stoneNavigation: false
     readonly property bool hasPreview: !tapToPlay && preview >= 0
     property bool scoring: false
@@ -20,13 +21,15 @@ Item {
     property int last: -1
     readonly property bool counted: stones.counted
     property int size: 19
-    readonly property real pitch: width / (size + 0.5)
-    readonly property real inset: 0.75 * pitch
+    readonly property int coordinateMargin: showCoordinates ? 24 : 0
+    readonly property real pitch: (width - coordinateMargin) / (size + 0.5)
+    readonly property real inset: coordinateMargin + 0.75 * pitch
     signal mark(int point)
     signal annotate(int point)
     signal play(int point)
     signal stoneTap(int point)
-    onSizeChanged: grid.requestPaint()
+    onPitchChanged: grid.requestPaint()
+    onShowCoordinatesChanged: clearPreview()
     onPlayableChanged: clearPreview()
     onScoringChanged: clearPreview()
     onAnnotatingChanged: clearPreview()
@@ -89,6 +92,30 @@ Item {
                     g.arc(board.intersection(x), board.intersection(y), 10 * board.pitch / 72, 0, Math.PI * 2)
                     g.fill()
                 }
+            }
+        }
+    }
+    Repeater {
+        model: board.showCoordinates ? board.size : 0
+        Item {
+            id: coordinates
+            required property int index
+            readonly property real center: board.intersection(index)
+            // Place the labels against the inner edge of the non-interactive gutter.
+            readonly property real labelEdge: board.inset - board.pitch / 2 - 4
+            Text {
+                text: 'ABCDEFGHJKLMNOPQRST'[coordinates.index]
+                font.pixelSize: 34; font.bold: true
+                x: coordinates.center - width / 2
+                y: coordinates.labelEdge - baselineOffset - 3
+            }
+            Text {
+                text: String(board.size - coordinates.index)
+                font.pixelSize: 32; font.bold: true
+                x: 3; width: coordinates.labelEdge - x
+                horizontalAlignment: Text.AlignRight
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28
+                y: coordinates.center - height / 2
             }
         }
     }
@@ -166,8 +193,7 @@ Item {
             Connections {
                 target: board
                 function onAnnotationsChanged(): void { markings.requestPaint() }
-                function onSizeChanged(): void { markings.requestPaint() }
-                function onWidthChanged(): void { markings.requestPaint() }
+                function onPitchChanged(): void { markings.requestPaint() }
             }
         }
     }
