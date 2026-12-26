@@ -90,6 +90,9 @@ pub enum Intent {
     Navigate {
         step: library::Step,
     },
+    JumpToStone {
+        point: usize,
+    },
     MainLine,
     Annotate,
     AnnotationMark {

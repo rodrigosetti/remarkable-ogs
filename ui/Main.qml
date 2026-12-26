@@ -107,7 +107,9 @@ Rectangle {
                                   : root.screen === 'play' && !!root.session.canPlay && !root.confirming && !root.recovering
             scoring: root.screen === 'scoring' && !!root.session.canAct && !root.recovering
             tapToPlay: root.reviewing || !!root.session.tapToPlay
+            stoneNavigation: root.reviewing && board.playable && root.session.review.trialCount === 0
             boardToken: root.session.boardToken || 0
+            onStoneTap: point => root.send({action:'jumptostone', point:point})
             onPlay: point => {
                 if (root.reviewing) root.send({action:'trialstone', point:point})
                 else root.play(point)

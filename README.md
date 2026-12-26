@@ -24,6 +24,8 @@ Choose **Game Library** in the main lobby to browse saved games. No sign-in, net
 
 Tap a row to open the final position of the played game. **First** shows the setup before move 1. Step with **Previous** and **Next**, jump with **−10** and **+10**, or go to **Last** on the selected line.
 
+Tap a stone to jump to the move that placed it. The board, last-move dot and move counter show the position just after that move. **Next** still follows your selected line, even if the jump took you back before a fork. Tapping the stone placed by the current move or a stone still on the board from setup does nothing. Stone jumps are off while trying unsaved moves or editing annotations.
+
 At a fork, tap a letter on the board to follow that move. **A** is the actual game when play continued there. Other letters follow save order. A saved pass appears below the board, for example **B: Pass**. The **Next** button shows which move it will follow, initially **Next: A**. Saved variations use the same navigation controls as the actual game. **Previous** retraces your selected line without switching it. At the recorded end, **Next** stops; tap a letter to explore beyond the result. **Return to main line** restores the actual game at the fork.
 
 Lines that start with the same moves or passes share one path until they diverge. Their original comments and markings stay separate in the saved game.
@@ -32,7 +34,7 @@ Tap an unmarked empty intersection or **Pass** to start an unsaved variation, ev
 
 **Save variation** keeps the line in the local game without changing the played moves or result. Matching moves follow existing branches rather than making duplicates. If saving fails, the trial stays open for retry. If another review changed the game, note your moves and reopen the game to try them against the latest version. **Discard** returns to where you started. **Back to library** asks before dropping unsaved moves. Save before closing the app.
 
-<img src="docs/review-fork.png" width="280" alt="A marks the actual move and B and C mark saved variations"> <img src="docs/review-saved.png" width="280" alt="Saved variation with Next: B and Return to main line"> <img src="docs/review-trial.png" width="280" alt="An unsaved capture and pass with step back, discard and save controls">
+<img src="docs/review-fork.png" width="280" alt="A marks the actual move and B and C mark saved variations"> <img src="docs/review-saved.png" width="280" alt="After tapping a white stone, review shows Move 2 of 10 and still follows variation B"> <img src="docs/review-trial.png" width="280" alt="An unsaved capture and pass with step back, discard and save controls">
 
 To annotate the position at the current move, tap **Annotate**. Choose **Triangle**, **Circle**, **Square** or **Cross**, then tap a stone or an empty intersection. Tap the same shape again to remove it, choose another shape to replace it, or use **Erase**. These taps never play a stone or switch variations. **Edit comment** opens a text field; use **Clear comment** to remove its contents and **Done** to return to the board. **Save** writes the marks and comment to that SGF node; **Cancel** discards both. If saving fails, the draft stays open so you can retry or cancel. Comments appear below the board; **Read comment** opens the full text. Other moves and sibling variations keep their own annotations.
 
