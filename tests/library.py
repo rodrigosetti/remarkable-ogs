@@ -356,9 +356,10 @@ async def annotations(host: str, app: str, data: Path) -> None:
         await ui("open-saved", index=1)
         await position(client, "cc", note="Played")
         await ui("button", label="Previous")
-        await position(client, "", marks={white: "circle"}, note="Fork")
-        await ui("gesture", point=white)
+        await position(client, "", marks={white: "circle"}, note="Fork", photo="fork")
+        await ui("tap-marker-corner", point=white)
         await position(client, note="No comment")
+        await ui("inspect", absentLabels=["Save variation"], label="Return to main line")
         await ui("button", label="Annotate")
         await ui("inspect", label="Save", absentLabels=nav, controls={"Cancel": True})
         for point in [black, white, empty]:

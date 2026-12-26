@@ -374,10 +374,14 @@ class Acceptance : private QtDriver {
             const bool annotated = annotations.contains(key);
             if (markers.contains(key)) {
                 const auto *marker = control("reviewMarker" + key, "objectName");
-                const auto center = grid.point(i, annotated ? 25.2 : 0, annotated ? -25.2 : 0);
+                const auto badge = marker->mapRectToScene(marker->boundingRect());
+                const auto point = grid.point(i);
+                const auto hitCell = QRectF(grid.point(i, -36, -36), grid.point(i, 36, 36));
                 if (expected[i] != '0' || marker->property("text").toString() != markers[key].toString() ||
-                    marker->mapToScene(marker->boundingRect().center()).toPoint() != center ||
-                    (!annotated && (!dark(image, grid.point(i, -25, -12)) || dark(image, grid.point(i, -20, -18)))))
+                    (annotated ? !hitCell.contains(badge) || badge.center().x() <= point.x() ||
+                                     badge.center().y() >= point.y()
+                               : badge.center().toPoint() != point ||
+                                     !dark(image, grid.point(i, -25, -12)) || dark(image, grid.point(i, -20, -18))))
                     throw std::runtime_error("missing or misplaced review continuation");
                 continue;
             }
@@ -578,6 +582,10 @@ class Acceptance : private QtDriver {
             if (root->property("preview").toInt() != cmd["preview"].toInt(-1))
                 throw std::runtime_error("wrong preview during board gesture");
             controls(cmd);
+        } else if (action == "tap-marker-corner") {
+            auto *marker = control("reviewMarker" + QString::number(cmd["point"].toInt()), "objectName");
+            polish(*marker);
+            tap(marker->mapToScene(QPointF(marker->width() - 2, 2)).toPoint());
         } else if (action == "deny-preview") {
             tap(geometry(expectedSize(cmd)).point(cmd["point"].toInt()));
             if (root->property("preview").toInt() != -1)

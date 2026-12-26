@@ -71,16 +71,18 @@ Item {
             readonly property int point: modelData.point ?? -1
             visible: point >= 0
             readonly property bool sharesPoint: !!review.position.marks?.[point]
-            readonly property real offset: sharesPoint ? review.grid.pitch * 0.35 : 0
-            width: Math.round(review.grid.pitch * (sharesPoint ? 0.48 : 0.72)); height: width
+            // Board.hit snaps at half a pitch; the entire badge must belong to this point.
+            readonly property real offset: sharesPoint ? review.grid.pitch * 0.33 : 0
+            width: sharesPoint ? review.grid.pitch * 0.30 : Math.round(review.grid.pitch * 0.72)
+            height: width
             x: review.grid.x + review.grid.intersection(point % review.grid.size) - width / 2 + offset
             y: review.grid.y + review.grid.intersection(Math.floor(point / review.grid.size)) - height / 2 - offset
-            color: 'white'; border.width: 4; radius: 6
+            color: 'white'; border.width: sharesPoint ? 2 : 4; radius: sharesPoint ? 3 : 6
             Text {
                 objectName: 'reviewMarker' + marker.point
                 anchors.fill: parent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                 font.pixelSize: Math.round(marker.width * 0.72); font.bold: true
-                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: marker.sharesPoint ? 10 : 18
                 text: review.letter(marker.index)
             }
         }

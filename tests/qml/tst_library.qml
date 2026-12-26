@@ -55,7 +55,7 @@ Item {
         function test_markers(): void {
             const choices = [{point:0,actual:true,selected:false}, {point:null,selected:true}]
             for (let i = 2; i <= 26; ++i) choices.push({point:i, selected:false})
-            review.session = Object.assign({}, review.session, {review:{total:1,choices:choices}})
+            review.session = Object.assign({}, review.session, {review:{total:1,choices:choices,marks:{26:'circle'}}})
             review.visible = true
             for (const size of [9, 13, 19]) {
                 board.sync(Array(size * size).fill(0), -1, size)
@@ -65,7 +65,10 @@ Item {
                     compare(marker.text, letter)
                     verify(marker.contentWidth <= marker.width)
                     taps.clear()
-                    mouseClick(marker)
+                    if (point === 26)
+                        mouseClick(marker, marker.width - 1, 1)
+                    else
+                        mouseClick(marker)
                     compare(taps.signalArguments[0][0], point)
                 }
             }
