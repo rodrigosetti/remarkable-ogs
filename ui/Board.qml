@@ -101,18 +101,20 @@ Item {
             id: coordinates
             required property int index
             readonly property real center: board.intersection(index)
-            // An edge point's touch target starts half a pitch before its center.
-            readonly property real gutterCenter: (board.inset - board.pitch / 2) / 2
+            // Place the labels against the inner edge of the non-interactive gutter.
+            readonly property real labelEdge: board.inset - board.pitch / 2 - 4
             Text {
                 text: 'ABCDEFGHJKLMNOPQRST'[coordinates.index]
-                font.pixelSize: 26; font.bold: true
+                font.pixelSize: 34; font.bold: true
                 x: coordinates.center - width / 2
-                y: coordinates.gutterCenter - height / 2
+                y: coordinates.labelEdge - baselineOffset - 3
             }
             Text {
                 text: String(board.size - coordinates.index)
-                font.pixelSize: 26; font.bold: true
-                x: coordinates.gutterCenter - width / 2
+                font.pixelSize: 32; font.bold: true
+                x: 3; width: coordinates.labelEdge - x
+                horizontalAlignment: Text.AlignRight
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28
                 y: coordinates.center - height / 2
             }
         }

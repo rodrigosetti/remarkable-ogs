@@ -571,8 +571,8 @@ class Acceptance : private QtDriver {
             auto position = index < 0 ? QPoint(1, grid.point(0).y()) : grid.point(index);
             const auto gutter = cmd["gutter"].toString();
             if (!gutter.isEmpty()) {
-                const auto center = (grid.inset - grid.pitch / 2) / 2;
-                const auto label = grid.item->mapToScene({center, center}).toPoint();
+                const auto nearGrid = grid.inset - grid.pitch / 2 - 10;
+                const auto label = grid.item->mapToScene({nearGrid, nearGrid}).toPoint();
                 if (gutter == "top")
                     position.setY(label.y());
                 else if (gutter == "left")

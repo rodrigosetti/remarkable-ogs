@@ -169,19 +169,24 @@ Item {
             const image = grabImage(surface)
             for (let i = 0; i < size; i++) {
                 const center = pixel(size, i)
-                let top = 0, left = 0
+                let top = -1, left = -1
                 // The strips are outside the hit region, and the windows are centered on each intersection.
                 for (let d = -12; d <= 12; d++)
                     for (let n = 0; n < edge; n++) {
-                        if (image.red(center + d, n) < 128) top++
-                        if (image.red(n, center + d) < 128) left++
+                        if (image.red(center + d, n) < 128) top = Math.max(top, n)
+                        if (image.red(n, center + d) < 128) left = Math.max(left, n)
                         compare(image.red(center + d, 701 - n), 255)
                         compare(image.red(701 - n, center + d), 255)
                     }
-                compare(top > 0, data.coordinates)
-                compare(left > 0, data.coordinates)
+                if (data.coordinates) {
+                    verify(top >= edge - 6, 'Letter sits near the inner edge of the gutter')
+                    verify(left >= edge - 6, 'Number sits near the inner edge of the gutter')
+                } else {
+                    compare(top, -1)
+                    compare(left, -1)
+                }
             }
-            const center = pixel(size, 0), label = Math.floor(edge / 2)
+            const center = pixel(size, 0), label = edge - 4
             for (const mode of ['preview', 'tap', 'scoring']) {
                 board.tapToPlay = mode === 'tap'
                 board.playable = mode !== 'scoring'
