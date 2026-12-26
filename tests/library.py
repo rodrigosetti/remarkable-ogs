@@ -673,6 +673,7 @@ async def stone_jumps(host: str, app: str, data: Path) -> None:
         path.write_text(original)
         records[path] = original.encode()
 
+    (data / "preferences.json").write_text('{"show-coordinates":true}')
     env = {"GOBAN_OFFLINE_DIR": str(data), "GOBAN_TEST_PLAYER": "stone-jump"}
     async with process(host, "library-acceptance", app, **env) as device:
         client = Client(device, 19)
@@ -729,6 +730,11 @@ async def stone_jumps(host: str, app: str, data: Path) -> None:
             branch = "ia ha cd pass pass cc pass pass cd hh".split()
 
             await position(played, 4)
+            for gutter in ("top", "left"):
+                await ui("gesture", point=0, gutter=gutter)
+                await ui("gesture", phase="press", point=pt("ee"), preview=pt("ee"))
+                await ui("gesture", phase="release", point=0, gutter=gutter)
+                await position(played, 4)
             for move in ("cc", "hi"):
                 await ui("gesture", point=pt(move))  # Setup and current move.
                 await position(played, 4)
@@ -797,6 +803,11 @@ async def stone_jumps(host: str, app: str, data: Path) -> None:
             await position(" ".join(branch), 10)
             await ui("button", label="Annotate")
             await ui("inspect", label="Save")
+            for gutter in ("top", "left"):
+                await ui("gesture", point=0, gutter=gutter)
+                await ui("gesture", phase="press", point=pt("ia"))
+                await ui("gesture", phase="release", point=0, gutter=gutter)
+            await position(" ".join(branch), 10)
             await ui("gesture", point=pt("ia"))
             await position(" ".join(branch), 10, annotations={pt("ia"): "triangle"})
             await ui("button", label="Cancel")
@@ -828,7 +839,10 @@ async def exercise(host: str, app: str) -> None:
         await ui("open-saved", index=1)
         await navigate(client, "", 13, photo="coordinates-off")
         await ui("gesture", point=40)
-        await ui("inspect", absent=["A", "J", "9", "1"])
+        await ui(
+            "inspect", text="Last: White E5", label="Save variation", absent=["A", "J", "9", "1"]
+        )
+        await navigate(client, "Step back", 13, photo="coordinates-off")
         await ui("button", label="Back to library")
         await ui("button", label="Back to main lobby")
         await ui("button", label="Settings")

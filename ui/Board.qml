@@ -11,6 +11,7 @@ Item {
     property int side: 1
     property bool playable: false
     property bool tapToPlay: false
+    property bool showCoordinates: false
     property bool stoneNavigation: false
     readonly property bool hasPreview: !tapToPlay && preview >= 0
     property bool scoring: false
@@ -27,11 +28,8 @@ Item {
     signal annotate(int point)
     signal play(int point)
     signal stoneTap(int point)
-    onSizeChanged: grid.requestPaint()
-    onShowCoordinatesChanged: {
-        clearPreview()
-        grid.requestPaint()
-    }
+    onPitchChanged: grid.requestPaint()
+    onShowCoordinatesChanged: clearPreview()
     onPlayableChanged: clearPreview()
     onScoringChanged: clearPreview()
     onAnnotatingChanged: clearPreview()
@@ -193,8 +191,7 @@ Item {
             Connections {
                 target: board
                 function onAnnotationsChanged(): void { markings.requestPaint() }
-                function onSizeChanged(): void { markings.requestPaint() }
-                function onWidthChanged(): void { markings.requestPaint() }
+                function onPitchChanged(): void { markings.requestPaint() }
             }
         }
     }
