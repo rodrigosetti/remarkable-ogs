@@ -98,9 +98,12 @@ Rectangle {
         }
         Board {
             id: board; objectName: 'board'; y: 234
+            x: (parent.width - width) / 2; width: root.reviewing ? 1280 : 1404
             visible: root.inGame || root.reviewing
             side: root.reviewing ? root.session.turn : root.session.mine
-            playable: root.reviewing ? !root.session.review.confirmingExit
+            annotations: root.reviewing ? root.session.review.marks : null
+            annotating: root.reviewing && !!root.session.review.annotating
+            playable: root.reviewing ? !annotating && !root.session.review.confirmingExit
                                   : root.screen === 'play' && !!root.session.canPlay && !root.confirming && !root.recovering
             scoring: root.screen === 'scoring' && !!root.session.canAct && !root.recovering
             tapToPlay: root.reviewing || !!root.session.tapToPlay

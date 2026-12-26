@@ -1,6 +1,7 @@
 #pragma once
 #include "QtDriver.h"
 #include <QFile>
+#include <QInputMethodEvent>
 #include <QJSValue>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -216,8 +217,10 @@ class Acceptance : private QtDriver {
         if ((size != 9 && size != 13 && size != 19) || !item || item->property("size").toInt() != size)
             throw std::runtime_error("unexpected rendered board size");
         const auto bounds = item->mapRectToScene(item->boundingRect());
-        if (bounds != QRectF(0, 234, 1404, 1404) || bounds.bottom() > view.height())
-            throw std::runtime_error("board is not full-width within the tablet viewport");
+        const auto expected = field("screen").toString() == "review" ? QRectF(62, 234, 1280, 1280)
+                                                                     : QRectF(0, 234, 1404, 1404);
+        if (bounds != expected || bounds.bottom() > view.height())
+            throw std::runtime_error("board is not in its expected tablet viewport");
         // Derive the expected grid from the viewport and requested size, not from QML's hit mapping.
         const auto pitch = bounds.width() / (size + 0.5);
         return {item, size, 0.75 * pitch, pitch};
@@ -302,12 +305,61 @@ class Acceptance : private QtDriver {
         if (cmd.contains("step") && changes.count() != 1)
             throw std::runtime_error("review step did not publish exactly one destination");
     }
+    void comment(const QJsonObject &cmd) {
+        auto *edit = control("reviewComment", "objectName");
+        if (cmd.contains("insert")) {
+            until([&] { return edit->hasActiveFocus(); }, "comment editor did not take keyboard focus");
+            QInputMethodEvent input;
+            input.setCommitString(cmd["insert"].toString());
+            QCoreApplication::sendEvent(edit, &input);
+        }
+        if (edit->property("text").toString() != cmd["text"].toString())
+            throw std::runtime_error("wrong text in the comment editor");
+        controls(cmd);
+        for (const auto &label : cmd["topActions"].toArray()) {
+            auto *action = control(label.toString());
+            polish(*action);
+            auto *text = find(action, "text", label.toString());
+            const auto rect = action->mapRectToScene(action->boundingRect());
+            if (!QRectF(0, 0, 1404, 266).contains(rect) || !text || text->property("truncated").toBool()) {
+                qWarning() << label.toString() << rect << (text && text->property("truncated").toBool());
+                throw std::runtime_error("comment action does not fit above the editor");
+            }
+        }
+        if (cmd.contains("photo"))
+            save(view.grabWindow(), cmd["photo"].toString());
+    }
+    static bool annotationInk(const Geometry &grid, const QImage &image, int i, int color,
+                              const QString &mark) {
+        const auto ink = [&](qreal x, qreal y) { return dark(image, grid.point(i, x, y)) == (color != 1); };
+        if (mark == "triangle") return ink(0, -16) && ink(6, 10) && !ink(10, -10);
+        if (mark == "circle") return ink(10, 10) && ink(14, 0) && !ink(13, 13);
+        if (mark == "square") return ink(14, 10) && ink(6, -14) && !ink(8, 8);
+        if (mark == "cross") return ink(10, 10) && ink(-10, 10) && !ink(12, 6);
+        if (mark == "selected") return ink(7, 7) && ink(7, -7) && !ink(12, 12);
+        return false;
+    }
     void position(const QJsonObject &cmd) {
         const auto grid = geometry(expectedSize(cmd));
         const auto expected = cmd["stones"].toString();
         until([&] { return grid.item->property("paints").toInt() > 0; }, "board never painted");
-        const auto image = view.grabWindow();
+        const auto annotations = cmd["annotations"].toObject();
+        if (field("screen").toString() == "review")
+            until([&] {
+                return QJsonObject::fromVariantMap(field("review").property("marks").toVariant().toMap()) == annotations;
+            }, "wrong current-node board annotations");
+        QImage image = view.grabWindow();
         grid.checkDimensions(image, expected);
+        if (!annotations.isEmpty())
+            until([&] {
+                image = view.grabWindow();
+                for (auto it = annotations.begin(); it != annotations.end(); ++it) {
+                    const auto i = it.key().toInt();
+                    if (!annotationInk(grid, image, i, expected[i].digitValue(), it.value().toString()))
+                        return false;
+                }
+                return true;
+            }, "missing or low-contrast annotation glyph");
         if (!dark(image, grid.point(0, 36, 0)) ||
             !dark(image, grid.point(grid.count() - 1, 0, -36)))
             throw std::runtime_error("missing board grid at viewport corners");
@@ -318,25 +370,29 @@ class Acceptance : private QtDriver {
             throw std::runtime_error("stale preview or last move");
         const auto markers = cmd["markers"].toObject();
         for (int i = 0; i < grid.count(); ++i) {
-            if (!markers.isEmpty() && markers.contains(QString::number(i))) {
-                const auto key = QString::number(i);
+            const auto key = QString::number(i);
+            const bool annotated = annotations.contains(key);
+            if (markers.contains(key)) {
                 const auto *marker = control("reviewMarker" + key, "objectName");
+                const auto center = grid.point(i, annotated ? 25.2 : 0, annotated ? -25.2 : 0);
                 if (expected[i] != '0' || marker->property("text").toString() != markers[key].toString() ||
-                    marker->mapToScene(marker->boundingRect().center()).toPoint() != grid.point(i) ||
-                    !dark(image, grid.point(i, -25, -12)) || dark(image, grid.point(i, -20, -18)))
+                    marker->mapToScene(marker->boundingRect().center()).toPoint() != center ||
+                    (!annotated && (!dark(image, grid.point(i, -25, -12)) || dark(image, grid.point(i, -20, -18)))))
                     throw std::runtime_error("missing or misplaced review continuation");
                 continue;
             }
             const int color = grid.stone(image, i);
             if (expected[i].digitValue() != color ||
-                (color && dark(image, grid.point(i)) != ((color == 1) != (i == last)))) {
+                (!annotated && color && dark(image, grid.point(i)) != ((color == 1) != (i == last)))) {
                 qWarning("intersection (%d,%d): expected %d, rendered %d, last=%d", i % grid.size, i / grid.size,
                          expected[i].digitValue(), color, last);
                 throw std::runtime_error("board pixels or last-move marker disagree with GNU Go");
             }
-            if (!color && grid.territory(image, i))
-                throw std::runtime_error("territory shown during play");
-            grid.checkCross(image, i, color, false);
+            if (!annotated) {
+                if (!color && grid.territory(image, i))
+                    throw std::runtime_error("territory shown during play");
+                grid.checkCross(image, i, color, false);
+            }
         }
         if (!ply && !field("local").toBool() && !field("remote").toBool()) {
             for (const char *key : {"black", "white"}) {
@@ -479,6 +535,8 @@ class Acceptance : private QtDriver {
                     throw std::runtime_error("clock survived Back");
         } else if (action == "review") {
             review(cmd);
+        } else if (action == "comment") {
+            comment(cmd);
         } else if (action == "open-saved") {
             screen("library");
             button("gameRow" + QString::number(cmd["index"].toInt()), "objectName");

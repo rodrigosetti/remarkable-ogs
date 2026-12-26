@@ -5,7 +5,7 @@ use crate::{game::RecordSave, gtp, settings::Settings};
 use goban_app::library::{GameId, Library, Summary};
 use goban_core::{
     Board,
-    record::{Color, GameResult, ReviewCursor, Source},
+    record::{Annotation, Color, GameResult, Mark, ReviewCursor, Source},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -227,10 +227,35 @@ pub enum Step {
     Last,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkTool {
+    Triangle,
+    Circle,
+    Square,
+    Cross,
+    Erase,
+}
+
+impl MarkTool {
+    fn mark(self) -> Option<Mark> {
+        match self {
+            Self::Triangle => Some(Mark::Triangle),
+            Self::Circle => Some(Mark::Circle),
+            Self::Square => Some(Mark::Square),
+            Self::Cross => Some(Mark::Cross),
+            Self::Erase => None,
+        }
+    }
+}
+
+const ANNOTATION_ERROR: &str = "Could not save annotations. Try again or cancel.";
+
 pub(super) struct Review {
     id: GameId,
     cursor: ReviewCursor<'static>,
     trial: Option<Board>,
+    annotation: Option<Annotation>,
     confirming_exit: bool,
 }
 
@@ -243,6 +268,7 @@ impl Review {
             id,
             cursor,
             trial: None,
+            annotation: None,
             confirming_exit: false,
         })
     }
@@ -254,6 +280,42 @@ impl Review {
             match intent {
                 Intent::KeepTrying => self.confirming_exit = false,
                 Intent::DiscardAndExit => return Ok(true),
+                _ => {}
+            }
+        } else if let Some(draft) = &mut self.annotation {
+            match intent {
+                Intent::AnnotationMark { point, tool }
+                    if *point < self.cursor.metadata().size.area() =>
+                {
+                    if let Some(mark) = tool
+                        .mark()
+                        .filter(|mark| draft.marks.get(point) != Some(mark))
+                    {
+                        draft.marks.insert(*point, mark);
+                    } else {
+                        draft.marks.remove(point);
+                    }
+                }
+                Intent::SaveAnnotation { comment } => {
+                    draft.comment = (!comment.is_empty()).then(|| comment.clone());
+                    let update = library
+                        .store
+                        .begin_update(self.id, self.cursor.record())
+                        .map_err(|error| {
+                            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                                "Game changed elsewhere. Cancel and reopen it before editing."
+                            } else {
+                                ANNOTATION_ERROR
+                            }
+                        })?;
+                    self.cursor.save_annotation(draft, |record| {
+                        update
+                            .publish(record)
+                            .map_err(|_| ANNOTATION_ERROR.to_owned())
+                    })?;
+                    self.annotation = None;
+                }
+                Intent::CancelAnnotation => self.annotation = None,
                 _ => {}
             }
         } else if let Intent::TrialStone { point } = intent {
@@ -295,6 +357,7 @@ impl Review {
             match intent {
                 Intent::Navigate { step } => self.navigate(*step),
                 Intent::MainLine => self.cursor.return_to_played(),
+                Intent::Annotate => self.annotation = Some(self.cursor.annotation().clone()),
                 Intent::BackToLibrary => return Ok(true),
                 _ => {}
             }
@@ -375,7 +438,28 @@ impl Review {
         status["blackRank"] = json!(meta.black.rank);
         status["whiteRank"] = json!(meta.white.rank);
         status["result"] = json!(result_label(meta.result));
+        let annotation = self.trial.is_none().then(|| {
+            self.annotation
+                .as_ref()
+                .unwrap_or_else(|| cursor.annotation())
+        });
+        let marks = annotation
+            .into_iter()
+            .flat_map(|a| &a.marks)
+            .map(|(point, mark)| {
+                let name = match mark {
+                    Mark::Triangle => "triangle",
+                    Mark::Circle => "circle",
+                    Mark::Square => "square",
+                    Mark::Cross => "cross",
+                    Mark::Selected => "selected",
+                };
+                (point.to_string(), Value::from(name))
+            })
+            .collect::<serde_json::Map<_, _>>();
         status["review"] = json!({"total":cursor.line_total(), "cells":board.cells(),
+            "annotating":self.annotation.is_some(), "marks":marks,
+            "comment":annotation.and_then(|a| a.comment.as_deref()).unwrap_or_default(),
             "last":last.flatten(), "vertex":last.map(|point| gtp::vertex(meta.size, point)),
             "lastBlack":last.is_some() && board.turn() == 2,
             "variation":cursor.variation_selected(), "choices":self.choices(),

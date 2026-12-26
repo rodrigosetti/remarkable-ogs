@@ -1,4 +1,4 @@
-use super::{Color, GameRecord, Move, Node, NodeId};
+use super::{Annotation, Color, GameRecord, Move, Node, NodeId, sgf};
 use crate::Board;
 use std::{borrow::Cow, collections::HashMap, fmt};
 
@@ -202,6 +202,40 @@ impl<'a> ReviewCursor<'a> {
     #[must_use]
     pub fn variation_selected(&self) -> bool {
         self.played_fork.is_some()
+    }
+
+    #[must_use]
+    pub fn annotation(&self) -> &Annotation {
+        node(&self.record, self.current_node()).annotation()
+    }
+
+    /// Publish a replacement annotation on the selected node, without changing
+    /// the selected line, board, or annotation of any other node.
+    ///
+    /// # Errors
+    /// On publication failure, restores the prior annotation and retains the draft.
+    /// On successful replacement the draft holds the old annotation.
+    pub fn save_annotation(
+        &mut self,
+        draft: &mut Annotation,
+        publish: impl FnOnce(&GameRecord) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if let Some(comment) = &mut draft.comment {
+            sgf::normalize_comment(comment);
+        }
+        if draft == self.annotation() {
+            return Ok(());
+        }
+        let id = self.current_node();
+        let swap = |record: &mut GameRecord, draft: &mut Annotation| {
+            std::mem::swap(&mut record.nodes[id.0].annotation, draft);
+        };
+        swap(self.record.to_mut(), draft);
+        if let Err(error) = publish(&self.record) {
+            swap(self.record.to_mut(), draft);
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Follow matching children, then publish only the new suffix. The selected
