@@ -186,13 +186,23 @@ fn points<'a>(
     Ok(points)
 }
 
+pub(super) fn normalize_comment(comment: &mut String) {
+    if comment.contains(['\r', '\t', '\x0b', '\x0c']) {
+        *comment = text_value(comment, false, false);
+    }
+}
+
+fn text(raw: &str, simple: bool) -> String {
+    text_value(raw, simple, true)
+}
+
 /// FF[4] `Text` preserves hard line breaks; `SimpleText` replaces them with spaces.
 /// An escaped line break is a soft break in either type.
-fn text(raw: &str, simple: bool) -> String {
+fn text_value(raw: &str, simple: bool, decode_escapes: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
-        let (c, escaped) = if c == '\\' {
+        let (c, escaped) = if decode_escapes && c == '\\' {
             (
                 chars.next().expect("lexer consumed an escaped character"),
                 true,

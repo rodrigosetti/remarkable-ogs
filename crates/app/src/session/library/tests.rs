@@ -480,3 +480,92 @@ fn one_snapshot_per_jump_restores_pass_and_capture_and_rejects_play() {
     assert_eq!(step("first"), first);
     assert_eq!(step("last"), end);
 }
+
+#[test]
+fn annotation_save_targets_selected_node_and_rolls_back_failed_publication() {
+    let games = Games::new();
+    let path = games.seed(
+        1,
+        9,
+        2,
+        "C[Setup];B[bb](;W[cc]C[Played])(;W[dd]C[Before]TR[dd]LB[dd:A])(;W[ee]C[Sibling])",
+    );
+    let original = fs::read(&path).unwrap();
+    let mut expected = goban_core::record::GameRecord::from_sgf(&original).unwrap();
+    let fork = expected
+        .node(goban_core::record::GameRecord::ROOT)
+        .unwrap()
+        .played_next()
+        .unwrap();
+    let branch = expected.node(fork).unwrap().review_children()[0];
+    let mut s = games.session();
+    let mut send = |intent| send(&mut s, intent);
+    send(json!({"action":"library"}));
+    send(json!({"action":"review","id":"ogs-1"}));
+    send(json!({"action":"navigate","step":"previous"}));
+    let position = send(json!({"action":"trialstone","point":30}));
+    assert_eq!(position["review"]["comment"], "Before");
+    assert_eq!(position["review"]["cells"][10], 1);
+    assert_eq!(position["review"]["cells"][30], 2);
+    send(json!({"action":"annotate"}));
+    for (point, tool) in [(10, "circle"), (30, "square"), (40, "cross")] {
+        send(json!({"action":"annotationmark","point":point,"tool":tool}));
+    }
+    let marks = json!({"10":"circle","30":"square","40":"cross"});
+    // Navigation and stale play intents cannot change which node owns the draft.
+    for intent in [
+        json!({"action":"annotationmark","point":81,"tool":"circle"}),
+        json!({"action":"trialstone","point":40}),
+        json!({"action":"trialpass"}),
+        json!({"action":"navigate","step":"first"}),
+        json!({"action":"backtolibrary"}),
+        json!({"action":"mainline"}),
+    ] {
+        let status = send(intent);
+        assert_eq!(status["screen"], "review");
+        assert_eq!(status["moveNo"], 2);
+        assert_eq!(status["review"]["trialCount"], 0);
+        assert_eq!(status["review"]["cells"], position["review"]["cells"]);
+        assert_eq!(status["review"]["marks"], marks);
+    }
+    let failed = send(json!({"action":"saveannotation","comment":"Cannot encode \0"}));
+    assert_eq!(failed["note"], ANNOTATION_ERROR);
+    assert_eq!(failed["review"]["annotating"], true);
+    assert_eq!(failed["review"]["marks"], marks);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let input = "囲碁\t[ko] \\\r\nSecond line";
+    let stored = "囲碁 [ko] \\\nSecond line";
+    let saved = send(json!({"action":"saveannotation","comment":input}));
+    assert_eq!(saved["review"]["comment"], stored);
+    assert_eq!(saved["review"]["marks"], marks);
+    assert_eq!(saved["review"]["cells"], position["review"]["cells"]);
+    assert_eq!(saved["review"]["variation"], true);
+    let annotation = expected.annotation_mut(branch).unwrap();
+    annotation.comment = Some(stored.into());
+    annotation.marks = [(10, Mark::Circle), (30, Mark::Square), (40, Mark::Cross)].into();
+    assert_eq!(
+        goban_core::record::GameRecord::from_sgf(&fs::read(&path).unwrap()).unwrap(),
+        expected
+    );
+
+    send(json!({"action":"annotate"}));
+    send(json!({"action":"annotationmark","point":10,"tool":"circle"}));
+    let canceled = send(json!({"action":"cancelannotation"}));
+    assert_eq!(canceled["review"]["marks"], marks);
+    send(json!({"action":"annotate"}));
+    send(json!({"action":"annotationmark","point":10,"tool":"erase"}));
+    let cleared = send(json!({"action":"saveannotation","comment":""}));
+    assert_eq!(cleared["note"], "");
+    assert_eq!(cleared["review"]["comment"], "");
+    assert_eq!(
+        cleared["review"]["marks"],
+        json!({"30":"square","40":"cross"})
+    );
+    let annotation = expected.annotation_mut(branch).unwrap();
+    annotation.comment = None;
+    annotation.marks.remove(&10);
+    assert_eq!(
+        goban_core::record::GameRecord::from_sgf(&fs::read(&path).unwrap()).unwrap(),
+        expected
+    );
+}

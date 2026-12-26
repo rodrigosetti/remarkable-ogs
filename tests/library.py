@@ -91,6 +91,7 @@ async def variation_position(
             for i, move in enumerate(choices.split())
             if move != "pass"
         },
+        annotations={decode("ha", 9): "triangle"} if moves == ["ia", "ha"] else {},
         absentLabels=["Play", "Resign", "Undo"],
         **({"step": step} if step else {}),
     )
@@ -295,6 +296,208 @@ async def variations(host: str, app: str, data: Path) -> None:
         await ui("quit")
     assert path.read_text() == edited
     print("PASS imported variations: shared prefixes, divergence, save and restart")
+
+
+async def annotations(host: str, app: str, data: Path) -> None:
+    library = data / "library"
+    library.mkdir(parents=True)
+    path = library / "ogs-2.sgf"
+    header = "(;FF[4]GM[1]CA[UTF-8]"
+    terms = "RU[Chinese]KM[7.5]RE[W+2.5]PL[B]"
+    original = (
+        header
+        + "SZ[9]XGOBANPL[2]PB[Jun]PW[Lee]DT[2026-04-02]SO[OGS]XOGSID[2]"
+        + terms
+        + "C[Setup];B[bb]C[Fork]CR[dd](;W[cc]C[Played])(;W[dd]LB[dd:A])(;W[ee]C[Sibling]SQ[ee]))"
+    )
+    path.write_text(original)
+    for size, day, move in [(13, 1, "mm"), (19, 3, "ss")]:
+        (library / f"ogs-{day}.sgf").write_text(
+            f"{header}SZ[{size}]XGOBANPL[1]PB[Jun]PW[Lee]DT[2026-04-0{day}]SO[OGS]XOGSID[{day}]"
+            f"{terms};B[{move}]C[{size}×{size}]TR[{move}])"
+        )
+    (data / "preferences.json").write_text('{"tap-to-play":true}')
+    env = {"GOBAN_OFFLINE_DIR": str(data), "GOBAN_TEST_PLAYER": "annotations"}
+    comment = "読み筋 [ko] \\ tesuji\nReview the corner."
+    top = ["Cancel", "Save", "Done", "Clear comment"]
+    nav = ["Previous", "Next", "Back to library", "Return to main line", "Pass"]
+    black, white, empty, extra = (decode(p, 9) for p in ["bb", "dd", "ff", "gg"])
+
+    async def position(
+        client: Client,
+        move: str = "dd",
+        *,
+        marks: dict[int, str] | None = None,
+        note: str | None = None,
+        photo: str | None = None,
+    ) -> None:
+        cells = ["0"] * 81
+        cells[black] = "1"
+        last = decode(move, 9) if move else black
+        if move:
+            cells[last] = "2"
+        await client.ui(
+            "review",
+            ply=2 if move else 1,
+            stones="".join(cells),
+            last=last,
+            message=f"Last: {'White' if move else 'Black'} {gtp_vertex(last, 9)}",
+            annotations=marks or {},
+            markers={} if move else {decode("cc", 9): "A", white: "B", decode("ee", 9): "C"},
+            **({"photo": photo} if photo else {}),
+        )
+        if note is not None:
+            await client.ui("inspect", text=note)
+
+    async with process(host, "library-acceptance", app, **env) as device:
+        client = Client(device, 9)
+        ui = client.ui
+        await ui("button", label="Game Library")
+        await ui("open-saved", index=1)
+        await position(client, "cc", note="Played")
+        header = ["Annotate", "Back to library"]
+        await ui("inspect", headerActions=header)
+        await ui("button", label="Previous")
+        await position(client, "", marks={white: "circle"}, note="Fork", photo="fork")
+        await ui("inspect", text="A: Actual game", headerActions=header)
+        await ui("tap-marker-corner", point=white)
+        await position(client, note="No comment")
+        await ui("inspect", absentLabels=["Save variation"], label="Return to main line")
+        await ui("button", label="Annotate")
+        await ui("inspect", label="Save", absentLabels=nav, controls={"Cancel": True})
+        for point in [black, white, empty]:
+            await ui("gesture", point=point)
+        await position(client, marks=dict.fromkeys([black, white, empty], "triangle"))
+        await ui("button", label="Circle")
+        await ui("gesture", point=black)
+        await ui("button", label="Square")
+        await ui("gesture", point=empty)
+        await ui("button", label="Cross")
+        await ui("gesture", point=white)
+        await ui("gesture", point=white)  # Same tool toggles off, even on a stone.
+        await position(client, marks={black: "circle", empty: "square"})
+        await ui("gesture", point=white)
+        await ui("button", label="Triangle")
+        await ui("gesture", phase="press", point=empty)
+        await ui("gesture", phase="drag", point=extra)
+        await ui("gesture", phase="release", point=extra)
+        marks = {black: "circle", white: "cross", empty: "square", extra: "triangle"}
+        await position(client, marks=marks)
+        await ui("button", label="Edit comment")
+        await ui(
+            "comment",
+            insert=comment,
+            text=comment,
+            topActions=top,
+            absentLabels=nav,
+            photo="comment-editor",
+        )
+        await ui("button", label="Done")
+        await position(client, marks=marks, note=comment, photo="edit")
+
+        # A readable directory with no write permission fails during atomic publication.
+        # Root bypasses mode bits; in that environment fail the stable-directory check.
+        root = os.geteuid() == 0
+        held = data / "held"
+        if root:
+            library.rename(held)
+            library.symlink_to(held.resolve(), target_is_directory=True)
+        else:
+            library.chmod(0o500)
+        try:
+            await ui("button", label="Save")
+            await ui("inspect", text="Could not save annotations. Try again or cancel.")
+            assert path.read_text() == original
+            await position(client, marks=marks)
+            await ui("button", label="Edit comment")
+            await ui("comment", text=comment, topActions=top, absentLabels=nav)
+        finally:
+            if root:
+                library.unlink()
+                held.rename(library)
+            else:
+                library.chmod(0o700)
+        await ui("button", label="Save")  # Also works with the editor focused.
+        await ui(
+            "inspect",
+            label="Read comment",
+            controls={"Previous": True, "Return to main line": True},
+        )
+        await position(client, marks=marks, note=comment, photo="saved")
+        saved = original.replace(
+            "W[dd]LB",
+            "W[dd]C[読み筋 [ko\\] \\\\ tesuji\nReview the corner.]CR[bb]MA[dd]SQ[ff]TR[gg]LB",
+        )
+        assert path.read_text() == saved
+
+        await ui("button", label="Annotate")
+        await ui("button", label="Erase")
+        await ui("gesture", point=empty)
+        await position(client, marks={p: m for p, m in marks.items() if p != empty})
+        await ui("button", label="Edit comment")
+        await ui("button", label="Clear comment")
+        await ui("comment", insert="Discard this", text="Discard this")
+        await ui("button", label="Cancel")
+        await ui("inspect", label="Read comment")
+        await position(client, marks=marks, note=comment)
+        assert path.read_text() == saved
+
+        await ui("button", label="Previous")
+        await position(client, "", marks={white: "circle"}, note="Fork")
+        await ui("gesture", point=decode("ee", 9))
+        await position(client, "ee", marks={decode("ee", 9): "square"}, note="Sibling")
+        await ui("button", label="Back to library")
+        for index, size in [(0, 19), (2, 13)]:
+            await ui("open-saved", index=index)
+            client.size = size
+            point = size * size - 1
+            await ui(
+                "review",
+                ply=1,
+                last=point,
+                stones="0" * point + "1",
+                message=f"Last: Black {gtp_vertex(point, size)}",
+                annotations={point: "triangle"},
+            )
+            await ui("inspect", text=f"{size}×{size}")
+            await ui("button", label="Back to library")
+        await ui("inspect", screen="library")
+        await ui("quit")
+
+    async with process(host, "library-acceptance", app, **env) as device:
+        client = Client(device, 9)
+        ui = client.ui
+        await ui("button", label="Game Library")
+        await ui("open-saved", index=1)
+        await position(client, "cc", note="Played")
+        await ui("button", label="Previous")
+        await ui("gesture", point=white)
+        await position(client, marks=marks, note=comment)
+        await ui("button", label="Read comment")
+        await ui(
+            "comment", text=comment, topActions=["Done"], absentLabels=[*nav, "Save", "Cancel"]
+        )
+        await ui("button", label="Done")
+        await ui("button", label="Annotate")
+        await ui("button", label="Edit comment")
+        await ui("button", label="Clear comment")
+        await ui("comment", insert="Revised [ko]", text="Revised [ko]")
+        await ui("button", label="Save")
+        await ui("inspect", label="Read comment", text="Revised [ko]")
+        await ui("button", label="Annotate")
+        await ui("button", label="Erase")
+        for point in [black, white, empty]:
+            await ui("gesture", point=point)
+        await ui("button", label="Edit comment")
+        await ui("button", label="Clear comment")
+        await ui("button", label="Save")
+        await ui("inspect", label="Annotate", absentLabels=["Read comment"])
+        await position(client, marks={extra: "triangle"}, note="No comment")
+        await ui("quit")
+    assert path.read_text() == original.replace("W[dd]LB", "W[dd]TR[gg]LB")
+    print(
+        "PASS annotations: comment input, rendered marks, cancel, sibling nodes, retry and restart"
+    )
 
 
 async def select_count(client: Client, count: int) -> None:
@@ -527,6 +730,7 @@ async def exercise(host: str, app: str) -> None:
     print("PASS Game Library: pagination, recovery, review pixels and return to offline play")
     await deletion(host, app, data.parent / "deletion")
     await variations(host, app, data.parent / "variations")
+    await annotations(host, app, data.parent / "annotations")
 
 
 if __name__ == "__main__":

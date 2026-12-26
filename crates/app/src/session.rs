@@ -91,6 +91,15 @@ pub enum Intent {
         step: library::Step,
     },
     MainLine,
+    Annotate,
+    AnnotationMark {
+        point: usize,
+        tool: library::MarkTool,
+    },
+    SaveAnnotation {
+        comment: String,
+    },
+    CancelAnnotation,
     TrialStone {
         point: usize,
     },

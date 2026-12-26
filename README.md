@@ -34,6 +34,8 @@ Tap an unmarked empty intersection or **Pass** to start an unsaved variation, ev
 
 <img src="docs/review-fork.png" width="280" alt="A marks the actual move and B and C mark saved variations"> <img src="docs/review-saved.png" width="280" alt="Saved variation with Next: B and Return to main line"> <img src="docs/review-trial.png" width="280" alt="An unsaved capture and pass with step back, discard and save controls">
 
+To annotate the position at the current move, tap **Annotate**. Choose **Triangle**, **Circle**, **Square** or **Cross**, then tap a stone or an empty intersection. Tap the same shape again to remove it, choose another shape to replace it, or use **Erase**. These taps never play a stone or switch variations. **Edit comment** opens a text field; use **Clear comment** to remove its contents and **Done** to return to the board. **Save** writes the marks and comment to that SGF node; **Cancel** discards both. If saving fails, the draft stays open so you can retry or cancel. Comments appear below the board; **Read comment** opens the full text. Other moves and sibling variations keep their own annotations.
+
 **Back to library** returns to the same page. If a game can’t open, choose another row or retry. **Back to main lobby** leaves the library.
 
 To remove saved games, tap **Select**, then tap rows to check or uncheck them. Selections carry across pages. Tap **Delete**, check the game name or selected count, then tap **Confirm delete**. **Keep games** returns to your selection without deleting anything; **Cancel** leaves selection mode. Deletion removes only the confirmed local SGFs, including any review edits stored in them. It does not change games on OGS, your account, or your settings.
