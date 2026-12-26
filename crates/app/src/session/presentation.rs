@@ -6,6 +6,7 @@ use goban_core::{Clock, ClockSystem, Speed};
 use serde_json::json;
 
 const TAP_TO_PLAY: &str = "tap-to-play";
+const SHOW_COORDINATES: &str = "show-coordinates";
 
 impl Session {
     fn screen(&self, game: Option<&Game>, remote: bool) -> &'static str {
@@ -190,10 +191,9 @@ impl Session {
         let live = self
             .subscription()
             .is_some_and(|sub| sub.origin.speed() == Speed::Live);
-        status["tapToPlay"] = json!(
-            (offline.is_some() || live)
-                && self.preferences.get(TAP_TO_PLAY).copied().unwrap_or(false)
-        );
+        let enabled = |key| self.preferences.get(key).copied().unwrap_or(false);
+        status["tapToPlay"] = json!((offline.is_some() || live) && enabled(TAP_TO_PLAY));
+        status["showCoordinates"] = json!(enabled(SHOW_COORDINATES));
         if let Some(sub) = self.subscription() {
             status["boardToken"] = json!(sub.token);
             status["correspondence"] = json!(!live);

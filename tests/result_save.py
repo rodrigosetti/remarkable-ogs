@@ -71,7 +71,7 @@ async def exercise_result_save(launch: Launch, data: Path) -> None:
     # The backend reads these settings at startup, before the first UI action.
     data.mkdir()
     (data / "gnugo-level").write_text("0\n")
-    (data / "preferences.json").write_text('{"tap-to-play":true}')
+    (data / "preferences.json").write_text('{"tap-to-play":true,"show-coordinates":true}')
     async with launch(7, 9) as client:
         await exercise_engines(client, data)
     await exercise_ogs(launch, data)
@@ -149,8 +149,16 @@ async def exercise_engines(client: Client, data: Path) -> None:
         stones = "1" + "0" * 80
         await ui("board", ply=2, last=-1, stones=stones, mine=True)
         await ui("move", point=-1)
-        await ui("inspect", screen="scoring", label="Accept score", absentLabels=HIDDEN)
+        await ui(
+            "inspect",
+            screen="scoring",
+            label="Accept score",
+            text="J",
+            absentLabels=HIDDEN,
+            photo="remote-scoring",
+        )
         await ui("button", label="Accept score")
+        await ui("inspect", screen="result", text="J")
         path = await save(client, data, "Black wins · 73.5 points", "Lobby", "remote-saved")
         check("SO[Goban Remote]" in path.read_text(), "wrong GTP source")
         await review(

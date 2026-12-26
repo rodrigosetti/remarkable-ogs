@@ -106,6 +106,7 @@ Rectangle {
             playable: root.reviewing ? !annotating && !root.session.review.confirmingExit
                                   : root.screen === 'play' && !!root.session.canPlay && !root.confirming && !root.recovering
             scoring: root.screen === 'scoring' && !!root.session.canAct && !root.recovering
+            showCoordinates: !!root.session.showCoordinates
             tapToPlay: root.reviewing || !!root.session.tapToPlay
             stoneNavigation: root.reviewing && board.playable && root.session.review.trialCount === 0
             boardToken: root.session.boardToken || 0

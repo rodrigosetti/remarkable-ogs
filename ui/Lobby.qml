@@ -60,6 +60,7 @@ Item {
         Settings {
             x: 144; y: 84; width: 1116
             tapToPlay: !!lobby.session.preferences?.['tap-to-play']
+            showCoordinates: !!lobby.session.showCoordinates
             autoAdvance: !!lobby.session.preferences?.['auto-advance']
             note: lobby.session.note || ''
             onAction: intent => lobby.action(intent)
