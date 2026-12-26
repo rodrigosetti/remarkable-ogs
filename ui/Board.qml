@@ -11,9 +11,11 @@ Item {
     property int side: 1
     property bool playable: false
     property bool tapToPlay: false
-    property bool showCoordinates: false
+    property bool stoneNavigation: false
     readonly property bool hasPreview: !tapToPlay && preview >= 0
     property bool scoring: false
+    property bool annotating: false
+    property var annotations: null
     property double boardToken: 0
     property int last: -1
     readonly property bool counted: stones.counted
@@ -22,7 +24,9 @@ Item {
     readonly property real pitch: (width - coordinateMargin) / (size + 0.5)
     readonly property real inset: coordinateMargin + 0.75 * pitch
     signal mark(int point)
+    signal annotate(int point)
     signal play(int point)
+    signal stoneTap(int point)
     onSizeChanged: grid.requestPaint()
     onShowCoordinatesChanged: {
         clearPreview()
@@ -30,6 +34,7 @@ Item {
     }
     onPlayableChanged: clearPreview()
     onScoringChanged: clearPreview()
+    onAnnotatingChanged: clearPreview()
     onTapToPlayChanged: clearPreview()
     onBoardTokenChanged: clearPreview()
 
@@ -126,7 +131,7 @@ Item {
         PositionedStone {
             required property int index
             point: index
-            last: !board.counted && index === board.last
+            last: !board.counted && index === board.last && !board.annotations?.[index]
         }
     }
     PositionedStone {
@@ -134,36 +139,121 @@ Item {
         tentative: true
         side: point < 0 ? 0 : board.side
     }
+    Loader {
+        anchors.fill: parent
+        active: board.annotations !== null
+        sourceComponent: Canvas {
+            id: markings
+            onPaint: {
+                const g = getContext('2d')
+                g.clearRect(0, 0, width, height)
+                const marks = board.annotations
+                if (!marks) return
+                const r = board.pitch * 0.20
+                g.lineJoin = 'round'; g.lineCap = 'round'
+                const points = Object.keys(marks)
+                for (let i = 0; i < points.length; ++i) {
+                    const key = points[i]
+                    const point = Number(key)
+                    const x = board.intersection(point % board.size)
+                    const y = board.intersection(Math.floor(point / board.size))
+                    g.beginPath()
+                    switch (marks[key]) {
+                    case 'triangle':
+                        g.moveTo(x, y - r * 1.15)
+                        g.lineTo(x + r, y + r * 0.72)
+                        g.lineTo(x - r, y + r * 0.72)
+                        g.closePath()
+                        break
+                    case 'circle':
+                        g.arc(x, y, r, 0, Math.PI * 2)
+                        break
+                    case 'square':
+                        g.rect(x - r, y - r, 2 * r, 2 * r)
+                        break
+                    case 'cross':
+                        g.moveTo(x - r, y - r); g.lineTo(x + r, y + r)
+                        g.moveTo(x - r, y + r); g.lineTo(x + r, y - r)
+                        break
+                    case 'selected':
+                        g.moveTo(x, y - r); g.lineTo(x + r, y)
+                        g.lineTo(x, y + r); g.lineTo(x - r, y)
+                        g.closePath()
+                        break
+                    }
+                    const black = board.at(point) === 1
+                    g.strokeStyle = black ? 'black' : 'white'
+                    g.lineWidth = board.pitch * 0.115
+                    g.stroke()
+                    g.strokeStyle = black ? 'white' : 'black'
+                    g.lineWidth = board.pitch * 0.063
+                    g.stroke()
+                }
+            }
+            Connections {
+                target: board
+                function onAnnotationsChanged(): void { markings.requestPaint() }
+                function onSizeChanged(): void { markings.requestPaint() }
+                function onWidthChanged(): void { markings.requestPaint() }
+            }
+        }
+    }
     MouseArea {
         id: touch
         anchors.fill: parent
-        enabled: board.playable || board.scoring
+        enabled: board.playable || board.scoring || board.annotating
         preventStealing: true
         property int cancelPoint: -1
         property bool gestureActive: false
+        property int pressedStone: -1
+        property point pressPosition
+
+        function trackStoneTap(point: int, x: real, y: real): void {
+            if (pressedStone >= 0 && (point !== pressedStone ||
+                    Math.abs(x - pressPosition.x) > board.pitch / 4 ||
+                    Math.abs(y - pressPosition.y) > board.pitch / 4))
+                pressedStone = -1
+        }
+
         function adjust(point: int): void {
             if (point !== cancelPoint) cancelPoint = -1
             board.preview = point >= 0 && board.at(point) === 0 ? point : -1
         }
         onPressed: mouse => {
             gestureActive = true
-            if (board.scoring) return
+            pressedStone = -1
+            if (board.scoring || board.annotating) return
             const point = board.hit(mouse.x, mouse.y)
+            if (board.stoneNavigation && point >= 0 && board.at(point) !== 0) {
+                pressedStone = point
+                pressPosition = Qt.point(mouse.x, mouse.y)
+            }
             cancelPoint = point === board.preview ? point : -1
             adjust(point)
         }
         onPositionChanged: mouse => {
-            if (gestureActive && !board.scoring) adjust(board.hit(mouse.x, mouse.y))
+            if (gestureActive && !board.scoring && !board.annotating) {
+                const point = board.hit(mouse.x, mouse.y)
+                trackStoneTap(point, mouse.x, mouse.y)
+                adjust(point)
+            }
         }
         onReleased: mouse => {
             if (!gestureActive) return
             gestureActive = false
             const point = board.hit(mouse.x, mouse.y)
-            if (board.scoring) {
+            if (board.annotating) {
+                if (point >= 0) board.annotate(point)
+            } else if (board.scoring) {
                 if (point >= 0) board.mark(point)
             } else if (board.tapToPlay) {
                 board.preview = -1
-                if (point >= 0 && board.at(point) === 0) board.play(point)
+                if (point >= 0 && board.at(point) === 0) {
+                    board.play(point)
+                } else if (board.stoneNavigation) {
+                    trackStoneTap(point, mouse.x, mouse.y)
+                    if (pressedStone >= 0) board.stoneTap(pressedStone)
+                }
             } else if (cancelPoint >= 0 && point === cancelPoint) {
                 board.preview = -1
             } else {

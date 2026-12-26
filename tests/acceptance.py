@@ -314,7 +314,7 @@ class Client:
     async def ui(self, action: str, **fields: UiValue) -> None:
         assert self.child.stdin is not None and self.child.stdout is not None
         self.child.stdin.write(
-            (json.dumps(dict(action=action, size=self.size, **fields)) + "\n").encode()
+            (json.dumps({"action": action, "size": self.size, **fields}) + "\n").encode()
         )
         if action != "quit":
             # Remote setup includes a cold engine handshake and the setup taps.
@@ -928,6 +928,7 @@ async def scenario(
     *,
     tap_play: bool = False,
     result_save: bool = False,
+    library_lifecycle: bool = False,
 ) -> Mapping[str, object]:
     from correspondence import NOW, enable_auto_advance, exercise, exercise_auto_advance
     from websockets.asyncio.server import serve
@@ -988,6 +989,8 @@ async def scenario(
                     client.received(frame)
                 if frame[0] != "game/latency":
                     client.commands.put_nowait(frame)
+        if library_lifecycle:
+            check(client.commands.empty(), "save or review sent an unexpected OGS command")
         closed.append(player)
 
     async def overview(reader: StreamReader, writer: StreamWriter) -> None:
@@ -1013,6 +1016,7 @@ async def scenario(
             writer.close()
             await writer.wait_closed()
 
+    lifecycle_games = None
     async with asyncio.timeout(120), asyncio.TaskGroup() as tasks, AsyncExitStack() as stack:
         server = await stack.enter_async_context(serve(peer, "127.0.0.1", 0, close_timeout=1))
         http = await stack.enter_async_context(
@@ -1041,7 +1045,12 @@ async def scenario(
                 yield client
 
         result: Mapping[str, object]
-        if result_save:
+        if library_lifecycle:
+            from library_lifecycle import exercise_sources
+
+            lifecycle_games = await exercise_sources(launch, settings / "7", directory)
+            result = {game.name: game.size for game in lifecycle_games}
+        elif result_save:
             from result_save import exercise_result_save
 
             await exercise_result_save(launch, settings / "7")
@@ -1095,6 +1104,13 @@ async def scenario(
             result = live_result
     if failures:
         raise failures[0]
+    if lifecycle_games is not None:
+        from library_lifecycle import verify_relaunch
+
+        check(closed == [7, 7], f"unexpected library lifecycle socket closures: {closed}")
+        async with asyncio.timeout(60):
+            await verify_relaunch(settings / "7", directory, lifecycle_games)
+        return result
     if result_save:
         check(closed == [7, 7], f"unexpected result-save socket closures: {closed}")
         return result
@@ -1122,6 +1138,7 @@ async def main(mode: str) -> None:
             "acceptance-tap-to-play",
             "acceptance-beta",
             "acceptance-result-save",
+            "acceptance-library-lifecycle",
         ),
         "unknown test mode",
     )
@@ -1139,6 +1156,8 @@ async def main(mode: str) -> None:
             result = await scenario(directory, 19, None, settings, tap_play=True)
         elif mode == "acceptance-result-save":
             result = await scenario(directory, 9, None, settings, result_save=True)
+        elif mode == "acceptance-library-lifecycle":
+            result = await scenario(directory, 9, None, settings, library_lifecycle=True)
         else:
             combined: dict[str | int, Mapping[str, object]] = {
                 "correspondence": await scenario(

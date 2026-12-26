@@ -248,6 +248,233 @@ fn nested_siblings_keep_captures_repetitions_and_annotations_local() {
 }
 
 #[test]
+fn trial_reuses_annotated_prefix_and_rolls_back_illegal_or_unpublished_moves() {
+    let game = saved(
+        9,
+        "Chinese",
+        2,
+        &format!("{KO_SETUP};B[ii]C[first](;W[hi]C[end])(;W[]C[pass]TR[cc])"),
+    );
+    let mut cursor = ReviewCursor::new(&game).unwrap();
+    let prefix = [Some(80), None];
+    cursor
+        .save_variation(&prefix, |_| panic!("existing moves need no write"))
+        .unwrap();
+    assert_eq!(cursor.record(), &game);
+    assert!(cursor.variation_selected());
+    let branch = cursor.current_node();
+    cursor.start();
+    for illegal in [
+        vec![Some(80), Some(80)],
+        vec![Some(80), Some(81)],
+        vec![Some(CAPTURE), Some(RECAPTURE)],
+        vec![Some(CAPTURE), None, None, Some(RECAPTURE)],
+    ] {
+        cursor
+            .save_variation(&illegal, |_| panic!("illegal move reached storage"))
+            .unwrap_err();
+        assert_eq!(cursor.move_number(), 0);
+        assert_eq!(cursor.position().cells()[RECAPTURE], 2);
+        assert_eq!(prisoners(&cursor), [0, 0]);
+    }
+    let attempt = [Some(80), None, Some(CAPTURE), None];
+    cursor
+        .save_variation(&attempt, |record| {
+            assert_eq!(record.node(branch).unwrap().review_children().len(), 1);
+            Err("no space".into())
+        })
+        .unwrap_err();
+    assert_eq!(cursor.record(), &game);
+    cursor.end();
+    assert_eq!(cursor.current_node(), branch);
+    cursor.start();
+    cursor.save_variation(&attempt, |_| Ok(())).unwrap();
+    assert_eq!(cursor.move_number(), 4);
+    assert_eq!(prisoners(&cursor), [1, 0]);
+    assert_eq!(cursor.last_move().unwrap().point, None);
+    cursor.return_to_played();
+    assert_eq!(cursor.move_number(), 1);
+    assert_eq!(cursor.continuations().count(), 2);
+    assert_eq!(prisoners(&cursor), [0, 0]);
+    cursor.end();
+    assert_eq!(cursor.current_node(), game.played_end());
+    assert_eq!(cursor.record().metadata(), game.metadata());
+    assert_eq!(
+        cursor.record().node(branch).unwrap().annotation(),
+        game.node(branch).unwrap().annotation()
+    );
+}
+
+#[test]
+fn shared_moves_and_passes_diverge_only_at_the_first_different_move() {
+    let game = saved(
+        9,
+        "Chinese",
+        3,
+        "PL[B](;B[aa]C[played];W[];B[bb])(;B[aa]C[other];W[]TR[aa];B[cc])(;B[aa];W[];B[cc]C[third];W[dd])",
+    );
+    let mut cursor = ReviewCursor::new(&game).unwrap();
+    assert_eq!(cursor.continuations().count(), 1);
+    cursor.step_forward();
+    assert_eq!(cursor.continuations().count(), 1);
+    cursor.step_forward();
+    let fork = cursor.current_node();
+    let choices: Vec<_> = cursor.continuations().collect();
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[0], game.played_end());
+    assert!(cursor.select_continuation(choices[1]));
+    assert_eq!(cursor.position().history(), &[Some(0), None, Some(20)]);
+    cursor.end();
+    assert_eq!(cursor.last_move().unwrap().point, Some(30));
+    cursor.return_to_played();
+    assert_eq!(cursor.current_node(), fork);
+    assert_eq!(cursor.move_number(), 2);
+    cursor.start();
+    cursor
+        .save_variation(&[Some(0), None, Some(20), Some(30)], |_| {
+            panic!("existing line")
+        })
+        .unwrap();
+    assert_eq!(cursor.record(), &game);
+    cursor.return_to_played();
+    assert_eq!(cursor.current_node(), fork);
+
+    cursor
+        .save_variation(&[Some(40)], |_| Err("full".into()))
+        .unwrap_err();
+    assert_eq!(cursor.record(), &game);
+    assert_eq!(cursor.continuations().collect::<Vec<_>>(), choices);
+    cursor.save_variation(&[Some(40)], |_| Ok(())).unwrap();
+    cursor.return_to_played();
+    let positions = |c: &ReviewCursor<'_>| {
+        c.continuations()
+            .map(|id| c.record().node(id).unwrap().movement().unwrap().point)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(&cursor), [Some(10), Some(20), Some(40)]);
+    let sgf = cursor.record().to_sgf().unwrap();
+    assert!(sgf.contains("(;B[aa]C[played];W[];B[bb])(;B[aa]C[other];W[]TR[aa];B[cc])"));
+    assert!(sgf.contains("(;B[aa];W[](;B[cc]C[third];W[dd])(;B[ee]))"));
+    let reopened = GameRecord::from_sgf(sgf.as_bytes()).unwrap();
+    assert_eq!(reopened.played_len(), 3);
+    assert!(reopened.played_moves().eq(game.played_moves()));
+    let mut after = ReviewCursor::new(&reopened).unwrap();
+    after.seek(2);
+    assert_eq!(positions(&after), positions(&cursor));
+    after.end();
+    assert_eq!(after.last_move().unwrap().point, Some(10));
+}
+
+#[test]
+fn shared_prefix_can_continue_beyond_the_recorded_end() {
+    let game = saved(
+        9,
+        "Chinese",
+        1,
+        "PL[B](;B[aa]C[end])(;B[aa]C[extra];W[];B[bb])",
+    );
+    let mut cursor = ReviewCursor::new(&game).unwrap();
+    cursor.end();
+    assert_eq!(cursor.current_node(), game.played_end());
+    assert_eq!(cursor.selected_continuation(), None);
+    let pass = cursor.continuations().next().unwrap();
+    assert!(cursor.select_continuation(pass));
+    cursor.end();
+    assert_eq!(cursor.position().history(), &[Some(0), None, Some(10)]);
+    cursor.return_to_played();
+    assert_eq!(cursor.current_node(), game.played_end());
+    assert_eq!(cursor.line_total(), 1);
+}
+
+#[test]
+fn variation_at_setup_only_result_never_becomes_played() {
+    let game = saved(13, "AGA", 0, "AB[dd][jj]PL[W]");
+    let mut cursor = ReviewCursor::new(&game).unwrap();
+    cursor.save_variation(&[None, Some(0)], |_| Ok(())).unwrap();
+    assert_eq!(cursor.position().cells()[0], 1);
+    let reopened = GameRecord::from_sgf(cursor.record().to_sgf().unwrap().as_bytes()).unwrap();
+    assert_eq!(reopened.played_len(), 0);
+    assert_eq!(reopened.played_end(), ROOT);
+    assert_eq!(reopened.setup(), game.setup());
+    let mut cursor = ReviewCursor::new(&reopened).unwrap();
+    cursor.end();
+    assert_eq!(cursor.move_number(), 0);
+    let extra = cursor.continuations().next().unwrap();
+    assert!(cursor.select_continuation(extra));
+    assert_eq!(cursor.last_move().unwrap().color, Color::White);
+    cursor.end();
+    assert_eq!(cursor.position().cells()[0], 1);
+}
+
+#[test]
+fn stone_jumps_use_only_visible_placements_on_the_selected_prefix() {
+    for size in [9, 13, 19] {
+        let game = saved(
+            size,
+            "Japanese",
+            4,
+            &format!(
+                "{KO_SETUP};B[ia];W[ha](;B[ii];W[hi])\
+                 (;B[cd];W[](;B[ee];W[ff])(;B[];W[cc];B[];W[];B[cd];W[hh]))"
+            ),
+        );
+        let black = 3 * size + 2; // cd
+        let white = 2 * size + 2; // cc
+        let mut cursor = ReviewCursor::new(&game).unwrap();
+        cursor.end();
+        for point in [white, black, 8 * size + 7, usize::MAX] {
+            cursor.jump_to_stone(point);
+            assert_eq!(cursor.current_node(), game.played_end());
+        }
+        cursor.jump_to_stone(8);
+        assert_eq!(cursor.move_number(), 1);
+        assert_eq!(cursor.position().cells()[7], 0);
+        cursor.step_forward();
+
+        let saved_capture = cursor.continuations().last().unwrap();
+        assert!(cursor.select_continuation(saved_capture));
+        cursor.step_forward();
+        let saved_pass = cursor.continuations().last().unwrap();
+        assert!(cursor.select_continuation(saved_pass));
+        cursor.end();
+        let end = cursor.current_node();
+
+        cursor.jump_to_stone(black);
+        assert_eq!(cursor.move_number(), 9);
+        assert_eq!(cursor.last_move().unwrap().point, Some(black));
+        assert_eq!(cursor.position().cells()[white], 0);
+        cursor.jump_to_stone(white); // Captured; do not jump to its former placement.
+        assert_eq!(cursor.move_number(), 9);
+        cursor.step_back();
+        cursor.jump_to_stone(white);
+        assert_eq!(cursor.move_number(), 6);
+        assert_eq!(cursor.last_move().unwrap().color, Color::White);
+        assert_eq!(cursor.position().cells()[black], 0);
+
+        cursor.seek(4);
+        cursor.jump_to_stone(black); // The replay at move 9 is still in the future.
+        assert_eq!(cursor.current_node(), saved_capture);
+        assert_eq!(cursor.position().cells()[white], 0);
+        cursor.jump_to_stone(8);
+        assert_eq!(cursor.move_number(), 1);
+        assert_eq!(cursor.position().cells()[white], 2); // Setup restored.
+        cursor.jump_to_stone(white);
+        assert_eq!(cursor.move_number(), 1);
+
+        cursor.step_forward();
+        assert_eq!(cursor.selected_continuation(), Some(saved_capture));
+        cursor.step_forward();
+        cursor.step_forward();
+        assert_eq!(cursor.selected_continuation(), Some(saved_pass));
+        cursor.step_forward();
+        assert_eq!(cursor.last_move().unwrap().point, None);
+        cursor.end();
+        assert_eq!(cursor.current_node(), end);
+        assert!(cursor.variation_selected());
+    }
+}
+
+#[test]
 fn reverse_restores_simple_ko_and_prisoners_across_passes() {
     let game = saved(9, "Japanese", 4, &format!("{KO_SETUP};B[cd];W[];B[];W[cc]"));
     let mut cursor = ReviewCursor::new(&game).unwrap();

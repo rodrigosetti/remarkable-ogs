@@ -10,8 +10,15 @@ Item {
         session: ({screen:'signin',local:false,online:false,connection:'',note:'',busy:false})
         visible: !review.visible
     }
+    Item {
+        width: 1404; height: 1872; scale: 0.5; transformOrigin: Item.TopLeft
+        visible: review.visible
+        Board { id: board; y: 234; playable: true; tapToPlay: true }
+    }
+    SignalSpy { id: taps; target: board; signalName: 'play' }
     Review {
         id: review
+        grid: board
         width: 1404; height: 1872; scale: 0.5; transformOrigin: Item.TopLeft
         visible: false
         session: ({moveNo:0, turn:1, size:9, result:'B+R', black:'Jun', white:'Lee',
@@ -44,6 +51,34 @@ Item {
             compare(requests.signalArguments[2][0], {action:'page',page:1})
             mouseClick(findChild(lobby, 'libraryHome'))
             compare(requests.signalArguments[3][0], {action:'home'})
+        }
+        function test_markers(): void {
+            const choices = [{point:0,actual:true,selected:false}, {point:null,selected:true}]
+            for (let i = 2; i <= 26; ++i) choices.push({point:i, selected:false})
+            review.session = Object.assign({}, review.session, {review:{total:1,choices:choices,marks:{26:'circle'}}})
+            review.visible = true
+            for (const size of [9, 13, 19]) {
+                board.sync(Array(size * size).fill(0), -1, size)
+                verify(waitForRendering(review))
+                for (const [point, letter] of [[0,'A'],[2,'C'],[25,'Z'],[26,'AA']]) {
+                    const marker = findChild(review, 'reviewMarker' + point)
+                    compare(marker.text, letter)
+                    verify(marker.contentWidth <= marker.width)
+                    taps.clear()
+                    if (point === 26)
+                        mouseClick(marker, marker.width - 1, 1)
+                    else
+                        mouseClick(marker)
+                    compare(taps.signalArguments[0][0], point)
+                }
+            }
+            const pass = findChild(review, 'reviewPass')
+            compare(pass.label, 'B: Pass')
+            compare(findChild(review, 'review-next').label, 'Next: B')
+            steps.clear()
+            mouseClick(pass)
+            compare(steps.signalArguments[0][0], {action:'trialpass'})
+            review.visible = false
         }
         function test_destinations(): void {
             review.visible = true

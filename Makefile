@@ -44,8 +44,8 @@ test: build
 	@bash scripts/host.sh probe
 	@bash scripts/host.sh signin
 
-.PHONY: acceptance-result-save
-acceptance acceptance-correspondence acceptance-tap-to-play acceptance-beta acceptance-result-save:
+.PHONY: acceptance-result-save acceptance-library-lifecycle
+acceptance acceptance-correspondence acceptance-tap-to-play acceptance-beta acceptance-result-save acceptance-library-lifecycle:
 	@command -v uv >/dev/null || { echo 'Install uv first'; exit 1; }
 	@[[ $@ = acceptance-correspondence ]] || command -v gnugo >/dev/null || { echo 'Install gnugo first'; exit 1; }
 	cargo build --locked -p goban-app --features acceptance

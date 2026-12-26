@@ -1,9 +1,12 @@
 //! Device-local browsing. Keep the sorted summaries while a review is open;
 //! only the selected record and the visible page cross their respective boundaries.
-use super::Session;
+use super::{Intent, Session};
 use crate::{game::RecordSave, gtp, settings::Settings};
 use goban_app::library::{GameId, Library, Summary};
-use goban_core::record::{Color, GameResult, ReviewCursor, Source};
+use goban_core::{
+    Board,
+    record::{Annotation, Color, GameResult, Mark, ReviewCursor, Source},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -12,6 +15,7 @@ const PAGE_SIZE: usize = 8;
 const LIST_ERROR: &str = "Could not read the Game Library. Try again.";
 const OPEN_ERROR: &str = "Could not open this game. Try again or choose another game.";
 const SAVE_ERROR: &str = "Could not save this game. Try again.";
+const VARIATION_ERROR: &str = "Could not save variation. Try again or discard.";
 
 impl Session {
     pub(super) fn result_save(&self) -> Option<RecordSave> {
@@ -223,43 +227,245 @@ pub enum Step {
     Last,
 }
 
-pub(super) struct Review(ReviewCursor<'static>);
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkTool {
+    Triangle,
+    Circle,
+    Square,
+    Cross,
+    Erase,
+}
+
+impl MarkTool {
+    fn mark(self) -> Option<Mark> {
+        match self {
+            Self::Triangle => Some(Mark::Triangle),
+            Self::Circle => Some(Mark::Circle),
+            Self::Square => Some(Mark::Square),
+            Self::Cross => Some(Mark::Cross),
+            Self::Erase => None,
+        }
+    }
+}
+
+const ANNOTATION_ERROR: &str = "Could not save annotations. Try again or cancel.";
+
+pub(super) struct Review {
+    id: GameId,
+    cursor: ReviewCursor<'static>,
+    trial: Option<Board>,
+    annotation: Option<Annotation>,
+    confirming_exit: bool,
+}
 
 impl Review {
     pub fn open(store: &Library, id: GameId) -> Result<Self, String> {
         let record = store.load(id).map_err(|_| OPEN_ERROR)?;
         let mut cursor = ReviewCursor::from_owned(record).map_err(|_| OPEN_ERROR)?;
         cursor.end();
-        Ok(Self(cursor))
+        Ok(Self {
+            id,
+            cursor,
+            trial: None,
+            annotation: None,
+            confirming_exit: false,
+        })
     }
 
-    pub fn navigate(&mut self, step: Step) {
-        match step {
-            Step::First => self.0.start(),
-            Step::BackTen => self.0.back_ten(),
-            Step::Previous => self.0.step_back(),
-            Step::Next => self.0.step_forward(),
-            Step::ForwardTen => self.0.forward_ten(),
-            Step::Last => self.0.end(),
+    // Only an explicit exit returns true. While trying moves, neither normal
+    // navigation nor a stale live-board intent may move the branch point.
+    pub fn handle(&mut self, intent: &Intent, library: &Browser) -> Result<bool, String> {
+        if self.confirming_exit {
+            match intent {
+                Intent::KeepTrying => self.confirming_exit = false,
+                Intent::DiscardAndExit => return Ok(true),
+                _ => {}
+            }
+        } else if let Some(draft) = &mut self.annotation {
+            match intent {
+                Intent::AnnotationMark { point, tool }
+                    if *point < self.cursor.metadata().size.area() =>
+                {
+                    if let Some(mark) = tool
+                        .mark()
+                        .filter(|mark| draft.marks.get(point) != Some(mark))
+                    {
+                        draft.marks.insert(*point, mark);
+                    } else {
+                        draft.marks.remove(point);
+                    }
+                }
+                Intent::SaveAnnotation { comment } => {
+                    draft.comment = (!comment.is_empty()).then(|| comment.clone());
+                    let update = library
+                        .store
+                        .begin_update(self.id, self.cursor.record())
+                        .map_err(|error| {
+                            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                                "Game changed elsewhere. Cancel and reopen it before editing."
+                            } else {
+                                ANNOTATION_ERROR
+                            }
+                        })?;
+                    self.cursor.save_annotation(draft, |record| {
+                        update
+                            .publish(record)
+                            .map_err(|_| ANNOTATION_ERROR.to_owned())
+                    })?;
+                    self.annotation = None;
+                }
+                Intent::CancelAnnotation => self.annotation = None,
+                _ => {}
+            }
+        } else if let Intent::TrialStone { point } = intent {
+            self.follow_or_try(Some(*point))?;
+        } else if matches!(intent, Intent::TrialPass) {
+            self.follow_or_try(None)?;
+        } else if let Some(board) = &mut self.trial {
+            let moves = &board.history()[self.cursor.move_number()..];
+            match intent {
+                Intent::TrialBack if moves.len() == 1 => self.trial = None,
+                Intent::TrialBack => {
+                    let mut previous = self.cursor.position().clone();
+                    previous.replay(&moves[..moves.len() - 1])?;
+                    *board = previous;
+                }
+                Intent::SaveVariation => {
+                    let update = library
+                        .store
+                        .begin_update(self.id, self.cursor.record())
+                        .map_err(|error| {
+                            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                                "Game changed elsewhere. Reopen it before saving new moves."
+                            } else {
+                                VARIATION_ERROR
+                            }
+                        })?;
+                    self.cursor.save_variation(moves, |record| {
+                        update
+                            .publish(record)
+                            .map_err(|_| VARIATION_ERROR.to_owned())
+                    })?;
+                    self.trial = None;
+                }
+                Intent::DiscardTrial => self.trial = None,
+                Intent::BackToLibrary => self.confirming_exit = true,
+                _ => {}
+            }
+        } else {
+            match intent {
+                Intent::Navigate { step } => self.navigate(*step),
+                Intent::JumpToStone { point } => self.cursor.jump_to_stone(*point),
+                Intent::MainLine => self.cursor.return_to_played(),
+                Intent::Annotate => self.annotation = Some(self.cursor.annotation().clone()),
+                Intent::BackToLibrary => return Ok(true),
+                _ => {}
+            }
         }
+        Ok(false)
+    }
+
+    fn navigate(&mut self, step: Step) {
+        match step {
+            Step::First => self.cursor.start(),
+            Step::BackTen => self.cursor.back_ten(),
+            Step::Previous => self.cursor.step_back(),
+            Step::Next => self.cursor.step_forward(),
+            Step::ForwardTen => self.cursor.forward_ten(),
+            Step::Last => self.cursor.end(),
+        }
+    }
+
+    // Don't reveal ordinary next moves. At the recorded end even a single
+    // continuation needs a marker because Next stops at the result.
+    fn show_choices(&self) -> bool {
+        let mut choices = self.cursor.continuations();
+        choices.next().is_some()
+            && (self.cursor.current_node() == self.cursor.record().played_end()
+                || choices.next().is_some())
+    }
+
+    fn follow_or_try(&mut self, point: Option<usize>) -> Result<(), String> {
+        if let Some(board) = &mut self.trial {
+            return board.replay(&[point]);
+        }
+        if self.show_choices() {
+            let record = self.cursor.record();
+            let child = self
+                .cursor
+                .continuations()
+                .find(|&id| record.node(id).unwrap().movement().unwrap().point == point);
+            if let Some(child) = child {
+                self.cursor.select_continuation(child);
+                return Ok(());
+            }
+        }
+        // Only enter the unsaved state once the first move succeeds.
+        let mut board = self.cursor.position().clone();
+        board.replay(&[point])?;
+        self.trial = Some(board);
+        Ok(())
+    }
+
+    fn choices(&self) -> Value {
+        if self.trial.is_some() || !self.show_choices() {
+            return Value::Array(Vec::new());
+        }
+        let cursor = &self.cursor;
+        let record = cursor.record();
+        let played = record.node(cursor.current_node()).unwrap().played_next();
+        cursor
+            .continuations()
+            .map(|id| {
+                let movement = record.node(id).unwrap().movement().unwrap();
+                json!({"point":movement.point, "actual":Some(id) == played,
+                   "selected":Some(id) == cursor.selected_continuation()})
+            })
+            .collect()
     }
 
     // Publish the destination and its labels together, never intermediate boards.
     pub fn present(&self, status: &mut Value) {
-        let cursor = &self.0;
+        let cursor = &self.cursor;
         let meta = cursor.metadata();
-        let last = cursor.last_move();
+        let board = self.trial.as_ref().unwrap_or_else(|| cursor.position());
+        let last = board.history().last().copied();
         status["size"] = json!(meta.size.side());
-        status["moveNo"] = json!(cursor.move_number());
-        status["turn"] = json!(cursor.position().turn());
+        status["moveNo"] = json!(board.history().len());
+        status["turn"] = json!(board.turn());
         status["black"] = json!(meta.black.name);
         status["white"] = json!(meta.white.name);
         status["blackRank"] = json!(meta.black.rank);
         status["whiteRank"] = json!(meta.white.rank);
         status["result"] = json!(result_label(meta.result));
-        status["review"] = json!({"total":cursor.line_total(), "cells":cursor.position().cells(),
-            "last":last.and_then(|m| m.point), "vertex":last.map(|m| gtp::vertex(meta.size, m.point)),
-            "lastBlack":last.is_some_and(|m| m.color == Color::Black)});
+        let annotation = self.trial.is_none().then(|| {
+            self.annotation
+                .as_ref()
+                .unwrap_or_else(|| cursor.annotation())
+        });
+        let marks = annotation
+            .into_iter()
+            .flat_map(|a| &a.marks)
+            .map(|(point, mark)| {
+                let name = match mark {
+                    Mark::Triangle => "triangle",
+                    Mark::Circle => "circle",
+                    Mark::Square => "square",
+                    Mark::Cross => "cross",
+                    Mark::Selected => "selected",
+                };
+                (point.to_string(), Value::from(name))
+            })
+            .collect::<serde_json::Map<_, _>>();
+        status["review"] = json!({"total":cursor.line_total(), "cells":board.cells(),
+            "annotating":self.annotation.is_some(), "marks":marks,
+            "comment":annotation.and_then(|a| a.comment.as_deref()).unwrap_or_default(),
+            "last":last.flatten(), "vertex":last.map(|point| gtp::vertex(meta.size, point)),
+            "lastBlack":last.is_some() && board.turn() == 2,
+            "variation":cursor.variation_selected(), "choices":self.choices(),
+            "trialCount":board.history().len() - cursor.move_number(),
+            "confirmingExit":self.confirming_exit});
     }
 }
 
