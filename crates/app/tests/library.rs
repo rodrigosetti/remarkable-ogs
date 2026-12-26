@@ -159,7 +159,11 @@ fn repeat_ogs_save_keeps_review_edits_and_original_sort_order() {
         )
         .unwrap();
     edited.annotation_mut(branch).unwrap().comment = Some("Review branch".into());
-    library.update(id, &edited).unwrap();
+    library
+        .begin_update(id, &original)
+        .unwrap()
+        .publish(&edited)
+        .unwrap();
 
     let reopened = temp.library();
     let retry = record("2026-01-01", Source::Ogs { game_id: 42 });
@@ -187,7 +191,11 @@ fn distinct_local_games_with_equal_dates_have_a_stable_tie_break() {
     }
     let mut edited = library.load(ids[1]).unwrap();
     edited.annotation_mut(GameRecord::ROOT).unwrap().comment = Some("local edit".into());
-    library.update(ids[1], &edited).unwrap();
+    library
+        .begin_update(ids[1], &game)
+        .unwrap()
+        .publish(&edited)
+        .unwrap();
     library.save(ids[1], &game).unwrap();
     assert_eq!(temp.library().load(ids[0]).unwrap(), game);
     assert_eq!(temp.library().load(ids[1]).unwrap(), edited);
@@ -231,7 +239,7 @@ fn rejects_unsafe_ids_and_does_not_recreate_stale_entries_on_update() {
         io::ErrorKind::NotFound
     );
     assert_eq!(
-        library.update(id, &game).unwrap_err().kind(),
+        library.begin_update(id, &game).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
     assert_eq!(
@@ -249,7 +257,7 @@ fn rejects_unsafe_ids_and_does_not_recreate_stale_entries_on_update() {
         io::ErrorKind::NotFound
     );
     assert_eq!(
-        library.update(stale, &game).unwrap_err().kind(),
+        library.begin_update(stale, &game).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
     assert_eq!(library.list().unwrap(), []);
@@ -294,6 +302,38 @@ fn bad_files_do_not_hide_valid_games_or_follow_symlinks() {
 }
 
 #[test]
+fn concurrent_edit_and_delete_cannot_race_a_checked_update() {
+    let temp = Temp::new();
+    let writer = temp.library();
+    let other = temp.library();
+    let game = record("2026-01-01", Source::Offline);
+    let id = GameId::for_record(&game);
+    writer.save(id, &game).unwrap();
+    let update = writer.begin_update(id, &game).unwrap();
+    assert_eq!(
+        other.begin_update(id, &game).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        other.delete(id).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    let mut edited = game.clone();
+    edited.annotation_mut(GameRecord::ROOT).unwrap().comment = Some("first review".into());
+    update.publish(&edited).unwrap();
+    assert_eq!(
+        other.begin_update(id, &game).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(other.load(id).unwrap(), edited);
+    other
+        .begin_update(id, &edited)
+        .unwrap()
+        .publish(&edited)
+        .unwrap();
+}
+
+#[test]
 fn failed_save_and_edit_leave_no_partial_publication() {
     let temp = Temp::new();
     let library = temp.library();
@@ -312,7 +352,12 @@ fn failed_save_and_edit_leave_no_partial_publication() {
     let original = fs::read(temp.path(id)).unwrap();
     let wrong_game = record("2026-01-02", Source::Offline);
     assert_eq!(
-        library.update(id, &wrong_game).unwrap_err().kind(),
+        library
+            .begin_update(id, &game)
+            .unwrap()
+            .publish(&wrong_game)
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::InvalidInput
     );
 
@@ -322,7 +367,12 @@ fn failed_save_and_edit_leave_no_partial_publication() {
         .unwrap()
         .comment = Some("bad\0text".into());
     assert_eq!(
-        library.update(id, &unencodable).unwrap_err().kind(),
+        library
+            .begin_update(id, &game)
+            .unwrap()
+            .publish(&unencodable)
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::InvalidInput
     );
     assert_eq!(fs::read(temp.path(id)).unwrap(), original);
@@ -335,7 +385,7 @@ fn failed_save_and_edit_leave_no_partial_publication() {
     let denial = fs::write(&probe, []);
     let (failed_edit, failed_save) = if denial.is_err() {
         (
-            Some(library.update(id, &edited)),
+            Some(library.begin_update(id, &game).unwrap().publish(&edited)),
             Some(library.save(other, &game)),
         )
     } else {

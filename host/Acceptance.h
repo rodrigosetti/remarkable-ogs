@@ -13,6 +13,7 @@
 class Acceptance : private QtDriver {
     QString side, directory;
     int ply = 0;
+    QJSValue reviewAtPress;
 
     QJSValue field(const char *key) const {
         return root->property("session").value<QJSValue>().property(key);
@@ -315,7 +316,17 @@ class Acceptance : private QtDriver {
             throw std::runtime_error("last move is not on a stone");
         if (root->property("preview").toInt() != -1 || grid.item->property("last").toInt() != last)
             throw std::runtime_error("stale preview or last move");
+        const auto markers = cmd["markers"].toObject();
         for (int i = 0; i < grid.count(); ++i) {
+            if (!markers.isEmpty() && markers.contains(QString::number(i))) {
+                const auto key = QString::number(i);
+                const auto *marker = control("reviewMarker" + key, "objectName");
+                if (expected[i] != '0' || marker->property("text").toString() != markers[key].toString() ||
+                    marker->mapToScene(marker->boundingRect().center()).toPoint() != grid.point(i) ||
+                    !dark(image, grid.point(i, -25, -12)) || dark(image, grid.point(i, -20, -18)))
+                    throw std::runtime_error("missing or misplaced review continuation");
+                continue;
+            }
             const int color = grid.stone(image, i);
             if (expected[i].digitValue() != color ||
                 (color && dark(image, grid.point(i)) != ((color == 1) != (i == last)))) {
@@ -492,14 +503,20 @@ class Acceptance : private QtDriver {
             const auto index = cmd["point"].toInt();
             const auto position = index < 0 ? QPoint(1, grid.point(0).y()) : grid.point(index);
             const auto phase = cmd["phase"].toString();
-            if (phase == "press")
+            if (phase == "press") {
+                reviewAtPress = field("review");
                 QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, position);
-            else if (phase == "drag")
+            } else if (phase == "drag") {
                 QTest::mouseMove(&view, position);
-            else if (phase == "release")
+            } else if (phase == "release") {
+                if (cmd["afterReviewStatus"].toBool())
+                    until([&] { return !reviewAtPress.strictlyEquals(field("review")); },
+                          "review status during gesture");
                 QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, position);
-            else
+                reviewAtPress = QJSValue();
+            } else {
                 tap(position);
+            }
             if (root->property("preview").toInt() != cmd["preview"].toInt(-1))
                 throw std::runtime_error("wrong preview during board gesture");
             controls(cmd);

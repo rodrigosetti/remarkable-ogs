@@ -23,6 +23,7 @@ Rectangle {
                            mine:1, black:'', white:'', terms:'', result:'', moveNo:0, turn:1, accepted:false, local:false })
     readonly property string screen: session.screen
     readonly property bool inGame: ['play','scoring','result'].includes(screen)
+    readonly property bool reviewing: screen === 'review'
     readonly property bool recovering: !!session.remote && !!session.disconnected && (screen === 'play' || screen === 'scoring')
     property string confirming: ''
     readonly property var undo: screen === 'play' ? session.undo : null
@@ -48,8 +49,14 @@ Rectangle {
                     (confirming === 'pass' && (!msg.canPlay || msg.handicapLeft)))
                 confirming = ''
             if (msg.proposal !== session.proposal) board.clearPreview()
-            if (msg.review) board.sync(msg.review.cells, msg.review.last ?? -1, msg.size)
-            else board.showScore(msg.score)
+            if (msg.review) {
+                // Account updates can repeat a position during a trial gesture.
+                // A pass still changes the position even if every cell matches.
+                if (!session.review || msg.size !== session.size || msg.moveNo !== session.moveNo ||
+                        msg.turn !== session.turn || msg.review.last !== session.review.last ||
+                        msg.review.cells.some((cell, i) => cell !== session.review.cells[i]))
+                    board.sync(msg.review.cells, msg.review.last ?? -1, msg.size)
+            } else board.showScore(msg.score)
             session = msg; break
         case 'board': board.sync(msg.cells, msg.last, msg.size); break
         case 'delta': board.delta(msg.changes, msg.last); break
@@ -83,21 +90,25 @@ Rectangle {
             onAction: intent => root.send(intent)
         }
         Repeater {
-            model: root.screen === 'review' ? 1 : 0
+            model: root.reviewing ? 1 : 0
             Review {
-                anchors.fill: parent; session: root.session
+                anchors.fill: parent; z: 1; session: root.session; grid: board
                 onAction: intent => root.send(intent)
             }
         }
         Board {
             id: board; objectName: 'board'; y: 234
-            visible: root.inGame || root.screen === 'review'
-            side: root.session.mine
-            playable: root.screen === 'play' && !!root.session.canPlay && !root.confirming && !root.recovering
+            visible: root.inGame || root.reviewing
+            side: root.reviewing ? root.session.turn : root.session.mine
+            playable: root.reviewing ? !root.session.review.confirmingExit
+                                  : root.screen === 'play' && !!root.session.canPlay && !root.confirming && !root.recovering
             scoring: root.screen === 'scoring' && !!root.session.canAct && !root.recovering
-            tapToPlay: !!root.session.tapToPlay
+            tapToPlay: root.reviewing || !!root.session.tapToPlay
             boardToken: root.session.boardToken || 0
-            onPlay: point => root.play(point)
+            onPlay: point => {
+                if (root.reviewing) root.send({action:'trialstone', point:point})
+                else root.play(point)
+            }
             onMark: point => root.send({action:'mark',point:point})
         }
         Item {

@@ -90,6 +90,16 @@ pub enum Intent {
     Navigate {
         step: library::Step,
     },
+    MainLine,
+    TrialStone {
+        point: usize,
+    },
+    TrialPass,
+    TrialBack,
+    SaveVariation,
+    DiscardTrial,
+    KeepTrying,
+    DiscardAndExit,
     BackToLibrary,
     SetPreference {
         key: String,
@@ -286,15 +296,13 @@ impl Session {
     }
 
     fn act(&mut self, intent: Intent, now: u64) -> Result<(), String> {
-        if let Some(review) = &mut self.review {
-            match intent {
-                Intent::Navigate { step } => review.navigate(step),
-                Intent::BackToLibrary => self.review = None,
-                _ => {}
-            }
-            return Ok(());
-        }
         if let Some(library) = &mut self.library {
+            if let Some(review) = &mut self.review {
+                if review.handle(&intent, library)? {
+                    self.review = None;
+                }
+                return Ok(());
+            }
             if library.confirming() {
                 match intent {
                     Intent::CancelDelete => library.cancel_delete(),

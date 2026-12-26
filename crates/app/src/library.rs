@@ -117,7 +117,7 @@ impl Library {
     }
 
     /// Save a new game. Retrying the same ID keeps the saved SGF, including
-    /// review edits. Only [`Self::update`] replaces a record.
+    /// review edits. Only [`ReviewUpdate::publish`] replaces a record.
     ///
     /// # Errors
     /// Returns an error for an ID/source mismatch, a damaged existing file, an
@@ -161,31 +161,41 @@ impl Library {
     /// # Errors
     /// Returns an error if the path no longer holds this game's SGF or removal fails.
     pub fn delete(&self, id: GameId) -> io::Result<()> {
-        self.load(id)?;
-        fs::remove_file(self.path(id))
+        let _lock = self.lock_directory()?;
+        let path = self.path(id);
+        load_file(id, &path)?;
+        fs::remove_file(path)
     }
 
-    /// Atomically publish review edits. The original metadata, setup and played
-    /// moves must be unchanged. This also keeps the game's browse position stable.
+    // The SGF inode changes on replacement. Lock the stable parent instead,
+    // without blocking the UI if another process is already publishing.
+    fn lock_directory(&self) -> io::Result<fs::File> {
+        self.require_directory()?;
+        let directory = fs::File::open(&self.directory)?;
+        directory.try_lock()?;
+        Ok(directory)
+    }
+
+    /// Check the complete tree against the review's base before editing.
     ///
     /// # Errors
-    /// Returns an error if the game cannot be loaded, the played game changed,
-    /// the edit cannot be encoded, or atomic replacement fails.
-    pub fn update(&self, id: GameId, edited: &GameRecord) -> io::Result<()> {
-        let original = self.load(id)?;
-        let sgf = encode(edited)?;
-        let normalized = GameRecord::from_sgf(sgf.as_bytes())
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        if original.metadata() != normalized.metadata()
-            || original.setup() != edited.setup()
-            || !original.played_moves().eq(edited.played_moves())
-        {
+    /// Returns `AlreadyExists` for a newer version, `WouldBlock` for a busy
+    /// library, or the filesystem error if the game cannot be read or locked.
+    pub fn begin_update(&self, id: GameId, base: &GameRecord) -> io::Result<ReviewUpdate> {
+        let lock = self.lock_directory()?;
+        let path = self.path(id);
+        let original = load_file(id, &path)?;
+        if &original != base {
             return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Review edits cannot change the played game",
+                io::ErrorKind::AlreadyExists,
+                "Saved game changed during review",
             ));
         }
-        goban_storage::replace(&self.path(id), |file| file.write_all(sgf.as_bytes()))
+        Ok(ReviewUpdate {
+            _lock: lock,
+            path,
+            original,
+        })
     }
 
     /// List games by descending played date, breaking ties by ID. Ignore
@@ -249,6 +259,37 @@ impl Library {
 
     fn path(&self, id: GameId) -> PathBuf {
         self.directory.join(format!("{id}.sgf"))
+    }
+}
+
+/// A checked edit holds the library lock until publication or cancellation.
+#[derive(Debug)]
+pub struct ReviewUpdate {
+    _lock: fs::File,
+    path: PathBuf,
+    original: GameRecord,
+}
+
+impl ReviewUpdate {
+    /// Atomically publish review edits, keeping the game's browse position stable.
+    ///
+    /// # Errors
+    /// Rejects changes to metadata, setup or played moves, encoding errors and
+    /// filesystem failures.
+    pub fn publish(self, edited: &GameRecord) -> io::Result<()> {
+        let sgf = encode(edited)?;
+        let normalized = GameRecord::from_sgf(sgf.as_bytes())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        if self.original.metadata() != normalized.metadata()
+            || self.original.setup() != edited.setup()
+            || !self.original.played_moves().eq(edited.played_moves())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Review edits cannot change the played game",
+            ));
+        }
+        goban_storage::replace(&self.path, |file| file.write_all(sgf.as_bytes()))
     }
 }
 
